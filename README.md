@@ -97,3 +97,7 @@ tests/agent.sh target/debug/ai-terminal
 ## Typsnitt
 
 Ubuntu Sans och Ubuntu Sans Mono ([UFL](assets/fonts/UFL.txt)) och DejaVu Sans Mono för symboler ([licens](assets/fonts/DejaVu-LICENSE.txt)) följer med i programmet. Emoji och andra skriftspråk tas från systemets typsnitt.
+
+## Licens
+
+[MIT](LICENSE). Tangentreglerna i `src/input.rs` är delvis omarbetade från [Alacritty](https://github.com/alacritty/alacritty) och följer dess licens, [Apache 2.0](LICENSE-ALACRITTY). Typsnitten har sina egna licenser, se ovan.
