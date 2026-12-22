@@ -25,7 +25,8 @@ python3 packaging/licenses.py "$(rustc -vV | sed -n 's/^host: //p')" | gzip -9n 
 {
     echo "ai-terminal: https://github.com/felixarvid2/terminal"
     echo
-    if [ -f LICENSE ]; then cat LICENSE; echo; fi
+    cat LICENSE
+    echo
     echo "src/input.rs is in part reworked from Alacritty's src/input/keyboard.rs,"
     echo "https://github.com/alacritty/alacritty, under the Apache License 2.0:"
     echo "/usr/share/common-licenses/Apache-2.0"

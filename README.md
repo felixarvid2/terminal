@@ -47,7 +47,7 @@ cargo build --release --locked
 target/release/ai-terminal
 ```
 
-`packaging/deb.sh` bygger `.deb`-filen i `target/deb/`. Den passar systemet den byggs på och nyare.
+`packaging/deb.sh` bygger `.deb`-filen i `target/deb/`. Den passar systemet den byggs på och nyare. En ny version släpps med flödet *release* under Actions, efter att `version` i `Cargo.toml` är höjd och `docs/releases/VERSION.md` är skriven.
 
 I LFS byggs den med `lpkg`, se [packaging/lfs](packaging/lfs/README.md).
 

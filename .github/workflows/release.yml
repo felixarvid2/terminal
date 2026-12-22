@@ -1,0 +1,58 @@
+# Build the Debian package from main and publish it as a release. Started by
+# hand: Actions > release > Run workflow. The version is Cargo.toml's, and
+# docs/releases/VERSION.md is the text.
+name: release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: release
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    # The oldest Ubuntu the package is for.
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          test -f "docs/releases/$version.md"
+          if gh release view "v$version" > /dev/null 2>&1; then
+            echo "::error::v$version is already released: raise the version in Cargo.toml"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Rust
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal
+          rustup default 1.97.1
+      - name: Tests
+        run: cargo test --locked
+      - name: Package
+        run: |
+          packaging/deb.sh
+          cd target/deb
+          sha256sum ./*.deb | tee SHA256SUMS
+      - name: Install it
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy "./target/deb/ai-terminal_${VERSION}_amd64.deb"
+          test "$(ai-terminal --version)" = "ai-terminal $VERSION"
+          zcat /usr/share/doc/ai-terminal/THIRD-PARTY-LICENSES.gz | head -1
+          grep -q "MIT License" /usr/share/doc/ai-terminal/copyright
+      - name: Publish
+        run: |
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "ai-terminal $VERSION" \
+            --notes-file "docs/releases/$VERSION.md" \
+            "target/deb/ai-terminal_${VERSION}_amd64.deb" target/deb/SHA256SUMS
