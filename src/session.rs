@@ -1,0 +1,631 @@
+//! A terminal tab: a program on a PTY, and alacritty_terminal's emulation of
+//! the screen it draws on. A thread per tab reads the PTY, passes the bytes
+//! through marks.rs and tells the window what happened.
+
+use std::{
+    borrow::Cow,
+    collections::VecDeque,
+    fs::File,
+    io::{self, ErrorKind, Read, Write},
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use alacritty_terminal::{
+    event::{Event as TermEvent, EventListener, OnResize, WindowSize},
+    grid::Dimensions,
+    index::{Column, Line, Point},
+    sync::FairMutex,
+    term::{self, ClipboardType, Osc52, Term, TermMode, cell::Flags},
+    tty::{self, ChildEvent, EventedPty, EventedReadWrite},
+    vte::ansi::{CursorShape as VteShape, CursorStyle, Processor, Rgb},
+};
+use polling::{Event as PollEvent, Events, PollMode, Poller};
+
+use crate::{
+    agent::question::Finished,
+    config::{self, CursorShape},
+    marks::{Capture, Mark, Piece, Scanner},
+    shell::{self, Launch},
+    words::tr,
+};
+
+/// How much is read before the window gets a chance to draw.
+const READ: usize = 64 * 1024;
+
+pub enum SessionEvent {
+    /// Something new to draw.
+    Wakeup,
+    Title(Option<String>),
+    Bell,
+    ClipboardStore(ClipboardType, String),
+    ColorRequest(usize, Arc<dyn Fn(Rgb) -> String + Send + Sync>),
+    CommandStarted,
+    CommandEnded(Finished),
+    /// The program ended. `stay`: with an error worth reading.
+    Exited { stay: bool },
+}
+
+type Notify = Arc<dyn Fn(SessionEvent) + Send + Sync>;
+
+enum Msg {
+    Write(Cow<'static, [u8]>),
+    Resize(WindowSize),
+    Quit,
+}
+
+struct Shared {
+    queue: Mutex<Vec<Msg>>,
+    poller: Arc<Poller>,
+    size: Mutex<WindowSize>,
+    /// A Wakeup is on its way that the window has not drawn yet.
+    awake: AtomicBool,
+}
+
+impl Shared {
+    fn send(&self, msg: Msg) {
+        self.queue.lock().unwrap().push(msg);
+        let _ = self.poller.notify();
+    }
+}
+
+#[derive(Clone)]
+pub struct Proxy {
+    shared: Arc<Shared>,
+    notify: Notify,
+}
+
+impl EventListener for Proxy {
+    fn send_event(&self, event: TermEvent) {
+        match event {
+            TermEvent::PtyWrite(text) => self.shared.send(Msg::Write(text.into_bytes().into())),
+            TermEvent::TextAreaSizeRequest(format) => {
+                let size = *self.shared.size.lock().unwrap();
+                self.shared.send(Msg::Write(format(size).into_bytes().into()));
+            }
+            TermEvent::Title(t) => (self.notify)(SessionEvent::Title(Some(t))),
+            TermEvent::ResetTitle => (self.notify)(SessionEvent::Title(None)),
+            TermEvent::Bell => (self.notify)(SessionEvent::Bell),
+            TermEvent::ClipboardStore(kind, text) => (self.notify)(SessionEvent::ClipboardStore(kind, text)),
+            TermEvent::ColorRequest(i, format) => (self.notify)(SessionEvent::ColorRequest(i, format)),
+            // Osc52::OnlyCopy: the clipboard is never read by programs.
+            _ => {}
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Size {
+    pub cols: usize,
+    pub rows: usize,
+}
+
+impl Dimensions for Size {
+    fn total_lines(&self) -> usize {
+        self.rows
+    }
+    fn screen_lines(&self) -> usize {
+        self.rows
+    }
+    fn columns(&self) -> usize {
+        self.cols
+    }
+}
+
+fn window_size(size: Size, cell: (u32, u32)) -> WindowSize {
+    WindowSize {
+        num_lines: size.rows as u16,
+        num_cols: size.cols as u16,
+        cell_width: cell.0 as u16,
+        cell_height: cell.1 as u16,
+    }
+}
+
+pub struct Session {
+    pub term: Arc<FairMutex<Term<Proxy>>>,
+    pub size: Size,
+    cell: (u32, u32),
+    shared: Arc<Shared>,
+    /// The PTY's other end, to ask which program has the terminal.
+    pty: File,
+    child: i32,
+    pub launch: Launch,
+    /// The program has ended; the tab shows its last words.
+    pub ended: bool,
+}
+
+impl Session {
+    pub fn start(
+        config: &config::Terminal,
+        launch: Launch,
+        cwd: Option<PathBuf>,
+        size: Size,
+        cell: (u32, u32),
+        notify: impl Fn(SessionEvent) + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        let shape = match config.cursor {
+            CursorShape::Block => VteShape::Block,
+            CursorShape::Beam => VteShape::Beam,
+            CursorShape::Underline => VteShape::Underline,
+        };
+        let term_config = term::Config {
+            scrolling_history: config.scrollback,
+            default_cursor_style: CursorStyle { shape, blinking: config.cursor_blink },
+            kitty_keyboard: true,
+            osc52: if config.clipboard_write { Osc52::OnlyCopy } else { Osc52::Disabled },
+            ..Default::default()
+        };
+        // xterm-256color: known everywhere, also over ssh.
+        let env = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("TERM_PROGRAM", "ai-terminal"),
+                   ("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"))]
+            .map(|(k, v)| (k.to_string(), v.to_string()));
+        let options = tty::Options {
+            shell: Some(tty::Shell::new(launch.program.clone(), launch.args.clone())),
+            working_directory: cwd.filter(|d| d.is_dir()).or_else(|| std::env::var_os("HOME").map(PathBuf::from)),
+            drain_on_exit: true,
+            env: env.into_iter().chain(launch.env.iter().cloned()).collect(),
+        };
+        let window = window_size(size, cell);
+        let pty = tty::new(&options, window, 0)?;
+        let shared = Arc::new(Shared {
+            queue: Mutex::default(),
+            poller: Arc::new(Poller::new()?),
+            size: Mutex::new(window),
+            awake: AtomicBool::new(false),
+        });
+        let notify: Notify = Arc::new(notify);
+        let proxy = Proxy { shared: shared.clone(), notify: notify.clone() };
+        let term = Arc::new(FairMutex::new(Term::new(term_config, &size, proxy)));
+        let session = Self {
+            term: term.clone(),
+            size,
+            cell,
+            shared: shared.clone(),
+            pty: pty.file().try_clone()?,
+            child: pty.child().id() as i32,
+            launch: launch.clone(),
+            ended: false,
+        };
+        let worker = Worker {
+            term,
+            shared,
+            notify,
+            child: session.child,
+            shell: launch.shell,
+            parser: Processor::new(),
+            scanner: Scanner::default(),
+            prompt_end: None,
+            running: None,
+        };
+        std::thread::Builder::new().name("pty".into()).spawn(move || worker.run(pty))?;
+        Ok(session)
+    }
+
+    pub fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
+        let bytes = bytes.into();
+        if !bytes.is_empty() {
+            self.shared.send(Msg::Write(bytes));
+        }
+    }
+
+    pub fn resize(&mut self, size: Size, cell: (u32, u32)) {
+        if (self.size, self.cell) == (size, cell) {
+            return;
+        }
+        (self.size, self.cell) = (size, cell);
+        let window = window_size(size, cell);
+        *self.shared.size.lock().unwrap() = window;
+        self.term.lock().resize(size);
+        self.shared.send(Msg::Resize(window));
+    }
+
+    /// The window is about to draw: anything newer needs a new Wakeup.
+    pub fn drawing(&self) {
+        self.shared.awake.store(false, Ordering::Release);
+    }
+
+    /// The process group that has the terminal.
+    fn foreground(&self) -> i32 {
+        rustix::termios::tcgetpgrp(&self.pty).map_or(self.child, |p| p.as_raw_nonzero().get())
+    }
+
+    /// The name of the program that would be stopped if the tab closed now.
+    pub fn busy(&self) -> Option<String> {
+        if self.ended {
+            return None;
+        }
+        let pid = self.foreground();
+        if self.launch.shell && pid == self.child {
+            return None;
+        }
+        let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+        Some(name.trim().to_string())
+    }
+
+    pub fn cwd(&self) -> Option<PathBuf> {
+        cwd(self.foreground()).or_else(|| cwd(self.child))
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.shared.send(Msg::Quit);
+    }
+}
+
+fn cwd(pid: i32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
+struct Running {
+    command: Option<String>,
+    private: bool,
+    full_screen: bool,
+    capture: Capture,
+}
+
+struct Worker {
+    term: Arc<FairMutex<Term<Proxy>>>,
+    shared: Arc<Shared>,
+    notify: Notify,
+    child: i32,
+    shell: bool,
+    parser: Processor,
+    scanner: Scanner,
+    /// The column where the command line starts.
+    prompt_end: Option<Column>,
+    running: Option<Running>,
+}
+
+impl Worker {
+    fn run(mut self, mut pty: tty::Pty) {
+        let started = Instant::now();
+        let mut unwritten: VecDeque<u8> = VecDeque::new();
+        let mut writable = false;
+        let mut buf = vec![0; READ];
+        let mut events = Events::new();
+        // SAFETY: the PTY is deregistered below, before it is dropped.
+        if let Err(e) = unsafe { pty.register(&self.shared.poller, PollEvent::readable(0), PollMode::Level) } {
+            self.say(&format!("poll: {e}"));
+            return (self.notify)(SessionEvent::Exited { stay: true });
+        }
+        let status = 'run: loop {
+            events.clear();
+            let sync = self.parser.sync_timeout().sync_timeout();
+            let timeout = sync.map(|t| t.saturating_duration_since(Instant::now()));
+            match self.shared.poller.wait(&mut events, timeout) {
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(_) => break None,
+                Ok(_) => {}
+            }
+            // A program that started a synchronized update and did not end it.
+            if sync.is_some_and(|t| t <= Instant::now()) {
+                self.parser.stop_sync(&mut *self.term.lock());
+                self.wake();
+            }
+            for msg in std::mem::take(&mut *self.shared.queue.lock().unwrap()) {
+                match msg {
+                    Msg::Write(bytes) => unwritten.extend(bytes.iter()),
+                    Msg::Resize(size) => pty.on_resize(size),
+                    Msg::Quit => {
+                        let _ = pty.deregister(&self.shared.poller);
+                        return;
+                    }
+                }
+            }
+            while !unwritten.is_empty() {
+                match pty.writer().write(unwritten.as_slices().0) {
+                    Ok(0) => break,
+                    Ok(n) => drop(unwritten.drain(..n)),
+                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                    // The program is gone; its exit is on the way.
+                    Err(_) => unwritten.clear(),
+                }
+            }
+            if writable == unwritten.is_empty() {
+                writable = !writable;
+                let _ = pty.reregister(&self.shared.poller, PollEvent::new(0, true, writable), PollMode::Level);
+            }
+            // Before reading: what the program wrote last comes along below.
+            let exited = pty.next_child_event().map(|ChildEvent::Exited(status)| status);
+            loop {
+                match pty.reader().read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        self.process(&buf[..n]);
+                        // After the exit: everything that is left. Otherwise
+                        // take turns with what the user types.
+                        if exited.is_none() {
+                            break;
+                        }
+                    }
+                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                    // Nobody has the terminal open any more (EIO). The exit
+                    // comes soon; until then poll would return at once.
+                    Err(_) => {
+                        if exited.is_none() {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        break;
+                    }
+                }
+            }
+            if let Some(status) = exited {
+                break 'run status;
+            }
+        };
+        let _ = pty.deregister(&self.shared.poller);
+        let failed = status.is_none_or(|s| !s.success());
+        let stay = failed && (!self.shell || started.elapsed() < Duration::from_secs(1));
+        if stay {
+            let how = status.map(|s| s.to_string()).unwrap_or_default();
+            self.say(&format!("\r\n\x1b[0;2m[{} ({how}). {}]\x1b[0m\x1b[?25l",
+                              tr("Programmet avslutades", "The program ended"),
+                              tr("Tryck Enter för att stänga", "Press Enter to close")));
+        }
+        (self.notify)(SessionEvent::Exited { stay });
+    }
+
+    fn say(&mut self, text: &str) {
+        self.parser.advance(&mut *self.term.lock(), text.as_bytes());
+        self.wake();
+    }
+
+    fn wake(&self) {
+        if !self.shared.awake.swap(true, Ordering::AcqRel) {
+            (self.notify)(SessionEvent::Wakeup);
+        }
+    }
+
+    fn process(&mut self, bytes: &[u8]) {
+        let mut term = self.term.lock();
+        let (parser, running, prompt_end) = (&mut self.parser, &mut self.running, &mut self.prompt_end);
+        self.scanner.feed(bytes, |piece| match piece {
+            Piece::Bytes(b) => {
+                parser.advance(&mut *term, b);
+                if let Some(r) = running {
+                    r.capture.push(b);
+                    r.full_screen |= term.mode().contains(TermMode::ALT_SCREEN);
+                }
+            }
+            Piece::Mark(Mark::PromptStart) => {}
+            Piece::Mark(Mark::PromptEnd) => *prompt_end = Some(term.grid().cursor.point.column),
+            Piece::Mark(Mark::CommandStart { command, unsure }) => {
+                if running.is_none() {
+                    let (command, private) = match (command, unsure) {
+                        (Some(c), true) => again_or_private(c, typed(&term, prompt_end.take())),
+                        (c, _) => {
+                            let private = c.as_ref().is_some_and(|c| c.starts_with(' '));
+                            (c.filter(|_| !private), private)
+                        }
+                    };
+                    *running = Some(Running { command, private, full_screen: false, capture: Capture::default() });
+                    (self.notify)(SessionEvent::CommandStarted);
+                }
+            }
+            Piece::Mark(Mark::CommandEnd { status }) => {
+                if let Some(r) = running.take() {
+                    (self.notify)(SessionEvent::CommandEnded(Finished {
+                        command: r.command,
+                        status,
+                        output: r.capture.text(),
+                        cwd: cwd(self.child).map(|d| shell::tilde(&d)),
+                        full_screen: r.full_screen,
+                        private: r.private,
+                    }));
+                }
+            }
+        });
+        drop(term);
+        self.wake();
+    }
+}
+
+/// The command line as it stands on the screen, when Enter has just been
+/// pressed: the lines above the cursor, from where the prompt ended.
+fn typed<T>(term: &Term<T>, prompt_end: Option<Column>) -> Option<String> {
+    let grid = term.grid();
+    let top = -(grid.history_size() as i32);
+    let last = grid.cursor.point.line.0 - 1;
+    let wraps = |line: i32| grid[Line(line)][grid.last_column()].flags.contains(Flags::WRAPLINE);
+    let mut first = last;
+    while first > top && wraps(first - 1) {
+        first -= 1;
+    }
+    (first >= top).then(|| {
+        term.bounds_to_string(
+            Point::new(Line(first), prompt_end.unwrap_or(Column(0)).min(grid.last_column())),
+            Point::new(Line(last), grid.last_column()),
+        )
+    })
+}
+
+/// bash stored no new history entry. The same command again shows on the
+/// screen; anything else was kept out of the history on purpose.
+fn again_or_private(previous: String, typed: Option<String>) -> (Option<String>, bool) {
+    if typed.is_some_and(|t| t.trim_end() == previous.trim_end()) { (Some(previous), false) } else { (None, true) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+
+    struct Tab {
+        session: Session,
+        events: Receiver<SessionEvent>,
+    }
+
+    impl Tab {
+        fn new(launch: Launch) -> Self {
+            let (tx, events) = channel();
+            let session = Session::start(
+                &Default::default(), launch, Some("/tmp".into()), Size { cols: 80, rows: 24 }, (8, 16),
+                move |e| drop(tx.send(e)),
+            )
+            .unwrap();
+            Self { session, events }
+        }
+
+        fn wait<T>(&self, what: &str, mut f: impl FnMut(SessionEvent) -> Option<T>) -> T {
+            let end = Instant::now() + Duration::from_secs(20);
+            loop {
+                match self.events.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                    Ok(e) => {
+                        self.session.drawing();
+                        if let Some(t) = f(e) {
+                            return t;
+                        }
+                    }
+                    Err(RecvTimeoutError::Timeout) => panic!("no {what}; the screen:\n{}", self.screen()),
+                    Err(e) => panic!("{what}: {e}"),
+                }
+            }
+        }
+
+        fn screen(&self) -> String {
+            let term = self.session.term.lock();
+            let last = term.grid().last_column();
+            term.bounds_to_string(Point::new(Line(0), Column(0)), Point::new(Line(23), last)).trim_end().to_string()
+        }
+
+        fn run(&self, line: &str) -> Finished {
+            self.session.write(format!("{line}\r").into_bytes());
+            self.wait(line, |e| match e {
+                SessionEvent::CommandEnded(f) => Some(f),
+                _ => None,
+            })
+        }
+    }
+
+    /// A shell with an empty home, so that the tests do not depend on (or
+    /// touch) the history and settings of whoever runs them.
+    fn shell(name: &str, rc: (&str, &str)) -> Option<(Tab, PathBuf)> {
+        let program = ["/usr/bin", "/bin", "/usr/local/bin"].iter().map(|d| format!("{d}/{name}")).find(|p| std::path::Path::new(p).exists())?;
+        let home = std::env::temp_dir().join(format!("ait-test-{name}-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let rc_path = home.join(rc.0);
+        std::fs::create_dir_all(rc_path.parent().unwrap()).unwrap();
+        std::fs::write(rc_path, rc.1).unwrap();
+        // Other tests may write the scripts at the same time; that is the point of the rename.
+        let mut launch = Launch::shell(&[program], true);
+        launch.env.extend([("HOME".into(), home.display().to_string()), ("XDG_CONFIG_HOME".into(), home.join(".config").display().to_string()),
+                           ("XDG_DATA_HOME".into(), home.display().to_string()), ("HISTFILE".into(), home.join("hist").display().to_string())]);
+        Some((Tab::new(launch), home))
+    }
+
+    fn command_and_status(f: &Finished) -> (Option<&str>, Option<i32>) {
+        (f.command.as_deref(), f.status)
+    }
+
+    #[test]
+    fn bash_tells_what_failed() {
+        let rc = "HISTCONTROL=ignoreboth\nPS1='test> '\nPROMPT_COMMAND='true'\nalias hej='echo hej'\n";
+        let Some((tab, home)) = shell("bash", (".bashrc", rc)) else { return };
+        let f = tab.run("ls /finns-inte");
+        assert_eq!(command_and_status(&f), (Some("ls /finns-inte"), Some(2)));
+        assert!(f.output.contains("/finns-inte") && !f.output.contains("test>"), "{}", f.output);
+        assert_eq!(f.cwd.as_deref(), Some("/tmp"));
+        assert!(f.failed());
+        // The same again: no new history entry, but it is known all the same.
+        let f = tab.run("ls /finns-inte");
+        assert_eq!(command_and_status(&f), (Some("ls /finns-inte"), Some(2)));
+        assert!(!f.private);
+        // A leading space keeps a command out of the history, and from the agent.
+        let f = tab.run(" ls /hemligt");
+        assert_eq!(command_and_status(&f), (None, Some(2)));
+        assert!(f.private && !f.failed());
+        // The user's own settings and $? are untouched by the marks.
+        assert_eq!(tab.run("hej").output, "hej");
+        assert_eq!(tab.run("(exit 7)").status, Some(7));
+        assert_eq!(tab.run("echo \"$?\"").output, "7");
+        let f = tab.run("printf '%s;%s\\n' 'a%b' å");
+        assert_eq!(command_and_status(&f), (Some("printf '%s;%s\\n' 'a%b' å"), Some(0)));
+        assert_eq!(f.output, "a%b;å");
+        // Longer than the window is wide, twice.
+        let long = format!("false {}", "x".repeat(150));
+        assert_eq!(tab.run(&long).command.as_deref(), Some(&long[..]));
+        assert_eq!(tab.run(&long).command.as_deref(), Some(&long[..]));
+        assert!(tab.session.busy().is_none());
+        drop(tab);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn zsh_tells_what_failed() {
+        let Some((tab, home)) = shell("zsh", (".zshrc", "PS1='test> '\nsetopt hist_ignore_space\nhej() { echo hej }\n")) else { return };
+        let f = tab.run("ls /finns-inte");
+        assert_eq!(command_and_status(&f), (Some("ls /finns-inte"), Some(2)));
+        assert!(f.output.contains("/finns-inte"));
+        assert!(tab.run(" ls /hemligt").private);
+        assert_eq!(tab.run("hej").output.lines().last(), Some("hej"));
+        assert_eq!(tab.run("echo \"${ZDOTDIR-tom}\"").output.lines().last(), Some("tom"));
+        drop(tab);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn fish_tells_what_failed() {
+        let Some((tab, home)) = shell("fish", (".config/fish/config.fish", "function fish_greeting; end\nfunction hej; echo hej; end\n")) else { return };
+        let f = tab.run("ls /finns-inte");
+        assert_eq!(command_and_status(&f), (Some("ls /finns-inte"), Some(2)));
+        assert!(f.output.contains("/finns-inte"));
+        assert!(tab.run("hej").output.contains("hej"));
+        drop(tab);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_running_program_is_noticed() {
+        let Some((tab, home)) = shell("bash", (".bashrc", "PS1='test> '\n")) else { return };
+        tab.session.write(&b"sleep 30\r"[..]);
+        tab.wait("start", |e| matches!(e, SessionEvent::CommandStarted).then_some(()));
+        let end = Instant::now() + Duration::from_secs(5);
+        while tab.session.busy().as_deref() != Some("sleep") {
+            assert!(Instant::now() < end, "{:?}", tab.session.busy());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        tab.session.write(&b"\x03"[..]);
+        let f = tab.wait("end", |e| match e { SessionEvent::CommandEnded(f) => Some(f), _ => None });
+        assert_eq!(f.status, Some(130));
+        assert!(!f.failed());
+        drop(tab);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_program_that_fails_stays_to_be_read() {
+        let argv = ["sh", "-c", "echo 'sista ordet'; exit 3"].map(String::from);
+        let tab = Tab::new(Launch::command(&argv));
+        let stay = tab.wait("exit", |e| match e { SessionEvent::Exited { stay } => Some(stay), _ => None });
+        assert!(stay);
+        assert!(tab.screen().contains("sista ordet") && tab.screen().contains('3'), "{}", tab.screen());
+
+        let tab = Tab::new(Launch::command(&["true".to_string()]));
+        assert!(!tab.wait("exit", |e| match e { SessionEvent::Exited { stay } => Some(stay), _ => None }));
+    }
+
+    #[test]
+    fn lots_of_output_arrives_whole() {
+        let tab = Tab::new(Launch::command(&["seq", "1", "200000"].map(String::from)));
+        tab.wait("exit", |e| matches!(e, SessionEvent::Exited { .. }).then_some(()));
+        assert!(tab.screen().ends_with("199999\n200000"), "{}", tab.screen());
+    }
+
+    #[test]
+    fn programs_get_answers_and_the_size() {
+        let mut tab = Tab::new(Launch::command(&["sh", "-c", "read x; stty size; printf '\\033[6n'; read -r y; exit 1"].map(String::from)));
+        tab.session.resize(Size { cols: 100, rows: 24 }, (8, 16));
+        tab.session.write(&b"\r"[..]);
+        std::thread::sleep(Duration::from_millis(200));
+        tab.session.write(&b"\r"[..]);
+        tab.wait("exit", |e| matches!(e, SessionEvent::Exited { .. }).then_some(()));
+        assert!(tab.screen().contains("24 100"), "{}", tab.screen());
+        assert!(tab.screen().contains("^[[3;1R"), "{}", tab.screen());
+    }
+}

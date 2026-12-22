@@ -1,0 +1,16 @@
+[Desktop Entry]
+Name=Terminal
+GenericName=Terminal
+Comment=A terminal where the system's AI agent explains errors and suggests commands
+Comment[sv]=En terminal där systemets AI-agent förklarar fel och föreslår kommandon
+Type=Application
+Exec=ai-terminal
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=Shell;Prompt;Command;Commandline;Console;AI;Agent;
+Keywords[sv]=Skal;Prompt;Kommando;Kommandorad;Konsol;AI;Agent;
+Icon=lfs.ainative.Terminal
+StartupNotify=true
+StartupWMClass=lfs.ainative.Terminal
+X-TerminalArgExec=-e
+X-TerminalArgDir=--working-directory=

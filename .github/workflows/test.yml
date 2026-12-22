@@ -1,0 +1,35 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Actions are pinned to commits, not tags, so a moved tag cannot change what runs.
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      # The version lfs builds with. A newer one can bring new clippy rules.
+      - name: Rust
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal --component clippy
+          rustup default 1.97.1
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --locked
+      - name: The agent, against a pretend goose
+        run: |
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install websockets
+          cargo build --locked
+          PATH="/tmp/venv/bin:$PATH" tests/agent.sh target/debug/ai-terminal
+      - name: Desktop file
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy desktop-file-utils
+          desktop-file-validate packaging/*.desktop

@@ -1,1 +1,89 @@
-# terminal
+# ai-terminal
+
+En terminal i Rust, ritad av grafikkortet, för [AI-native LFS](https://github.com/felixarvid2/lfs). Systemets AI-agent förklarar fel och föreslår kommandon direkt i fönstret.
+
+![Terminalen med agentens panel](docs/terminal.png)
+
+*Bilden är tagen mot en låtsasagent med ett färdigt svar (`tests/fake_goose.py`).*
+
+- **Emuleringen** är [alacritty_terminal](https://crates.io/crates/alacritty_terminal), samma motor som i Alacritty.
+- **Ritningen** görs med [wgpu](https://wgpu.rs): Vulkan, annars OpenGL. Kortet som skärmen sitter på används, så att ett extra NVIDIA-kort får sova.
+- **Agenten** är `goose serve` från lfs, över ACP på `127.0.0.1`. Utan den är det en vanlig terminal.
+
+## Agenten
+
+När ett kommando misslyckas visas *Förklara* nere i fönstret. Tryck på den, eller Ctrl+Shift+E, så får agenten kommandot, felkoden och utskriften. Är något markerat gäller frågan det i stället. Ctrl+Shift+A öppnar panelen för egna frågor.
+
+- **Inget skickas förrän du ber om det.** *Visa det som skickades* visar exakt vad agenten fick.
+- **Lösenord och nycklar stryks först**, med reglerna i `[privacy]` i `/etc/ai/agent.toml` och de inbyggda. Reglerna känner igen vanliga mönster, inte alla hemligheter.
+- **Inget kommando körs av sig självt.** *Infoga* lägger förslaget på prompten, och du trycker Enter. Kommandon som till exempel tar bort filer får en varning.
+- **Verktyg godkänner du.** Vill agenten göra något själv visas vad, med *Tillåt en gång*, *Tillåt alltid* och *Neka*.
+
+Terminalen behöver veta var ett kommando börjar och slutar. Det ordnar den själv i bash, zsh och fish, utan att ändra dina filer.
+
+Prova förbindelsen utan fönster:
+
+```bash
+ai-terminal --check "Vad är en inod?"
+```
+
+## Bygga
+
+Kräver Rust 1.95 eller senare. Inga utvecklingspaket behövs: Wayland, X11, xkbcommon, Vulkan och OpenGL öppnas när programmet startar.
+
+```bash
+cargo build --release --locked
+```
+
+```bash
+target/release/ai-terminal
+```
+
+I LFS byggs den med `lpkg`, se [packaging/lfs](packaging/lfs/README.md).
+
+## Använda
+
+| Kortkommando | Gör |
+| --- | --- |
+| Ctrl+Shift+E | Förklara det markerade, senaste felet eller skärmen |
+| Ctrl+Shift+A | Agenten |
+| Ctrl+Shift+T / N | Ny flik / nytt fönster |
+| Ctrl+Shift+W / Q | Stäng fliken / fönstret |
+| Ctrl+PgUp / PgDn, Alt+1 … 9 | Byt flik |
+| Ctrl+Shift+O | Översikt över flikarna |
+| Ctrl+Shift+C / V | Kopiera / klistra in |
+| Ctrl+Shift+F | Sök |
+| Shift+PgUp / PgDn | Bläddra |
+| Ctrl++ / - / 0 | Textens storlek |
+| Ctrl+klick | Öppna en länk |
+| Alt+dra | Markera ett block |
+| Shift+mus | Markera när ett program använder musen |
+| F11 | Helskärm |
+
+`ai-terminal -e KOMMANDO …` kör ett kommando i stället för skalet. Inställningarna ligger i `~/.config/ai-terminal/config.toml`; [packaging/config.toml](packaging/config.toml) visar alla med sina standardvärden.
+
+## Koden
+
+| Fil | Innehåll |
+| --- | --- |
+| `src/session.rs`, `shell.rs`, `marks.rs` | Skalet, dess PTY och var kommandon börjar och slutar |
+| `src/view.rs`, `text.rs`, `custom_glyphs.rs` | Rutnätet, texten och ramtecknen |
+| `src/gfx.rs`, `gfx.wgsl` | Grafikkortet |
+| `src/app.rs`, `frame.rs`, `panel.rs`, `ui.rs`, `field.rs` | Fönstret, flikarna, menyerna och agentens panel |
+| `src/agent/` | ACP, frågan, strykningen av hemligheter och svaret |
+
+## Testa
+
+```bash
+cargo test
+```
+
+Agenten kan provas utan goose. `tests/fake_goose.py` behöver Pythonpaketet `websockets`:
+
+```bash
+tests/agent.sh target/debug/ai-terminal
+```
+
+## Typsnitt
+
+Ubuntu Sans och Ubuntu Sans Mono ([UFL](assets/fonts/UFL.txt)) och DejaVu Sans Mono för symboler ([licens](assets/fonts/DejaVu-LICENSE.txt)) följer med i programmet. Emoji och andra skriftspråk tas från systemets typsnitt.
