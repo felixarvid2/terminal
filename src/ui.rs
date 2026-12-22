@@ -1,0 +1,195 @@
+//! Widgets. The window is drawn anew every time, and what can be clicked is
+//! noted on the way; the last one drawn is on top.
+
+use winit::window::ResizeDirection;
+
+use crate::{
+    agent::Choice,
+    gfx::{Rect, Scene},
+    icons::Icon,
+    text::{Fit, POINT, Span, Text},
+    theme::{self, Rgba},
+};
+
+/// Logical pixels: 11 points, as the terminal's own text.
+pub const NORMAL: f32 = 11.0 * POINT;
+pub const SMALL: f32 = 13.0;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum MenuKind {
+    New,
+    Main,
+    /// Right click in the terminal, at this place, over this link.
+    Context(f32, f32, Option<String>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    /// Something that is only in the way of what is behind it.
+    Nothing,
+    // The window
+    Titlebar,
+    Resize(ResizeDirection),
+    Minimize,
+    Maximize,
+    Fullscreen,
+    CloseWindow,
+    NewWindow,
+    // Tabs
+    NewTab,
+    Container(String),
+    Tab(u64),
+    CloseTab(u64),
+    Overview,
+    // The terminal
+    Terminal,
+    Scrollbar,
+    Copy,
+    Paste,
+    SelectAll,
+    OpenLink(String),
+    CopyText(String),
+    Zoom(i8),
+    Search,
+    SearchField,
+    SearchOlder,
+    SearchNewer,
+    CloseSearch,
+    // Menus and dialogs
+    Menu(MenuKind),
+    CloseOverlay,
+    Confirm,
+    Help,
+    Settings,
+    // The agent
+    Panel,
+    PanelEdge,
+    Transcript,
+    Field,
+    Explain,
+    ExplainScreen,
+    Dismiss,
+    Send,
+    Stop,
+    NewConversation,
+    ShowSent(usize),
+    Attach,
+    Insert(String),
+    Answer(Choice),
+}
+
+pub struct Hit {
+    pub rect: Rect,
+    pub action: Action,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Look {
+    Plain,
+    Strong,
+    Danger,
+}
+
+pub struct Ui<'a> {
+    pub scene: &'a mut Scene,
+    pub text: &'a mut Text,
+    pub hits: &'a mut Vec<Hit>,
+    pub scale: f32,
+    /// None: the mouse is elsewhere, or over something on top.
+    pub mouse: Option<(f32, f32)>,
+}
+
+impl Ui<'_> {
+    /// Whole pixels from logical ones.
+    pub fn s(&self, v: f32) -> f32 {
+        (v * self.scale).round()
+    }
+
+    pub fn hover(&self, r: Rect) -> bool {
+        self.mouse.is_some_and(|(x, y)| r.contains(x, y) && self.scene.clip().contains(x, y))
+    }
+
+    pub fn hit(&mut self, r: Rect, action: Action) {
+        let c = self.scene.clip();
+        let (x, y) = (r.x.max(c.x), r.y.max(c.y));
+        let rect = Rect::new(x, y, r.right().min(c.right()) - x, r.bottom().min(c.bottom()) - y);
+        if rect.w > 0.0 && rect.h > 0.0 {
+            self.hits.push(Hit { rect, action });
+        }
+    }
+
+    /// One line, cut if it does not fit. Its width.
+    pub fn label(&mut self, r: Rect, align: f32, size: f32, span: Span) -> f32 {
+        let size = size * self.scale;
+        let l = self.text.layout(&[span], size, (size * 1.3).round(), Fit::Cut(r.w));
+        self.text.draw(self.scene, &l, r.x + (r.w - l.w) * align, r.y + (r.h - l.h) / 2.0);
+        l.w
+    }
+
+    pub fn width(&mut self, size: f32, span: Span) -> f32 {
+        let size = size * self.scale;
+        self.text.layout(&[span], size, (size * 1.3).round(), Fit::Free).w
+    }
+
+    /// Text over as many lines as it takes. Its height.
+    pub fn wrapped(&mut self, x: f32, y: f32, w: f32, size: f32, spans: &[Span]) -> f32 {
+        let size = size * self.scale;
+        let l = self.text.layout(spans, size, (size * 1.4).round(), Fit::Wrap(w));
+        self.text.draw(self.scene, &l, x, y);
+        l.h
+    }
+
+    pub fn icon(&mut self, icon: Icon, r: Rect, size: f32, color: Rgba) {
+        let (x, y) = r.center();
+        let size = self.s(size);
+        self.text.icon(self.scene, icon, x, y, size, color);
+    }
+
+    /// `on`: what it opens is open.
+    pub fn icon_button(&mut self, icon: Icon, r: Rect, size: f32, on: bool, action: Action) {
+        let hover = self.hover(r);
+        if on || hover {
+            let shade = theme::TITLE.alpha(if on { 0.14 } else { 0.08 });
+            let radius = self.s(7.0);
+            self.scene.rounded(r, radius, shade);
+        }
+        self.icon(icon, r, size, if on || hover { theme::TITLE } else { theme::ICON });
+        self.hit(r, action);
+    }
+
+    pub fn button_width(&mut self, label: &str) -> f32 {
+        self.width(SMALL, Span::new(label, theme::TEXT).weight(500)) + self.s(24.0)
+    }
+
+    pub fn button(&mut self, r: Rect, label: &str, look: Look, action: Action) {
+        let (back, front) = match look {
+            Look::Plain => (theme::SURFACE, theme::TEXT),
+            Look::Strong => (theme::BLUE, theme::CRUST),
+            Look::Danger => (theme::RED, theme::CRUST),
+        };
+        let back = if self.hover(r) { back.mix(Rgba::new(0xffffff), 0.12) } else { back };
+        let radius = self.s(7.0);
+        self.scene.rounded(r, radius, back);
+        self.label(r, 0.5, SMALL, Span::new(label, front).weight(500));
+        self.hit(r, action);
+    }
+
+    /// A box that lies on top of the window.
+    pub fn popup(&mut self, r: Rect) {
+        let (radius, reach, line) = (self.s(12.0), self.s(18.0), self.s(1.0));
+        self.scene.shadow(r, radius, reach);
+        self.scene.bordered(r, radius, theme::POPUP, theme::SURFACE_HIGH, line);
+        self.hit(r, Action::Nothing);
+    }
+
+    pub fn close_circle(&mut self, x: f32, y: f32, color: Rgba, icon: Icon, action: Action) {
+        let r = self.s(8.0);
+        let near = Rect::new(x - self.s(15.0), 0.0, self.s(30.0), 2.0 * y);
+        let hover = self.hover(near);
+        self.scene.circle(x, y, 8.0 * self.scale, color);
+        if hover {
+            self.icon(icon, Rect::new(x - r, y - r, 2.0 * r, 2.0 * r), 12.0, theme::CRUST.alpha(0.75));
+        }
+        self.hit(near, action);
+    }
+}

@@ -1,0 +1,632 @@
+//! Text: fonts and shaping by cosmic-text, and the glyphs in the GPU's atlases.
+
+use std::{
+    collections::{HashMap, HashSet},
+    hash::{Hash, Hasher},
+    rc::Rc,
+};
+
+use cosmic_text::{
+    Attrs, Buffer, CacheKey, Cursor, Ellipsize, EllipsizeHeightLimit, Fallback, Family, FontSystem, Metrics, PlatformFallback,
+    Shaping, Style, SubpixelBin, SwashCache, SwashContent, Weight, Wrap, fontdb, skrifa,
+};
+
+use crate::{
+    config,
+    custom_glyphs,
+    gfx::{COLOR_ATLAS, MASK_ATLAS, Rect, Scene, Sprite, Upload},
+    icons::Icon,
+    theme::Rgba,
+};
+
+/// Logical pixels per point.
+pub const POINT: f32 = 4.0 / 3.0;
+pub const UI: &str = "Ubuntu Sans";
+const EMOJI: &str = "Noto Color Emoji";
+const SYMBOLS: &str = "DejaVu Sans Mono";
+
+/// Fonts to look in for characters the chosen one does not have: those with
+/// even widths first.
+struct Fallbacks;
+
+impl Fallback for Fallbacks {
+    fn common_fallback(&self) -> &[&'static str] {
+        &[
+            "Ubuntu Sans Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Symbols Nerd Font Mono", "Symbols Nerd Font",
+            "Noto Sans Symbols 2", "Noto Sans Symbols2", "Noto Sans Symbols", "Noto Sans Math", "DejaVu Sans",
+            "Noto Sans", "FreeMono", "FreeSans", EMOJI,
+        ]
+    }
+    fn forbidden_fallback(&self) -> &[&'static str] {
+        &[]
+    }
+    fn script_fallback(&self, script: unicode_script::Script, locale: &str) -> &[&'static str] {
+        PlatformFallback.script_fallback(script, locale)
+    }
+}
+
+/// Which font to ask for a piece of text. cosmic-text only looks for the
+/// fonts above when they come in exactly the wanted weight, so symbols among
+/// bold letters are given a font here.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Pick {
+    Own,
+    Symbols,
+    Emoji,
+    /// Whatever the system has, in regular weight.
+    Any,
+}
+
+/// Free places in an atlas, in rows.
+struct Shelves {
+    size: u32,
+    x: u32,
+    y: u32,
+    row: u32,
+}
+
+impl Shelves {
+    fn place(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
+        // A pixel between, so that scaled glyphs do not see their neighbours.
+        if self.x + w + 1 > self.size {
+            self.y += self.row;
+            (self.x, self.row) = (0, 0);
+        }
+        if w + 1 > self.size || self.y + h + 1 > self.size {
+            return None;
+        }
+        let at = (self.x, self.y);
+        self.x += w + 1;
+        self.row = self.row.max(h + 1);
+        Some(at)
+    }
+}
+
+struct Atlas {
+    mask: Shelves,
+    color: Shelves,
+    uploads: Vec<Upload>,
+    full: bool,
+}
+
+impl Atlas {
+    fn new() -> Self {
+        let empty = |size| Shelves { size, x: 0, y: 0, row: 0 };
+        Self { mask: empty(MASK_ATLAS), color: empty(COLOR_ATLAS), uploads: Vec::new(), full: false }
+    }
+
+    fn add(&mut self, w: u32, h: u32, left: f32, top: f32, color: bool, data: Vec<u8>) -> Option<Sprite> {
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let Some((x, y)) = (if color { &mut self.color } else { &mut self.mask }).place(w, h) else {
+            self.full = true;
+            return None;
+        };
+        self.uploads.push(Upload { color, x, y, w, h, data });
+        Some(Sprite { uv: [x as f32, y as f32, w as f32, h as f32], left, top, color })
+    }
+}
+
+/// The terminal's cells, in whole pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Cell {
+    pub w: f32,
+    pub h: f32,
+    pub baseline: f32,
+    pub underline: f32,
+    pub strikeout: f32,
+    pub line: f32,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct CellKey {
+    c: char,
+    more: Vec<char>,
+    bold: bool,
+    italic: bool,
+    wide: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Span {
+    pub text: String,
+    pub color: Rgba,
+    pub weight: u16,
+    pub italic: bool,
+    pub mono: bool,
+}
+
+impl Span {
+    pub fn new(text: impl Into<String>, color: Rgba) -> Self {
+        Self { text: text.into(), color, weight: 400, italic: false, mono: false }
+    }
+
+    pub fn weight(self, weight: u16) -> Self {
+        Self { weight, ..self }
+    }
+
+    pub fn mono(self) -> Self {
+        Self { mono: true, ..self }
+    }
+}
+
+/// Text laid out, relative to its upper left corner.
+pub struct Layout {
+    glyphs: Vec<(CacheKey, f32, f32, Rgba)>,
+    pub w: f32,
+    pub h: f32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Fit {
+    /// One line, however long.
+    Free,
+    /// One line, cut with … where it no longer fits.
+    Cut(f32),
+    /// As many lines as it takes.
+    Wrap(f32),
+}
+
+pub struct Text {
+    pub fonts: FontSystem,
+    swash: SwashCache,
+    atlas: Atlas,
+    glyphs: HashMap<CacheKey, Option<Sprite>>,
+    cells: HashMap<CellKey, Rc<[(Sprite, f32, f32)]>>,
+    icons: HashMap<(Icon, u32), Option<Sprite>>,
+    layouts: HashMap<u64, (Rc<Layout>, u64)>,
+    frame: u64,
+    family: String,
+    /// The characters in the font of the window, of the terminal, and of symbols.
+    known: [HashSet<char>; 3],
+    size: f32,
+    pub cell: Cell,
+}
+
+impl Text {
+    pub fn new(font: &config::Font, scale: f32) -> Self {
+        let mut db = fontdb::Database::new();
+        for data in [
+            &include_bytes!("../assets/fonts/UbuntuSans.ttf")[..],
+            include_bytes!("../assets/fonts/UbuntuSansMono.ttf"),
+            include_bytes!("../assets/fonts/UbuntuSansMono-Italic.ttf"),
+            // For arrows and symbols, which Ubuntu's fonts lack.
+            include_bytes!("../assets/fonts/DejaVuSansMono.ttf"),
+        ] {
+            db.load_font_source(fontdb::Source::Binary(std::sync::Arc::new(data)));
+        }
+        db.load_system_fonts();
+        let locale = std::env::var("LANG").unwrap_or_default();
+        let locale = locale.split('.').next().unwrap_or("").replace('_', "-");
+        let locale = if locale.len() < 2 { "en-US".to_string() } else { locale };
+        let installed = db.faces().any(|f| f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(&font.family)));
+        let family = if installed { font.family.clone() } else { config::Font::default().family };
+        let known = [UI, &family, SYMBOLS].map(|name| characters(&db, name));
+        let mut text = Self {
+            fonts: FontSystem::new_with_locale_and_db_and_fallback(locale, db, Fallbacks),
+            swash: SwashCache::new(),
+            atlas: Atlas::new(),
+            glyphs: HashMap::new(),
+            cells: HashMap::new(),
+            icons: HashMap::new(),
+            layouts: HashMap::new(),
+            frame: 0,
+            family,
+            known,
+            size: 0.0,
+            cell: Cell::default(),
+        };
+        text.set_size(font.size * POINT * scale, font.line_height);
+        text
+    }
+
+    /// The terminal's font size, in pixels.
+    pub fn set_size(&mut self, size: f32, line_height: f32) {
+        self.size = size;
+        self.cell = self.measure(size, line_height);
+        self.cells.clear();
+    }
+
+    fn measure(&mut self, size: f32, line_height: f32) -> Cell {
+        use skrifa::{MetadataProvider, instance::{LocationRef, Size}};
+        let family = self.family.clone();
+        let glyph = self.shape("M", &family, 400, false, size).layout_runs().flat_map(|r| r.glyphs.to_vec()).next();
+        let (mut advance, mut ascent, mut descent, mut gap) = (size * 0.6, size, size * 0.25, 0.0);
+        let (mut under, mut strike, mut line) = (size * 0.1, size * 0.3, size * 0.06);
+        if let Some(g) = glyph {
+            advance = g.w;
+            let index = self.fonts.db().face(g.font_id).map_or(0, |f| f.index);
+            self.fonts.db().with_face_data(g.font_id, |data, _| {
+                if let Ok(font) = skrifa::FontRef::from_index(data, index) {
+                    let m = font.metrics(Size::new(size), LocationRef::default());
+                    (ascent, descent, gap) = (m.ascent, -m.descent, m.leading);
+                    if let Some(u) = m.underline {
+                        (under, line) = (-u.offset, u.thickness);
+                    }
+                    strike = m.strikeout.map_or(ascent * 0.3, |s| s.offset);
+                }
+            });
+        }
+        let own = ascent + descent + gap;
+        let h = (own * line_height).round().max(1.0);
+        let baseline = (ascent + (h - ascent - descent) / 2.0 - 0.1).ceil();
+        let line = line.round().max(1.0);
+        Cell {
+            w: advance.round().max(1.0),
+            h,
+            baseline,
+            underline: (baseline + under.max(line)).round().min(h - line),
+            strikeout: (baseline - strike).round(),
+            line,
+        }
+    }
+
+    /// Forget the glyphs, when an atlas is full or the card has been reset.
+    pub fn reset(&mut self) {
+        self.atlas = Atlas::new();
+        self.glyphs.clear();
+        self.cells.clear();
+        self.icons.clear();
+    }
+
+    /// The new glyphs since last time, or None if there was no room for them:
+    /// then everything must be drawn again.
+    pub fn uploads(&mut self) -> Option<Vec<Upload>> {
+        if self.atlas.full {
+            self.reset();
+            return None;
+        }
+        self.frame += 1;
+        // Text that has not been seen for a while.
+        if self.frame.is_multiple_of(256) {
+            let frame = self.frame;
+            self.layouts.retain(|_, (_, used)| frame - *used < 256);
+        }
+        Some(std::mem::take(&mut self.atlas.uploads))
+    }
+
+    fn shape(&mut self, text: &str, family: &str, weight: u16, italic: bool, size: f32) -> Buffer {
+        let mut b = Buffer::new_empty(Metrics::new(size, size * 1.25));
+        b.set_wrap(Wrap::None);
+        let own = Attrs::new().family(Family::Name(family)).weight(Weight(weight)).style(if italic { Style::Italic } else { Style::Normal });
+        let parts = if family == EMOJI { vec![(text, Pick::Own)] } else { split(text, &self.known[1], &self.known[2]) };
+        b.set_rich_text(parts.into_iter().map(|(t, pick)| (t, attributes(&own, pick))), &own, Shaping::Advanced, None);
+        b.shape_until_scroll(&mut self.fonts, false);
+        b
+    }
+
+    fn glyph(&mut self, key: CacheKey) -> Option<Sprite> {
+        if let Some(s) = self.glyphs.get(&key) {
+            return *s;
+        }
+        let sprite = self.swash.get_image_uncached(&mut self.fonts, key).and_then(|i| {
+            let (p, color) = (i.placement, i.content == SwashContent::Color);
+            let mut data = i.data;
+            if color {
+                // Emoji are often pictures of one size only. Take it large and
+                // make it small here, with every pixel counted.
+                let large = CacheKey { font_size_bits: 109f32.to_bits(), x_bin: SubpixelBin::Zero, y_bin: SubpixelBin::Zero, ..key };
+                if let Some(big) = self.swash.get_image_uncached(&mut self.fonts, large)
+                    && big.content == SwashContent::Color
+                    && big.placement.width >= p.width
+                    && big.placement.height >= p.height
+                {
+                    data = shrink(&big.data, (big.placement.width, big.placement.height), (p.width, p.height));
+                }
+            }
+            if color {
+                // As the blending wants it.
+                data.chunks_exact_mut(4).for_each(|p| (0..3).for_each(|c| p[c] = (u16::from(p[c]) * u16::from(p[3]) / 255) as u8));
+            }
+            self.atlas.add(p.width, p.height, p.left as f32, p.top as f32, color, data)
+        });
+        self.glyphs.insert(key, sprite);
+        sprite
+    }
+
+    /// Draw the character of a cell whose upper left corner is at x, y.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_cell(&mut self, scene: &mut Scene, x: f32, y: f32, c: char, more: &[char], bold: bool, italic: bool, wide: bool, color: Rgba) {
+        let key = CellKey { c, more: more.to_vec(), bold, italic, wide };
+        let glyphs = match self.cells.get(&key) {
+            Some(g) => g.clone(),
+            None => {
+                let g: Rc<[_]> = self.shape_cell(&key).into();
+                self.cells.insert(key, g.clone());
+                g
+            }
+        };
+        for (sprite, dx, dy) in glyphs.iter() {
+            scene.sprite(sprite, x + dx, y + dy, color);
+        }
+    }
+
+    fn shape_cell(&mut self, key: &CellKey) -> Vec<(Sprite, f32, f32)> {
+        let cell = self.cell;
+        if let Some(g) = custom_glyphs::draw(key.c, cell.w as usize, cell.h as usize) {
+            return self.atlas.add(g.w as u32, g.h as u32, 0.0, 0.0, false, g.data).map(|s| (s, 0.0, 0.0)).into_iter().collect();
+        }
+        let text: String = std::iter::once(key.c).chain(key.more.iter().copied()).collect();
+        // Emoji that take two cells, or ask to be emoji, come in colour.
+        let emoji = key.more.contains(&'\u{fe0f}') || (key.wide && matches!(key.c, '\u{1f000}'..='\u{1faff}' | '\u{231a}'..='\u{2bff}'));
+        let family = if emoji { EMOJI.to_string() } else { self.family.clone() };
+        let weight = if key.bold { 700 } else { 400 };
+        let room = cell.w * if key.wide { 2.0 } else { 1.0 };
+        let mut size = self.size;
+        let mut buffer = self.shape(&text, &family, weight, key.italic, size);
+        let width = |b: &Buffer| b.layout_runs().map(|r| r.line_w).fold(0.0, f32::max);
+        let w = width(&buffer);
+        if w > room * 1.05 {
+            // From another font, and wider than the cell.
+            size *= room / w;
+            buffer = self.shape(&text, &family, weight, key.italic, size);
+        }
+        // Glyphs of the terminal's own font stand where the font puts them;
+        // others are centered in their cells.
+        let w = width(&buffer);
+        let dx = if w < room { ((room - w) / 2.0).round() } else { 0.0 };
+        let keys: Vec<_> = buffer
+            .layout_runs()
+            .flat_map(|r| r.glyphs.iter().map(|g| g.physical((dx, 0.0), 1.0)).collect::<Vec<_>>())
+            .collect();
+        keys.into_iter()
+            .filter_map(|p| Some((self.glyph(p.cache_key)?, p.x as f32, cell.baseline + p.y as f32)))
+            .collect()
+    }
+
+    pub fn icon(&mut self, scene: &mut Scene, icon: Icon, x: f32, y: f32, size: f32, color: Rgba) {
+        let px = size.round().max(1.0) as u32;
+        let sprite = match self.icons.get(&(icon, px)) {
+            Some(s) => *s,
+            None => {
+                let s = self.atlas.add(px, px, 0.0, 0.0, false, icon.mask(px));
+                self.icons.insert((icon, px), s);
+                s
+            }
+        };
+        if let Some(s) = sprite {
+            scene.sprite(&s, (x - size / 2.0).round(), (y - size / 2.0).round(), color);
+        }
+    }
+
+    pub fn layout(&mut self, spans: &[Span], size: f32, line_height: f32, fit: Fit) -> Rc<Layout> {
+        let mut h = std::hash::DefaultHasher::new();
+        for s in spans {
+            (&s.text, s.color, s.weight, s.italic, s.mono).hash(&mut h);
+        }
+        (size.to_bits(), line_height.to_bits()).hash(&mut h);
+        match fit {
+            Fit::Free => 0u8.hash(&mut h),
+            Fit::Cut(w) => (1u8, w.to_bits()).hash(&mut h),
+            Fit::Wrap(w) => (2u8, w.to_bits()).hash(&mut h),
+        }
+        let key = h.finish();
+        let frame = self.frame;
+        if let Some((l, used)) = self.layouts.get_mut(&key) {
+            *used = frame;
+            return l.clone();
+        }
+        let buffer = self.buffer(spans, size, line_height, fit);
+        let mut out = Layout { glyphs: Vec::new(), w: 0.0, h: 0.0 };
+        for run in buffer.layout_runs() {
+            out.w = out.w.max(run.line_w);
+            out.h = out.h.max(run.line_top + run.line_height);
+            for g in run.glyphs {
+                let p = g.physical((0.0, run.line_y.round()), 1.0);
+                let color = spans.get(g.metadata).map_or(crate::theme::TEXT, |s| s.color);
+                out.glyphs.push((p.cache_key, p.x as f32, p.y as f32, color));
+            }
+        }
+        let out = Rc::new(out);
+        self.layouts.insert(key, (out.clone(), frame));
+        out
+    }
+
+    fn buffer(&mut self, spans: &[Span], size: f32, line_height: f32, fit: Fit) -> Buffer {
+        let mut b = Buffer::new_empty(Metrics::new(size, line_height));
+        match fit {
+            Fit::Free => b.set_wrap(Wrap::None),
+            Fit::Cut(w) => {
+                b.set_wrap(Wrap::None);
+                b.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)));
+                b.set_size(Some(w.max(1.0)), None);
+            }
+            Fit::Wrap(w) => {
+                b.set_wrap(Wrap::WordOrGlyph);
+                b.set_size(Some(w.max(1.0)), None);
+            }
+        }
+        let family = self.family.clone();
+        let attrs = |i: usize, s: &Span| {
+            Attrs::new()
+                .family(Family::Name(if s.mono { &family } else { UI }))
+                .weight(Weight(s.weight))
+                .style(if s.italic { Style::Italic } else { Style::Normal })
+                .metadata(i)
+        };
+        let all: Vec<_> = spans
+            .iter()
+            .enumerate()
+            .flat_map(|(i, s)| {
+                let own = attrs(i, s);
+                split(&s.text, &self.known[usize::from(s.mono)], &self.known[2]).into_iter().map(move |(t, pick)| (t, attributes(&own, pick)))
+            })
+            .collect();
+        b.set_rich_text(all, &Attrs::new().family(Family::Name(UI)), Shaping::Advanced, None);
+        b.shape_until_scroll(&mut self.fonts, false);
+        b
+    }
+
+    pub fn draw(&mut self, scene: &mut Scene, layout: &Layout, x: f32, y: f32) {
+        let (x, y) = (x.round(), y.round());
+        let c = scene.clip();
+        if y > c.bottom() || y + layout.h < c.y || c.w <= 0.0 {
+            return;
+        }
+        for (key, gx, gy, color) in &layout.glyphs {
+            if let Some(s) = self.glyph(*key) {
+                scene.sprite(&s, x + gx, y + gy, *color);
+            }
+        }
+    }
+
+    /// The text of a field, with a part of it marked.
+    pub fn draw_buffer(&mut self, scene: &mut Scene, b: &Buffer, x: f32, y: f32, color: Rgba, marked: Option<(Cursor, Cursor)>) {
+        for run in b.layout_runs() {
+            if let Some((from, to)) = marked {
+                for (mx, mw) in run.highlight(from, to) {
+                    scene.rect(Rect::new(x + mx, y + run.line_top, mw, run.line_height).round(), crate::theme::BLUE.alpha(0.35));
+                }
+            }
+            for g in run.glyphs {
+                let p = g.physical((0.0, run.line_y.round()), 1.0);
+                if let Some(s) = self.glyph(p.cache_key) {
+                    scene.sprite(&s, x + p.x as f32, y + p.y as f32, color);
+                }
+            }
+        }
+    }
+}
+
+/// A smaller RGBA picture, where each pixel is the average of what it covers.
+fn shrink(data: &[u8], from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
+    // The pixels under each new one along an axis, and how much of them.
+    let parts = |from: u32, to: u32| -> Vec<Vec<(usize, f32)>> {
+        let step = from as f32 / to as f32;
+        (0..to)
+            .map(|i| {
+                let (a, b) = (i as f32 * step, ((i + 1) as f32 * step).min(from as f32));
+                (a as u32..b.ceil() as u32).map(|p| (p as usize, (b.min(p as f32 + 1.0) - a.max(p as f32)).max(0.0))).collect()
+            })
+            .collect()
+    };
+    let (columns, rows) = (parts(from.0, to.0), parts(from.1, to.1));
+    let mut out = Vec::with_capacity((to.0 * to.1 * 4) as usize);
+    for row in &rows {
+        for column in &columns {
+            let (mut sum, mut alpha, mut area) = ([0.0; 3], 0.0, 0.0);
+            for &(y, h) in row {
+                for &(x, w) in column {
+                    let p = &data[(y * from.0 as usize + x) * 4..][..4];
+                    let a = f32::from(p[3]) * w * h;
+                    (0..3).for_each(|c| sum[c] += f32::from(p[c]) * a);
+                    alpha += a;
+                    area += w * h;
+                }
+            }
+            out.extend(sum.map(|c| (c / alpha.max(1e-6)).round() as u8));
+            out.push((alpha / area.max(1e-6)).round() as u8);
+        }
+    }
+    out
+}
+
+/// Every character a family has, in its first face.
+fn characters(db: &fontdb::Database, family: &str) -> HashSet<char> {
+    use skrifa::MetadataProvider;
+    let query = fontdb::Query { families: &[Family::Name(family)], ..Default::default() };
+    db.query(&query)
+        .and_then(|id| {
+            db.with_face_data(id, |data, index| {
+                let font = skrifa::FontRef::from_index(data, index).ok()?;
+                Some(font.charmap().mappings().filter_map(|(c, _)| char::from_u32(c)).collect())
+            })
+        })
+        .flatten()
+        .unwrap_or_default()
+}
+
+fn split<'a>(text: &'a str, own: &HashSet<char>, symbols: &HashSet<char>) -> Vec<(&'a str, Pick)> {
+    let mut parts: Vec<(usize, Pick)> = Vec::new();
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        let last = parts.last().map_or(Pick::Own, |p| p.1);
+        let pick = if chars.peek().is_some_and(|(_, next)| *next == '\u{fe0f}') {
+            Pick::Emoji
+        } else if c.is_ascii() || own.contains(&c) {
+            Pick::Own
+        } else if c.is_whitespace() || matches!(c, '\u{200d}' | '\u{fe00}'..='\u{fe0f}' | '\u{300}'..='\u{36f}' | '\u{1f3fb}'..='\u{1f3ff}') {
+            // Belongs to the character before.
+            last
+        } else if symbols.contains(&c) {
+            Pick::Symbols
+        } else {
+            Pick::Any
+        };
+        if parts.is_empty() || pick != last {
+            parts.push((i, pick));
+        }
+    }
+    let ends: Vec<usize> = parts.iter().skip(1).map(|p| p.0).chain([text.len()]).collect();
+    parts.into_iter().zip(ends).map(|((from, pick), to)| (&text[from..to], pick)).collect()
+}
+
+fn attributes<'a>(own: &Attrs<'a>, pick: Pick) -> Attrs<'a> {
+    let other = |own: &Attrs<'a>| own.clone().weight(Weight::NORMAL).style(Style::Normal);
+    match pick {
+        Pick::Own => own.clone(),
+        Pick::Symbols => other(own).family(Family::Name(SYMBOLS)),
+        Pick::Emoji => other(own).family(Family::Name(EMOJI)),
+        Pick::Any => other(own),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cells_as_in_the_screenshot() {
+        // 11 points at a scale of 1.25 gave cells of 10 by 22 pixels.
+        let t = Text::new(&config::Font::default(), 1.25);
+        assert_eq!((t.cell.w, t.cell.h), (10.0, 22.0));
+        assert!(t.cell.underline < t.cell.h && t.cell.underline > t.cell.baseline);
+    }
+
+    #[test]
+    fn symbols_do_not_depend_on_the_system() {
+        let t = Text::new(&config::Font::default(), 1.0);
+        let (own, symbols) = (&t.known[0], &t.known[2]);
+        assert_eq!(split("✳ Ab", own, symbols), [("✳", Pick::Symbols), (" Ab", Pick::Own)]);
+        assert_eq!(split("a✳\u{fe0f}日本", own, symbols), [("a", Pick::Own), ("✳\u{fe0f}", Pick::Emoji), ("日本", Pick::Any)]);
+        assert!(split("", own, symbols).is_empty());
+        for c in "⚠❯●✻✳→✓✗☐▶λ".chars() {
+            assert!(t.known[1].contains(&c) || symbols.contains(&c), "{c}");
+        }
+    }
+
+    #[test]
+    fn shrinking_counts_only_what_is_seen() {
+        // Two pixels into one: red, and one nobody can see.
+        assert_eq!(shrink(&[200, 0, 0, 255, 0, 255, 0, 0], (2, 1), (1, 1)), [200, 0, 0, 128]);
+        assert_eq!(shrink(&[9; 36], (3, 3), (2, 2)), [9; 16]);
+    }
+
+    #[test]
+    fn a_full_atlas_starts_over() {
+        let mut t = Text::new(&config::Font::default(), 1.0);
+        let mut scene = Scene::new();
+        t.set_size(200.0, 1.0);
+        for c in '!'..='~' {
+            t.draw_cell(&mut scene, 0.0, 0.0, c, &[], false, false, false, crate::theme::TEXT);
+            t.draw_cell(&mut scene, 0.0, 0.0, c, &[], true, false, false, crate::theme::TEXT);
+            t.draw_cell(&mut scene, 0.0, 0.0, c, &[], false, true, false, crate::theme::TEXT);
+        }
+        assert!(t.uploads().is_none());
+        t.draw_cell(&mut scene, 0.0, 0.0, 'a', &[], false, false, false, crate::theme::TEXT);
+        assert_eq!(t.uploads().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn layouts() {
+        let mut t = Text::new(&config::Font::default(), 1.0);
+        let long = [Span::new("ett två tre fyra fem sex sju åtta nio tio", crate::theme::TEXT)];
+        let free = t.layout(&long, 15.0, 20.0, Fit::Free);
+        let cut = t.layout(&long, 15.0, 20.0, Fit::Cut(100.0));
+        let wrap = t.layout(&long, 15.0, 20.0, Fit::Wrap(100.0));
+        assert!(free.w > 200.0 && free.h == 20.0);
+        assert!(cut.w <= 100.0 && cut.h == 20.0);
+        assert!(wrap.w <= 100.0 && wrap.h >= 60.0);
+    }
+}

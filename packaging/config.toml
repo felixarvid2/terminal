@@ -1,0 +1,51 @@
+# ai-terminal: ~/.config/ai-terminal/config.toml
+# Raderna med # visar standardvärdena. Ändringar gäller i nya fönster.
+
+[font]
+#family = "Ubuntu Sans Mono"
+# Storlek i pixlar före skärmens skalning. Ctrl++ och Ctrl+- ändrar den tillfälligt.
+#size = 11.0
+# 1.0 är typsnittets eget radavstånd.
+#line_height = 1.0
+
+[terminal]
+# Tomt: $SHELL. Annars programmet och dess argument, till exempel ["/usr/bin/fish"].
+#shell = []
+#scrollback = 10000
+# "block", "beam" eller "underline"
+#cursor = "block"
+#cursor_blink = false
+# Märker ut var kommandon börjar och slutar i bash, zsh och fish. Behövs för att
+# terminalen ska se att ett kommando misslyckades.
+#shell_integration = true
+# Fråga innan en flik där ett program körs stängs.
+#confirm_close = true
+# Program får lägga text i urklipp (OSC 52). De får aldrig läsa det.
+#clipboard_write = true
+
+[window]
+#width = 1100.0
+#height = 700.0
+#corner_radius = 12.0
+# Bakgrundens täckning, 0.1 till 1.0.
+#opacity = 1.0
+
+[gpu]
+# "auto": kortet som skärmen sitter på, så att NVIDIA-kortet får sova.
+# Annars en del av kortets namn, till exempel "nvidia" eller "radeon".
+#card = "auto"
+# "auto" (Vulkan, annars OpenGL), "vulkan" eller "gl"
+#api = "auto"
+
+[agent]
+#enabled = true
+# Erbjud en förklaring när ett kommando misslyckas. Inget skickas förrän du ber om det.
+#offer_help = true
+#panel_width = 400.0
+
+[colors]
+#background = "#1e1e2e"
+#foreground = "#cdd6f4"
+#cursor = "#f5e0dc"
+#selection = "#585b70"
+#palette = ["#45475a", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#bac2de", "#585b70", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#a6adc8"]
