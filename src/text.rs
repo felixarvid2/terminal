@@ -320,7 +320,7 @@ impl Text {
             }
             if color {
                 // As the blending wants it.
-                data.chunks_exact_mut(4).for_each(|p| (0..3).for_each(|c| p[c] = (u16::from(p[c]) * u16::from(p[3]) / 255) as u8));
+                data.as_chunks_mut::<4>().0.iter_mut().for_each(|p| (0..3).for_each(|c| p[c] = (u16::from(p[c]) * u16::from(p[3]) / 255) as u8));
             }
             self.atlas.add(p.width, p.height, p.left as f32, p.top as f32, color, data)
         });
