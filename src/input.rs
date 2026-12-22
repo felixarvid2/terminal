@@ -1,6 +1,10 @@
 //! What a key press, a mouse event or a paste is in bytes to the program.
-//! The rules for keys are those of Alacritty (Apache-2.0), including the
-//! kitty keyboard protocol, which alacritty_terminal keeps the modes of.
+//! The rules for keys are those of Alacritty, including the kitty keyboard
+//! protocol, which alacritty_terminal keeps the modes of.
+//!
+//! Parts of this file are adapted from Alacritty's src/input/keyboard.rs,
+//! rewritten and shortened. Copyright 2020 The Alacritty Project, licensed
+//! under the Apache License 2.0: see LICENSE-ALACRITTY.
 
 use alacritty_terminal::term::TermMode;
 use winit::{

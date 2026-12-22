@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 description = "GPU-drawn terminal for AI-native LFS: the system's AI agent explains errors and suggests commands"
+license = "MIT"
 repository = "https://github.com/felixarvid2/terminal"
 publish = false
 

@@ -1,22 +1,11 @@
 # ai-terminal i AI-native LFS
 
-`lfs.patch` lägger till terminalen i [felixarvid2/lfs](https://github.com/felixarvid2/lfs):
-
-- receptet `recipes/ai-terminal`, låst till en commit här, som `kladd`
-- `ai-terminal` först bland terminalerna som launchern (`ai <fråga>`) och Systempanelen (*Fråga agenten*) öppnar. COSMIC Terminal är kvar som reserv
-- `ai-terminal` bland paketen i `tools/cosmic/install-all.sh`
-- texterna i `README.md` och `docs/`
-
-Kör i en klon av lfs, med sökvägen till den här katalogen:
-
-```bash
-git apply --index ../terminal/packaging/lfs/lfs.patch
-```
-
-Bygg och installera sedan:
+Receptet ligger i [felixarvid2/lfs](https://github.com/felixarvid2/lfs), i `recipes/ai-terminal`, låst till en commit här. `tools/cosmic/install-all.sh` bygger terminalen tillsammans med skrivbordet. Bygg och installera bara den med:
 
 ```bash
 sudo lpkg install ai-terminal
 ```
 
 Uppgradera genom att ändra `version` och `commit` i `recipes/ai-terminal/recipe.toml`.
+
+Hur terminalen används i stället för COSMIC Terminal står i [docs/cosmic.md](https://github.com/felixarvid2/lfs/blob/main/docs/cosmic.md#filhanteraren-och-terminalen).
