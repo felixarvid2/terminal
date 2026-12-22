@@ -27,6 +27,14 @@ Prova förbindelsen utan fönster:
 ai-terminal --check "Vad är en inod?"
 ```
 
+## Installera
+
+På Ubuntu 24.04, Pop!_OS 24.04, Debian 13 och nyare (x86_64): hämta `.deb`-filen från [senaste versionen](https://github.com/felixarvid2/terminal/releases/latest) och installera den från katalogen där den ligger:
+
+```bash
+sudo apt install ./ai-terminal_*_amd64.deb
+```
+
 ## Bygga
 
 Kräver Rust 1.95 eller senare. Inga utvecklingspaket behövs: Wayland, X11, xkbcommon, Vulkan och OpenGL öppnas när programmet startar.
@@ -38,6 +46,8 @@ cargo build --release --locked
 ```bash
 target/release/ai-terminal
 ```
+
+`packaging/deb.sh` bygger `.deb`-filen i `target/deb/`. Den passar systemet den byggs på och nyare. En ny version släpps med flödet *release* under Actions, efter att `version` i `Cargo.toml` är höjd och `docs/releases/VERSION.md` är skriven.
 
 I LFS byggs den med `lpkg`, se [packaging/lfs](packaging/lfs/README.md).
 
