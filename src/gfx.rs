@@ -222,8 +222,9 @@ pub enum Drawn {
 }
 
 impl Gpu {
-    pub fn new(events: &ActiveEventLoop, window: Arc<Window>, wanted: &config::Gpu) -> Result<Self, String> {
-        let asleep = LetNvidiaSleep::if_unused(&wanted.card);
+    pub fn new(events: &ActiveEventLoop, window: Arc<Window>, wanted: &config::Gpu, first: bool) -> Result<Self, String> {
+        // Only before there are other threads that may read the environment.
+        let asleep = first.then(|| LetNvidiaSleep::if_unused(&wanted.card));
         let found = Self::find(events, &window, wanted);
         drop(asleep);
         let (instance, surface, adapter) = found?;

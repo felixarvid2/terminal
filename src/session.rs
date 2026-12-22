@@ -332,10 +332,7 @@ impl Worker {
                 let _ = pty.reregister(&self.shared.poller, PollEvent::new(0, true, writable), PollMode::Level);
             }
             // Before reading: what the program wrote last comes along below.
-            let exited = match pty.next_child_event() {
-                Some(ChildEvent::Exited(status)) => Some(status),
-                None => None,
-            };
+            let exited = pty.next_child_event().map(|ChildEvent::Exited(status)| status);
             loop {
                 match pty.reader().read(&mut buf) {
                     Ok(0) => break,

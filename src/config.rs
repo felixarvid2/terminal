@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::words::tr;
 
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub font: Font,
@@ -89,19 +89,6 @@ pub struct Colors {
     pub selection: Option<String>,
     /// The 16 ANSI colours.
     pub palette: Vec<String>,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            font: Font::default(),
-            terminal: Terminal::default(),
-            window: Window::default(),
-            gpu: Gpu::default(),
-            agent: AgentConfig::default(),
-            colors: Colors::default(),
-        }
-    }
 }
 
 impl Default for Font {

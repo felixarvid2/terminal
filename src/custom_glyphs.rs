@@ -136,7 +136,7 @@ pub fn draw(c: char, w: usize, h: usize) -> Option<Canvas> {
                 p.close();
                 out.path(&p, zeno::Fill::NonZero);
             } else {
-                out.path(&p, &Stroke::new(light as f32));
+                out.path(&p, Stroke::new(light as f32));
             }
         }
         _ => return None,

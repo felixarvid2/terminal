@@ -273,7 +273,7 @@ impl App {
         }
         let window = Arc::new(events.create_window(attributes).map_err(|e| e.to_string())?);
         window.set_ime_allowed(true);
-        let gpu = Gpu::new(events, window.clone(), &self.config.gpu)?;
+        let gpu = Gpu::new(events, window.clone(), &self.config.gpu, true)?;
         let scale = window.scale_factor() as f32;
         let text = Text::new(&self.config.font, scale);
         self.clipboard = Some(Clipboard::new(&events.owned_display_handle()));
@@ -1566,7 +1566,7 @@ impl App {
             Drawn::Again => self.redraw(),
             Drawn::Lost => {
                 win.text.reset();
-                match Gpu::new(events, win.window.clone(), &self.config.gpu) {
+                match Gpu::new(events, win.window.clone(), &self.config.gpu, false) {
                     Ok(gpu) => {
                         win.gpu = gpu;
                         self.redraw();

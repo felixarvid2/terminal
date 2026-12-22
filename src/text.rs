@@ -119,6 +119,9 @@ pub struct Cell {
     pub line: f32,
 }
 
+/// A glyph, and how far from the cell's corner its origin is.
+type Placed = (Sprite, f32, f32);
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct CellKey {
     c: char,
@@ -173,7 +176,7 @@ pub struct Text {
     swash: SwashCache,
     atlas: Atlas,
     glyphs: HashMap<CacheKey, Option<Sprite>>,
-    cells: HashMap<CellKey, Rc<[(Sprite, f32, f32)]>>,
+    cells: HashMap<CellKey, Rc<[Placed]>>,
     icons: HashMap<(Icon, u32), Option<Sprite>>,
     layouts: HashMap<u64, (Rc<Layout>, u64)>,
     frame: u64,
@@ -342,7 +345,7 @@ impl Text {
         }
     }
 
-    fn shape_cell(&mut self, key: &CellKey) -> Vec<(Sprite, f32, f32)> {
+    fn shape_cell(&mut self, key: &CellKey) -> Vec<Placed> {
         let cell = self.cell;
         if let Some(g) = custom_glyphs::draw(key.c, cell.w as usize, cell.h as usize) {
             return self.atlas.add(g.w as u32, g.h as u32, 0.0, 0.0, false, g.data).map(|s| (s, 0.0, 0.0)).into_iter().collect();

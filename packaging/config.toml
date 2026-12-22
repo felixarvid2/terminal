@@ -3,7 +3,7 @@
 
 [font]
 #family = "Ubuntu Sans Mono"
-# Storlek i pixlar före skärmens skalning. Ctrl++ och Ctrl+- ändrar den tillfälligt.
+# Storlek i punkter (pt), som i andra program. Ctrl++ och Ctrl+- ändrar den tillfälligt.
 #size = 11.0
 # 1.0 är typsnittets eget radavstånd.
 #line_height = 1.0
