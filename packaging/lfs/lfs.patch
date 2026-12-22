@@ -1,0 +1,185 @@
+diff --git a/README.md b/README.md
+index f0334f4..4ee81f2 100644
+--- a/README.md
++++ b/README.md
+@@ -34,7 +34,7 @@ LFS 13.1 + BLFS · Linux 7.3 + NVIDIA open modules · AMD iGPU för skärmen
+ | [`docs/containrar.md`](docs/containrar.md) | Andra distributioners paket: distrobox (apt, dnf, pacman i en container med podman utan root) och Nix (nixpkgs per användare) |
+ | [`docs/att-prova.md`](docs/att-prova.md) | **Checklista:** allt som ska provas på laptopen, nu under Pop!_OS och sedan på LFS |
+ | `lpkg/` | Pakethanteraren `lpkg` (Python, bara standardbiblioteket) och tester |
+-| `recipes/` | Recept: `linux`, `linux-firmware`, `libglvnd`, `nvidia-open`, `nvidia-utils`, `switcheroo-control`, `goose`, `shaderc` och `llama-cpp` (den lokala modellen), `just`, `greetd`, `kladd`, brandväggen (`libmnl`, `libnftnl`, `nftables`), Flatpak (`pyparsing`, `libostree`, `flatpak`), containrar (`go`, `conmon`, `crun`, `passt`, `catatonit`, `netavark`, `podman`, `distrobox`), `nix`, vardagsinställningarna `desktop-defaults` (minne och btrfs scrub), emoji-typsnittet `noto-emoji`, svenska och engelska ordlistor (`hunspell-dicts`), Android-telefoner i filhanteraren (`libmtp`), TPM2-stödet för systemd (`tpm2-tss`), Steams udev-regler för handkontroller (`steam-devices`), `cosmic-applet-ai`, Systempanelen `ai-monitor`, installationsprogrammet `ai-installer`, COSMIC (`cosmic-*`, `pop-launcher`, `xdg-desktop-portal-cosmic`, metapaketet `cosmic-desktop`) och säkerhetsuppdateringar av LFS-paket (`openssl`, `expat`, `pcre2`, `util-linux`, `vim`, `xz`, `zlib`, `d-bus`, `libffi`, `patch`, `pkgconf`, `shadow`) |
++| `recipes/` | Recept: `linux`, `linux-firmware`, `libglvnd`, `nvidia-open`, `nvidia-utils`, `switcheroo-control`, `goose`, `shaderc` och `llama-cpp` (den lokala modellen), `just`, `greetd`, `kladd`, brandväggen (`libmnl`, `libnftnl`, `nftables`), Flatpak (`pyparsing`, `libostree`, `flatpak`), containrar (`go`, `conmon`, `crun`, `passt`, `catatonit`, `netavark`, `podman`, `distrobox`), `nix`, vardagsinställningarna `desktop-defaults` (minne och btrfs scrub), emoji-typsnittet `noto-emoji`, svenska och engelska ordlistor (`hunspell-dicts`), Android-telefoner i filhanteraren (`libmtp`), TPM2-stödet för systemd (`tpm2-tss`), Steams udev-regler för handkontroller (`steam-devices`), `cosmic-applet-ai`, Systempanelen `ai-monitor`, terminalen `ai-terminal`, installationsprogrammet `ai-installer`, COSMIC (`cosmic-*`, `pop-launcher`, `xdg-desktop-portal-cosmic`, metapaketet `cosmic-desktop`) och säkerhetsuppdateringar av LFS-paket (`openssl`, `expat`, `pcre2`, `util-linux`, `vim`, `xz`, `zlib`, `d-bus`, `libffi`, `patch`, `pkgconf`, `shadow`) |
+ | `agent/` | Python-paketet `ai-agent`: MCP-servrarna för systemd, paket, nätverk, hårdvara, snapshots, omstarter och nätverk (`actions`) och filer och paket (`changes`), snapshot- och ändringshjälparna, hälsokollen, den lokala modellen (`ai-local`), maskering av känslig data, startskriptet för goose, klienten `ai` och pluginet till COSMIC:s launcher. I `agent/cosmic-applet-ai` finns panel-appleten, i `agent/ai-monitor` Systempanelen och i `agent/ai-installer` installationsprogrammet (Rust) |
+ | `tools/kontroll.sh` | Kör alla tester och kontrollerar recepten, skalskripten, systemd-enheterna och udev-reglerna. GitHub Actions kör det vid varje push |
+ | `tools/cosmic/` | `gen-recipes.py` som skapar COSMIC-recepten ur cosmic-epoch, och `install-all.sh` som bygger allt |
+diff --git a/agent/ai-monitor/src/health.rs b/agent/ai-monitor/src/health.rs
+index 516c08b..357b5d3 100644
+--- a/agent/ai-monitor/src/health.rs
++++ b/agent/ai-monitor/src/health.rs
+@@ -137,8 +137,14 @@ fn parse_disks(json: &str) -> Vec<DiskHealth> {
+ 
+ /// The terminals the launcher and the notifications use
+ /// (agent/src/ai_agent/launcher_plugin.py), in the same order.
+-const TERMINALS: [&[&str]; 5] =
+-    [&["cosmic-term", "-e"], &["foot"], &["alacritty", "-e"], &["kitty"], &["xterm", "-e"]];
++const TERMINALS: [&[&str]; 6] = [
++    &["ai-terminal", "-e"],
++    &["cosmic-term", "-e"],
++    &["foot"],
++    &["alacritty", "-e"],
++    &["kitty"],
++    &["xterm", "-e"],
++];
+ 
+ fn terminal() -> Option<Vec<String>> {
+     if let Ok(custom) = env::var("AI_TERMINAL")
+diff --git a/agent/src/ai_agent/launcher_plugin.py b/agent/src/ai_agent/launcher_plugin.py
+index 9fb58c3..943bba5 100644
+--- a/agent/src/ai_agent/launcher_plugin.py
++++ b/agent/src/ai_agent/launcher_plugin.py
+@@ -13,8 +13,8 @@ the answer streams there, tool approvals are asked there, and the
+ conversation can go on. The plugin never holds the ACP secret itself.
+ 
+ The terminal is $AI_TERMINAL (a command line ending in its "run this" flag,
+-e.g. "foot" or "kitty"), else the first of cosmic-term, foot, alacritty,
+-kitty and xterm that is installed.
++e.g. "foot" or "kitty"), else the first of ai-terminal, cosmic-term, foot,
++alacritty, kitty and xterm that is installed.
+ """
+ 
+ from __future__ import annotations
+@@ -30,7 +30,8 @@ from collections.abc import Callable
+ from typing import Any, TextIO
+ 
+ PREFIX = re.compile(r"^\s*ai\s+", re.IGNORECASE)
+-TERMINALS = [["cosmic-term", "-e"], ["foot"], ["alacritty", "-e"], ["kitty"], ["xterm", "-e"]]
++TERMINALS = [["ai-terminal", "-e"], ["cosmic-term", "-e"], ["foot"], ["alacritty", "-e"], ["kitty"],
++             ["xterm", "-e"]]
+ AI_COMMAND = "ai"
+ 
+ 
+@@ -94,7 +95,7 @@ class Plugin:
+         term = self.terminal()
+         if term is None:
+             self.send({"Append": {"id": 0, "name": "No terminal found",
+-                                  "description": "Install cosmic-term or set AI_TERMINAL",
++                                  "description": "Install ai-terminal or set AI_TERMINAL",
+                                   "icon": {"Name": "dialog-error"}}})
+             self.send("Finished")
+             return
+diff --git a/docs/agent.md b/docs/agent.md
+index e1e4f9d..a05292f 100644
+--- a/docs/agent.md
++++ b/docs/agent.md
+@@ -81,7 +81,7 @@ ai -i varför går fläkten hela tiden?  # fråga och fortsätt samtalet
+   - **Notis med knappar:** samma fråga visas också som en skrivbordsnotis med knapparna *Allow once*, *Always allow* och *Deny*. Det första svaret gäller, i notisen eller i terminalen, och den andra frågan stängs. Notisen kräver `notify-send` (libnotify), en grafisk session och en notisserver som visar knappar, som COSMIC:s. `AI_NOTIFY=0` stänger av den.
+   - Finns varken terminal eller notis nekas alla anrop som skulle ha frågat. Det gäller till exempel när stdin är en pipe och ingen grafisk session finns.
+ - **Ctrl-C** avbryter svaret som pågår. I väntan på en ny fråga avslutar det `ai`.
+-- **Launchern:** skriv `ai <fråga>` i COSMIC:s launcher (Super) och tryck Enter. Frågan öppnas i en terminal med `ai -i`, så att du kan godkänna verktyg och fortsätta samtalet där. Pluginet kontaktar inte agenten medan du skriver, och det har aldrig hemligheten. Terminalen är `cosmic-term`, eller det du anger i `AI_TERMINAL` (till exempel `foot`).
++- **Launchern:** skriv `ai <fråga>` i COSMIC:s launcher (Super) och tryck Enter. Frågan öppnas i en terminal med `ai -i`, så att du kan godkänna verktyg och fortsätta samtalet där. Pluginet kontaktar inte agenten medan du skriver, och det har aldrig hemligheten. Terminalen är `ai-terminal`, annars `cosmic-term`, eller det du anger i `AI_TERMINAL` (till exempel `foot`).
+ - Klienten säger i `initialize` att den varken ger agenten filåtkomst eller terminal (`fs`, `terminal`). Agenten når bara datorn genom sina MCP-servrar.
+ 
+ ### Stående godkännanden
+diff --git a/docs/att-prova.md b/docs/att-prova.md
+index c4e8202..33616b7 100644
+--- a/docs/att-prova.md
++++ b/docs/att-prova.md
+@@ -597,10 +597,14 @@ Kommandona finns i [`nvidia-hybrid.md`](nvidia-hybrid.md#verifiera).
+   - [ ] *Program* visar Firefox och COSMIC-programmen med sina riktiga namn och ikoner, och en rad per program
+   - [ ] *Avsluta* stänger ett program du har startat
+   - [ ] *Tjänster*: starta om `cups`. polkit-dialogen kommer upp, och tjänsten är igång efteråt. *Logg* visar rader
+-  - [ ] *Hälsa*: *Fråga agenten* öppnar COSMIC Terminal med `ai` och frågan. *Kontrollera nu* ger en ny tid
++  - [ ] *Hälsa*: *Fråga agenten* öppnar terminalen med `ai` och frågan. *Kontrollera nu* ger en ny tid
+   - [ ] *Värme och batteri* stämmer med `sensors` och COSMIC:s batteriapplet
+   - [ ] NVIDIA-kortet somnar med panelen öppen på *Översikt*: `runtime_status` blir `suspended`. Med *Grafik* öppen och inga program på kortet somnar det också, inom några minuter
+   - [ ] `prime-run glxgears`: *Grafik* visar kortets belastning och `glxgears` bland programmen som håller det vaket
++- [ ] Terminalen `ai-terminal` (installerad av `install-all.sh`):
++  - [ ] syns i startprogrammet med ikon, och `ai hej` i launchern öppnas i den
++  - [ ] `ls /finns/inte` erbjuder *Förklara*, och agenten svarar i panelen. *Infoga* lägger förslaget på prompten utan att köra det
++  - [ ] *Kortkommandon* i menyn visar AMD-kortet nederst, och NVIDIA-kortet somnar med terminalen öppen: `runtime_status` blir `suspended`
+ - [ ] Kladd (installerad av `install-all.sh`):
+   - [ ] syns i startprogrammet med ikon
+   - [ ] öppnar en `.md`, en `.docx` och en `.pdf` vid dubbelklick i filhanteraren (standardprogram via `/etc/xdg/mimeapps.list`)
+diff --git a/docs/bygglista.md b/docs/bygglista.md
+index 2838a24..547f3ae 100644
+--- a/docs/bygglista.md
++++ b/docs/bygglista.md
+@@ -182,9 +182,10 @@ Detaljerna finns i [nvidia-hybrid.md](nvidia-hybrid.md).
+      - Android-telefoner: kör `lpkg install libmtp` före gvfs och ta bort `-D mtp=false`. libmtp finns inte i BLFS. Dess udev-regler ger den inloggade användaren tillgång till telefonen.
+      - Polkit-reglerna som följer med UDisks låter den inloggade användaren montera USB-minnen utan lösenord. Säkerhetskopiedisken (etikett `ai-backup`) monteras inte av skrivbordet, se [agent.md](agent.md#säkerhetskopior).
+ 7. **Portaler:** [xdg-desktop-portal](https://www.linuxfromscratch.org/blfs/view/stable-systemd/x/xdg-desktop-portal.html), [libportal](https://www.linuxfromscratch.org/blfs/view/stable-systemd/general/libportal.html). Portalen för COSMIC (`xdg-desktop-portal-cosmic`) byggs i nästa steg.
+-8. **COSMIC:** kontrollera först att LLVM från fas 4 byggdes med Clang, som BLFS-sidan gör som standard: cosmic-greeter behöver `libclang.so` för att generera sina PAM-bindningar. Kör sedan `tools/cosmic/install-all.sh` som root. Skriptet tar först en snapshot av `/`. Sedan bygger det `just` och `greetd`, alla komponenter i `cosmic-desktop` och sist Kladd med svenska och engelska ordlistor (`hunspell-dicts`). Det tar några timmar: ungefär 25 Rust-byggen som hämtar sina crates från crates.io. Kör om skriptet efter ett fel, så hoppas färdiga paket över.
++8. **COSMIC:** kontrollera först att LLVM från fas 4 byggdes med Clang, som BLFS-sidan gör som standard: cosmic-greeter behöver `libclang.so` för att generera sina PAM-bindningar. Kör sedan `tools/cosmic/install-all.sh` som root. Skriptet tar först en snapshot av `/`. Sedan bygger det `just` och `greetd`, alla komponenter i `cosmic-desktop` och sist terminalen `ai-terminal` och Kladd med svenska och engelska ordlistor (`hunspell-dicts`). Det tar några timmar: ungefär 25 Rust-byggen som hämtar sina crates från crates.io. Kör om skriptet efter ett fel, så hoppas färdiga paket över.
+ 9. **Inloggning:** `systemctl enable cosmic-greeter`. Det ger greetd med COSMIC:s inloggningsskärm som `display-manager.service`. Starta om.
+ 10. **Program:**
++   - **Terminalen** `ai-terminal` ritas av grafikkortet, och agenten förklarar fel och föreslår kommandon i den ([källkod](https://github.com/felixarvid2/terminal)). Den installeras av `install-all.sh`, eller separat med `lpkg install ai-terminal`. COSMIC Terminal finns kvar bredvid.
+    - **Kladd**, din egen texteditor för text, Markdown, Word, OpenDocument, PDF, PowerPoint och kod. Den installeras av `install-all.sh`, eller separat med `lpkg install kladd`. Receptet är låst till taggen v2.21.1, och för att uppgradera ändrar du version och commit i `recipes/kladd/recipe.toml`. Kladd blir **standardprogram** för text, Markdown, kod, Word, OpenDocument, PDF och CSV, men inte för webbsidor. Det styrs av `/etc/xdg/mimeapps.list`, som går före COSMIC:s egna förval. Ditt eget val i COSMIC:s inställningar går i sin tur före den filen. Kladd behöver alsa-lib (steg 1) för att bygga. Den använder också flera program när de finns:
+      - `git` för Git-panelen
+      - CUPS (`lp`) för utskrift
+diff --git a/recipes/ai-terminal/recipe.toml b/recipes/ai-terminal/recipe.toml
+new file mode 100644
+index 0000000..1cb7909
+--- /dev/null
++++ b/recipes/ai-terminal/recipe.toml
+@@ -0,0 +1,40 @@
++# ai-terminal: the terminal, drawn by the GPU, where the AI agent explains
++# errors and suggests commands. https://github.com/felixarvid2/terminal
++# To upgrade: new version and commit here, then `lpkg install ai-terminal`.
++
++[package]
++name = "ai-terminal"
++version = "0.1.0"
++description = "Terminal drawn by the GPU, where the AI agent explains errors and suggests commands"
++
++[[source]]
++git = "https://github.com/felixarvid2/terminal"
++commit = "c5585096ebee8f74e68012ed7c320badabcb4aad"
++
++[depends]
++# Wayland, libxkbcommon, Vulkan and OpenGL are opened at run time (phase 4).
++# The agent (goose) is used when it is there. The fonts are in the program;
++# emoji come from noto-emoji.
++build = ["rustc"]
++
++[build]
++script = '''
++grep -qx "version = \"$VERSION\"" Cargo.toml
++cargo build --release --locked
++install -Dm755 target/release/ai-terminal "$PKG/usr/bin/ai-terminal"
++install -Dm644 packaging/lfs.ainative.Terminal.desktop \
++    "$PKG/usr/share/applications/lfs.ainative.Terminal.desktop"
++install -Dm644 packaging/lfs.ainative.Terminal.svg \
++    "$PKG/usr/share/icons/hicolor/scalable/apps/lfs.ainative.Terminal.svg"
++d="$PKG/usr/share/doc/ai-terminal"
++install -Dm644 README.md                        "$d/README.md"
++install -Dm644 packaging/config.toml            "$d/config.toml"
++install -Dm644 assets/fonts/UFL.txt             "$d/UBUNTU-FONT-LICENSE"
++install -Dm644 assets/fonts/DejaVu-LICENSE.txt  "$d/DEJAVU-FONT-LICENSE"
++'''
++
++[hooks]
++post_install = '''
++command -v update-desktop-database >/dev/null && update-desktop-database -q "$LPKG_ROOT/usr/share/applications" || true
++command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -qtf "$LPKG_ROOT/usr/share/icons/hicolor" || true
++'''
+diff --git a/tools/cosmic/install-all.sh b/tools/cosmic/install-all.sh
+index 797d872..9755ffb 100755
+--- a/tools/cosmic/install-all.sh
++++ b/tools/cosmic/install-all.sh
+@@ -2,7 +2,7 @@
+ # Build and install the COSMIC desktop with lpkg: just and greetd first, then
+ # every component cosmic-desktop depends on, then cosmic-desktop itself, and
+ # last the desktop's own programs (the AI agent's panel applet, the system
+-# panel ai-monitor and Kladd, with Swedish and English spelling
++# panel ai-monitor, the terminal ai-terminal and Kladd, with Swedish and English spelling
+ # dictionaries), and COSMIC Store when Flatpak is installed.
+ # Already installed packages at the recipe's version are skipped, so the
+ # script can be rerun after a failure.
+@@ -48,7 +48,7 @@ export LPKG_SNAPSHOT=0
+ store=""
+ [ -n "$(installed_version flatpak)" ] && store=cosmic-store
+ 
+-for pkg in just greetd $components cosmic-desktop cosmic-applet-ai ai-monitor kladd hunspell-dicts $store; do
++for pkg in just greetd $components cosmic-desktop cosmic-applet-ai ai-monitor ai-terminal kladd hunspell-dicts $store; do
+     if [ "$(installed_version "$pkg")" = "$(recipe_version "$pkg")" ]; then
+         echo "== $pkg: already installed"
+         continue
