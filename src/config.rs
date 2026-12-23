@@ -56,6 +56,8 @@ pub struct Terminal {
     /// Tell when a command that took this many seconds is done, unless it can
     /// be seen. 0: never.
     pub notify_after: u64,
+    /// Whose output it is, when that is scrolled out of sight.
+    pub command_on_top: bool,
     /// The least contrast between text and its background, 1 to 21. 1: as
     /// the program wants it.
     pub minimum_contrast: f32,
@@ -121,6 +123,7 @@ impl Default for Terminal {
             clipboard_write: true,
             copy_on_select: false,
             notify_after: 10,
+            command_on_top: true,
             minimum_contrast: 1.0,
         }
     }

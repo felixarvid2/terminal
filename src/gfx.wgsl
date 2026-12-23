@@ -30,25 +30,45 @@ struct Out {
     @location(5) @interpolate(flat) shape: vec2<f32>,
     @location(6) @interpolate(flat) kind: u32,
     @location(7) pixel: vec2<f32>,
-    @location(8) @interpolate(flat) clip: vec4<f32>,
 };
 
 @vertex
 fn vs(in: In) -> Out {
-    let corner = vec2<f32>(f32(in.i & 1u), f32(in.i >> 1u));
-    let pixel = in.rect.xy + corner * in.rect.zw;
+    let pixel = clipped(in);
     var out: Out;
-    out.position = vec4<f32>(pixel.x / screen.size.x * 2.0 - 1.0, 1.0 - pixel.y / screen.size.y * 2.0, 0.0, 1.0);
-    out.at = corner * in.rect.zw;
+    out.position = in_window(pixel);
+    out.at = pixel - in.rect.xy;
     out.size = in.rect.zw;
-    out.uv = in.uv.xy + corner * in.uv.zw;
+    out.uv = in.uv.xy + out.at / in.rect.zw * in.uv.zw;
     out.color = in.color;
     out.border = in.border;
     out.shape = in.shape;
     out.kind = in.kind;
     out.pixel = pixel;
-    out.clip = in.clip;
     return out;
+}
+
+fn in_window(pixel: vec2<f32>) -> vec4<f32> {
+    return vec4<f32>(pixel.x / screen.size.x * 2.0 - 1.0, 1.0 - pixel.y / screen.size.y * 2.0, 0.0, 1.0);
+}
+
+// The rectangle's corner, or that of the part of it that may be seen.
+fn clipped(in: In) -> vec2<f32> {
+    let corner = vec2<f32>(f32(in.i & 1u), f32(in.i >> 1u));
+    return clamp(in.rect.xy + corner * in.rect.zw, in.clip.xy, max(in.clip.xy, in.clip.zw));
+}
+
+// Large even areas: the same as above with much less to do for each pixel.
+struct Flat { @builtin(position) position: vec4<f32>, @location(0) @interpolate(flat) color: vec4<f32> };
+
+@vertex
+fn vs_flat(in: In) -> Flat {
+    return Flat(in_window(clipped(in)), vec4<f32>(in.color.rgb * in.color.a, in.color.a));
+}
+
+@fragment
+fn fs_flat(in: Flat) -> @location(0) vec4<f32> {
+    return shown(in.color);
 }
 
 // Distance to a rounded rectangle, negative inside.
@@ -109,9 +129,6 @@ fn paint(in: Out) -> vec4<f32> {
 
 @fragment
 fn fs(in: Out) -> @location(0) vec4<f32> {
-    if any(in.pixel < in.clip.xy) || any(in.pixel >= in.clip.zw) {
-        discard;
-    }
     let c = paint(in);
     // Colours are blended as they are, like every other program does. A
     // surface that only comes as sRGB converts back what this undoes.
@@ -152,8 +169,7 @@ struct CellOut {
 };
 
 fn on_screen(p: vec2<f32>) -> vec4<f32> {
-    let pixel = place.origin + p * place.scale;
-    return vec4<f32>(pixel.x / screen.size.x * 2.0 - 1.0, 1.0 - pixel.y / screen.size.y * 2.0, 0.0, 1.0);
+    return in_window(place.origin + p * place.scale);
 }
 
 fn cell_corner(at: vec2<u32>) -> vec2<f32> {

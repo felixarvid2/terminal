@@ -5,7 +5,7 @@
 //! All of it stays on the card between two pictures. Only what has changed
 //! is sent there, and only the part of the window where something is
 //! different is drawn again, into a picture of the window (`canvas`) that is
-//! then copied to the screen.
+//! then copied to the screen. When everything is new it goes there directly.
 
 use std::{
     borrow::Cow,
@@ -133,6 +133,9 @@ pub struct Grid {
     /// the first slot comes after the last: rows stay where they are when
     /// the text scrolls.
     first: usize,
+    /// In each slot, the columns from the first to the last one that has a
+    /// background, and the same for characters.
+    used: Vec<[Range<usize>; 2]>,
     /// Slots that the card does not have yet.
     dirty: Vec<bool>,
     /// Rows that look different since the last picture.
@@ -152,6 +155,7 @@ impl Grid {
             self.columns = columns;
             self.cells = vec![Cell::default(); columns * rows];
             (self.first, self.dirty) = (0, vec![true; rows]);
+            self.used = vec![[0..0, 0..0]; rows];
             self.changed = Some(0..rows);
         }
     }
@@ -179,6 +183,32 @@ impl Grid {
         [from.min(all)..to.min(all), from.max(all) - all..to.max(all) - all].map(|r| r.start * self.columns..r.end * self.columns)
     }
 
+    /// The cells in a piece that there is something to draw for, 0: their
+    /// backgrounds, 1: their characters. Not a draw call for every row: small
+    /// gaps are drawn too.
+    fn runs(&self, piece: &Range<usize>, what: usize, mut draw: impl FnMut(Range<u32>)) {
+        const GAP: usize = 64;
+        let columns = self.columns.max(1);
+        let mut run = 0..0;
+        for slot in piece.start / columns..piece.end / columns {
+            let used = &self.used[slot][what];
+            if used.is_empty() {
+                continue;
+            }
+            let (from, to) = (slot * columns + used.start, slot * columns + used.end);
+            if run.is_empty() || from > run.end + GAP {
+                if !run.is_empty() {
+                    draw(run.start as u32..run.end as u32);
+                }
+                run.start = from;
+            }
+            run.end = to;
+        }
+        if !run.is_empty() {
+            draw(run.start as u32..run.end as u32);
+        }
+    }
+
     /// Whether the row was different.
     pub fn set(&mut self, row: usize, cells: &[Cell]) -> bool {
         let slot = self.slot(row);
@@ -187,6 +217,8 @@ impl Grid {
             return false;
         }
         old.copy_from_slice(cells);
+        let used = |is: fn(&Cell) -> bool| cells.iter().position(is).map_or(0..0, |from| from..cells.iter().rposition(is).map_or(0, |to| to + 1));
+        self.used[slot] = [used(|c| c.bg[3] > 0), used(|c| c.kind != 0)];
         self.touch(row);
         self.dirty[slot] = true;
         true
@@ -310,6 +342,15 @@ impl Scene {
         out
     }
 
+    /// Nothing of what was there before shows through.
+    fn covers(&self, area: &Rect) -> bool {
+        self.layers[Layer::Below as usize].iter().any(|q| {
+            let r = Rect::new(q.rect[0], q.rect[1], q.rect[2], q.rect[3]);
+            let clip = Rect::new(q.clip[0], q.clip[1], q.clip[2] - q.clip[0], q.clip[3] - q.clip[1]);
+            q.kind == 0 && q.color[3] == 255 && q.shape == [0.0; 2] && r.intersection(&clip).intersection(area) == *area
+        })
+    }
+
     pub fn clip(&self) -> Rect {
         self.clips.last().copied().unwrap_or(EVERYWHERE)
     }
@@ -362,7 +403,24 @@ impl Scene {
     }
 
     pub fn bordered(&mut self, r: Rect, radius: f32, color: Rgba, border: Rgba, width: f32) {
-        self.push(r.round(), [0.0; 4], color, border, [radius, width.max(1.0)], 0);
+        let (r, width) = (r.round(), width.max(1.0));
+        let shape = [radius, width];
+        if color.0[3] > 0 {
+            return self.push(r, [0.0; 4], color, border, shape, 0);
+        }
+        // Only the edges: there is nothing to see in the middle.
+        let edge = (radius.max(width) + 1.0).ceil();
+        let middle = (r.h - 2.0 * edge).max(0.0);
+        for part in [
+            Rect::new(r.x, r.y, r.w, edge),
+            Rect::new(r.x, r.y + edge, edge, middle),
+            Rect::new(r.right() - edge, r.y + edge, edge, middle),
+            Rect::new(r.x, r.y + edge + middle, r.w, r.h - edge - middle),
+        ] {
+            self.push_clip(part);
+            self.push(r, [0.0; 4], color, border, shape, 0);
+            self.pop_clip();
+        }
     }
 
     pub fn circle(&mut self, x: f32, y: f32, radius: f32, color: Rgba) {
@@ -409,6 +467,7 @@ pub struct Gpu {
     config: SurfaceConfiguration,
     pipeline: RenderPipeline,
     corners: RenderPipeline,
+    flat: RenderPipeline,
     bind_group: BindGroup,
     grid_pipelines: [RenderPipeline; 2],
     grid_layout: BindGroupLayout,
@@ -420,6 +479,10 @@ pub struct Gpu {
     quads: [Buffer; 3],
     corner_quads: Buffer,
     canvas: Option<Canvas>,
+    /// The last picture was new all over.
+    large: bool,
+    /// The canvas has missed some pictures.
+    stale: bool,
     mask: Texture,
     color: Texture,
     /// The card and how it is reached, for the help page.
@@ -596,16 +659,18 @@ impl Gpu {
         let cells = |vs: &str, fs: &str| make(&grid_pipeline_layout, vs, fs, &cell_buffers, over);
         let copies = config.usage.contains(TextureUsages::COPY_DST);
         // The driver compiles each: most of the work, so all at once.
-        let (pipeline, corners, back, glyph) = std::thread::scope(|s| {
+        let (pipeline, corners, flat, back, glyph) = std::thread::scope(|s| {
+            let flat = s.spawn(|| make(&pipeline_layout, "vs_flat", "fs_flat", &quad_buffers, over));
             let corners = s.spawn(|| quad(Some(BlendState { color: keep, alpha: keep })));
             let back = s.spawn(|| cells("cell_back", "fs_back"));
             let glyph = s.spawn(|| cells("cell_glyph", "fs_glyph"));
-            (quad(over), corners.join(), back.join(), glyph.join())
+            (quad(over), corners.join(), flat.join(), back.join(), glyph.join())
         });
         let made = "the driver could not make the shaders";
         Ok(Self {
             pipeline,
             corners: corners.map_err(|_| made)?,
+            flat: flat.map_err(|_| made)?,
             grid_pipelines: [back.map_err(|_| made)?, glyph.map_err(|_| made)?],
             erase: make(&pipeline_layout, "vs_all", "fs_nothing", &[], None),
             copy: (!copies).then(|| make(&copy_pipeline_layout, "vs_all", "fs_copy", &[], None)),
@@ -615,6 +680,8 @@ impl Gpu {
             quads: [16, 256, 1024].map(|n| quad_buffer(&device, n)),
             corner_quads: quad_buffer(&device, 4),
             canvas: None,
+            large: false,
+            stale: false,
             instance,
             window,
             surface,
@@ -718,7 +785,7 @@ impl Gpu {
         }
         let (w, h) = (self.config.width as f32, self.config.height as f32);
         let window = Rect::new(0.0, 0.0, w, h);
-        let area = if scene.all || self.canvas.is_none() {
+        let mut area = if scene.all || self.canvas.is_none() {
             window
         } else {
             match scene.changed() {
@@ -745,6 +812,11 @@ impl Gpu {
             }
             CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Validation => return Drawn::Again,
         };
+        // When most of the window is new time after time, as when text runs
+        // by, the picture goes straight to the screen.
+        let large = area.w * area.h > window.w * window.h / 2.0;
+        let direct = large && self.large;
+        self.large = large;
         if self.canvas.is_none() {
             self.canvas = Some(self.canvas());
             let srgb = f32::from(u8::from(self.config.format.remove_srgb_suffix() != self.config.format));
@@ -775,8 +847,15 @@ impl Gpu {
         }
 
         let mut encoder = self.device.create_command_encoder(&CommandEncoderDescriptor::default());
-        if let Some(canvas) = &self.canvas {
-            self.paint(&mut encoder, &canvas.view, scene, area, r > 0.0);
+        if direct {
+            self.stale = true;
+            let view = frame.texture.create_view(&TextureViewDescriptor::default());
+            self.paint(&mut encoder, &view, scene, None, r > 0.0);
+        } else if let Some(canvas) = &self.canvas {
+            if std::mem::take(&mut self.stale) {
+                area = window;
+            }
+            self.paint(&mut encoder, &canvas.view, scene, Some(area).filter(|a| *a != window), r > 0.0);
             if self.copy.is_none() {
                 encoder.copy_texture_to_texture(canvas.texture.as_image_copy(), frame.texture.as_image_copy(), frame.texture.size());
             } else {
@@ -797,13 +876,14 @@ impl Gpu {
         Drawn::Yes
     }
 
-    /// The part of the window that is different, into its picture.
-    fn paint(&self, encoder: &mut CommandEncoder, view: &TextureView, scene: &Scene, area: Rect, corners: bool) {
-        let mut pass = pass(encoder, view, if scene.all { LoadOp::Clear(Color::TRANSPARENT) } else { LoadOp::Load });
+    /// The window, or the part of it that is different.
+    fn paint(&self, encoder: &mut CommandEncoder, view: &TextureView, scene: &Scene, part: Option<Rect>, corners: bool) {
+        let area = part.unwrap_or(Rect::new(0.0, 0.0, self.config.width as f32, self.config.height as f32));
+        let mut pass = pass(encoder, view, if part.is_none() { LoadOp::Clear(Color::TRANSPARENT) } else { LoadOp::Load });
         let cut = |pass: &mut RenderPass, r: Rect| pass.set_scissor_rect(r.x as u32, r.y as u32, r.w as u32, r.h as u32);
         cut(&mut pass, area);
         pass.set_bind_group(0, &self.bind_group, &[]);
-        if !scene.all {
+        if part.is_some() && !scene.covers(&area) {
             pass.set_pipeline(&self.erase);
             pass.draw(0..3, 0..1);
         }
@@ -815,7 +895,18 @@ impl Gpu {
                 pass.draw(0..4, 0..count);
             }
         };
-        quads(&mut pass, Layer::Below);
+        // What the window is filled with comes first.
+        let below = &scene.layers[Layer::Below as usize];
+        let even = below.iter().take_while(|q| q.kind == 0 && q.shape == [0.0; 2]).count() as u32;
+        if !below.is_empty() {
+            pass.set_vertex_buffer(0, self.quads[Layer::Below as usize].slice(..));
+            for (pipeline, range) in [(&self.flat, 0..even), (&self.pipeline, even..below.len() as u32)] {
+                if !range.is_empty() {
+                    pass.set_pipeline(pipeline);
+                    pass.draw(0..4, range);
+                }
+            }
+        }
         for g in &scene.grids {
             let grid = g.grid.borrow();
             let part = area.intersection(&g.clip.round());
@@ -828,10 +919,10 @@ impl Gpu {
             pass.set_bind_group(1, group, &[]);
             pass.set_vertex_buffer(0, cells.slice(..));
             // All backgrounds first: a glyph may reach into its neighbour's cell.
-            for pipeline in &self.grid_pipelines {
+            for (what, pipeline) in self.grid_pipelines.iter().enumerate() {
                 pass.set_pipeline(pipeline);
-                for p in pieces.iter().filter(|p| !p.is_empty()) {
-                    pass.draw(0..4, p.start as u32..p.end as u32);
+                for p in &pieces {
+                    grid.runs(p, what, |cells| pass.draw(0..4, cells));
                 }
             }
         }

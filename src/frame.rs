@@ -236,7 +236,7 @@ impl App {
             }
             let look = view::Look { focused, cursor_on: blink || !term.cursor_style().blinking, matches, current, link };
             pane.view.update(&mut term, ui.text, &self.theme, &look);
-            (command_above(&term), term.grid().display_offset() > 0)
+            (self.config.terminal.command_on_top.then(|| command_above(&term)).flatten(), term.grid().display_offset() > 0)
         };
         pane.session.drawn();
         pane.view.draw(ui.scene, &cell, x, y);
@@ -318,7 +318,7 @@ impl App {
             }
             if let Some((track, _)) = bar {
                 ui.hit(track, Action::Scrollbar(id));
-                if let Some(up) = self.find(id).and_then(|p| command_line_above(&p.session.term.lock())) {
+                if let Some(up) = self.find(id).filter(|_| self.config.terminal.command_on_top).and_then(|p| command_line_above(&p.session.term.lock())) {
                     let bar = Rect { w: r.w - track.w, h: self.origin(r).1 - r.y + self.shape.cell.h, ..r };
                     ui.hit(bar, Action::ToLine(up));
                 }
