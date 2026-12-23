@@ -107,7 +107,7 @@ pub struct Sprite {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, PartialEq, Debug, Default)]
 pub struct Cell {
-    /// Column and row.
+    /// Column, and the row's slot in its `Grid`.
     pub at: [u16; 2],
     /// Where the glyph is in its atlas, and its size.
     pub uv: [u16; 4],
@@ -129,8 +129,12 @@ const CELL_ATTRIBUTES: [VertexAttribute; 6] = vertex_attr_array![
 pub struct Grid {
     cells: Vec<Cell>,
     columns: usize,
-    /// Rows that the card does not have yet.
-    dirty: Option<Range<usize>>,
+    /// The slot of the uppermost row. The next one is in the next slot, and
+    /// the first slot comes after the last: rows stay where they are when
+    /// the text scrolls.
+    first: usize,
+    /// Slots that the card does not have yet.
+    dirty: Vec<bool>,
     /// Rows that look different since the last picture.
     changed: Option<Range<usize>>,
     /// Its cells, its place, how the shader finds that, and which `Gpu`.
@@ -147,21 +151,55 @@ impl Grid {
         if self.columns != columns || self.cells.len() != columns * rows {
             self.columns = columns;
             self.cells = vec![Cell::default(); columns * rows];
-            self.dirty = Some(0..rows);
+            (self.first, self.dirty) = (0, vec![true; rows]);
             self.changed = Some(0..rows);
         }
     }
 
+    fn rows(&self) -> usize {
+        self.dirty.len()
+    }
+
+    pub fn slot(&self, row: usize) -> usize {
+        (self.first + row) % self.rows().max(1)
+    }
+
+    /// The rows have moved up this much. New ones are to be set.
+    pub fn scroll(&mut self, by: i64) {
+        if by != 0 {
+            let rows = self.rows();
+            self.first = (self.first as i64 + by).rem_euclid(rows as i64) as usize;
+            self.changed = Some(0..rows);
+        }
+    }
+
+    /// Where these rows' cells are: in one piece or two.
+    fn pieces(&self, rows: Range<usize>) -> [Range<usize>; 2] {
+        let (all, from, to) = (self.rows(), self.first + rows.start, self.first + rows.end);
+        [from.min(all)..to.min(all), from.max(all) - all..to.max(all) - all].map(|r| r.start * self.columns..r.end * self.columns)
+    }
+
     /// Whether the row was different.
     pub fn set(&mut self, row: usize, cells: &[Cell]) -> bool {
-        let old = &mut self.cells[row * self.columns..][..self.columns];
+        let slot = self.slot(row);
+        let old = &mut self.cells[slot * self.columns..][..self.columns];
         if old == cells {
             return false;
         }
         old.copy_from_slice(cells);
         self.touch(row);
-        grow(&mut self.dirty, row);
+        self.dirty[slot] = true;
         true
+    }
+
+    /// What the rows show, from the top down.
+    #[cfg(test)]
+    pub fn shown(&self) -> Vec<Cell> {
+        self.pieces(0..self.rows()).into_iter().flat_map(|p| &self.cells[p]).enumerate().map(|(i, c)| {
+            let row = i / self.columns;
+            assert_eq!(c.at, [(i % self.columns) as u16, self.slot(row) as u16]);
+            Cell { at: [c.at[0], row as u16], ..*c }
+        }).collect()
     }
 
     /// Something on top of the row is different.
@@ -784,16 +822,17 @@ impl Gpu {
             let Some((cells, _, group, _)) = grid.card.as_ref().filter(|_| part.w >= 1.0 && part.h >= 1.0) else { continue };
             // Only the rows that are there, and their neighbours.
             let h = g.cell.1 * g.scale;
-            let rows = grid.cells.len() / grid.columns.max(1);
-            let row = |y: f32, more: f32| (((y - g.y) / h + more).max(0.0) as usize).min(rows) * grid.columns;
-            let range = row(part.y, -1.0) as u32..row(part.bottom(), 2.0) as u32;
+            let row = |y: f32, more: f32| (((y - g.y) / h + more).max(0.0) as usize).min(grid.rows());
+            let pieces = grid.pieces(row(part.y, -1.0)..row(part.bottom(), 2.0));
             cut(&mut pass, part);
             pass.set_bind_group(1, group, &[]);
             pass.set_vertex_buffer(0, cells.slice(..));
             // All backgrounds first: a glyph may reach into its neighbour's cell.
             for pipeline in &self.grid_pipelines {
                 pass.set_pipeline(pipeline);
-                pass.draw(0..4, range.clone());
+                for p in pieces.iter().filter(|p| !p.is_empty()) {
+                    pass.draw(0..4, p.start as u32..p.end as u32);
+                }
             }
         }
         cut(&mut pass, area);
@@ -823,14 +862,19 @@ impl Gpu {
             });
             grid.place = [f32::NAN; 8];
             grid.card = Some((buffer("cells", size, BufferUsages::VERTEX), place, group, self.id));
-            grid.dirty = Some(0..grid.cells.len() / grid.columns.max(1));
+            grid.dirty.fill(true);
         }
         let Some((cells, place, ..)) = &grid.card else { return };
-        if let Some(rows) = grid.dirty.take() {
-            let range = rows.start * grid.columns..rows.end * grid.columns;
-            self.queue.write_buffer(cells, (range.start * size_of::<Cell>()) as u64, bytemuck::cast_slice(&grid.cells[range]));
+        let mut slot = 0;
+        for run in grid.dirty.chunk_by(|a, b| a == b) {
+            let range = slot * grid.columns..(slot + run.len()) * grid.columns;
+            slot += run.len();
+            if run[0] {
+                self.queue.write_buffer(cells, (range.start * size_of::<Cell>()) as u64, bytemuck::cast_slice(&grid.cells[range]));
+            }
         }
-        let now = [g.x, g.y, g.cell.0, g.cell.1, g.scale, 0.0, 0.0, 0.0];
+        grid.dirty.fill(false);
+        let now = [g.x, g.y, g.cell.0, g.cell.1, g.scale, grid.first as f32, grid.rows() as f32, 0.0];
         if grid.place != now {
             grid.place = now;
             self.queue.write_buffer(place, 0, bytemuck::cast_slice(&now));

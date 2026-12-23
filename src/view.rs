@@ -64,6 +64,8 @@ pub struct View {
     cursor_color: Rgba,
     /// The glyphs' generation and the size.
     made_for: (u64, usize, usize),
+    /// The number of the line in the first row.
+    top: u64,
     /// Room to make a row in.
     row: Vec<gfx::Cell>,
 }
@@ -72,7 +74,7 @@ impl View {
     pub fn new() -> Self {
         Self {
             grid: Rc::default(), extras: Vec::new(), marks: Vec::new(), cursor: None, cursor_at: None, cursor_color: theme::TITLE,
-            made_for: (u64::MAX, 0, 0), row: Vec::new(),
+            made_for: (u64::MAX, 0, 0), top: 0, row: Vec::new(),
         }
     }
 
@@ -93,9 +95,33 @@ impl View {
             self.row = vec![gfx::Cell::default(); columns];
         }
         let mut damaged = vec![anew; rows];
-        match screen.term.damage() {
-            TermDamage::Full => damaged.fill(true),
-            TermDamage::Partial(lines) => lines.for_each(|l| damaged[l.line] = true),
+        let top = screen.id(Line(-(screen.grid().display_offset() as i32)));
+        let moved = top as i64 - std::mem::replace(&mut self.top, top) as i64;
+        let touched = std::mem::take(&mut screen.touched);
+        if touched.all {
+            match screen.term.damage() {
+                TermDamage::Full => damaged.fill(true),
+                TermDamage::Partial(lines) => lines.for_each(|l| damaged[l.line] = true),
+            }
+        } else if moved.unsigned_abs() >= rows as u64 {
+            damaged.fill(true);
+        } else {
+            // Most rows are as they were, only somewhere else.
+            let new = moved.unsigned_abs() as usize;
+            if moved > 0 {
+                self.extras.rotate_left(new);
+                self.marks.rotate_left(new);
+                damaged[rows - new..].fill(true);
+            } else {
+                self.extras.rotate_right(new);
+                self.marks.rotate_right(new);
+                damaged[..new].fill(true);
+            }
+            self.grid.borrow_mut().scroll(moved);
+            if let Some((from, to)) = touched.lines {
+                let row = |line: u64| line.saturating_sub(top).min(rows as u64) as usize;
+                damaged[row(from)..row(to + 1)].fill(true);
+            }
         }
         screen.term.reset_damage();
 
@@ -154,6 +180,7 @@ impl View {
     fn make_row(&mut self, row: usize, cells: &[Cell], colors: &Colors, text: &mut Text, theme: &Theme) {
         let mut extras = Vec::new();
         let marks = &self.marks[row][..];
+        let slot = self.grid.borrow().slot(row) as u16;
         for (column, (c, out)) in cells.iter().zip(&mut self.row).enumerate() {
             let flags = c.flags;
             let mut fg = theme.color(c.fg, colors);
@@ -188,7 +215,7 @@ impl View {
             if theme.contrast > 1.0 && !matches!(c.c, '\u{2500}'..='\u{259f}' | '\u{e000}'..='\u{f8ff}') && !flags.contains(Flags::HIDDEN) {
                 fg = theme.readable(fg, if solid { bg } else { theme.background });
             }
-            let at = [column as u16, row as u16];
+            let at = [column as u16, slot];
             let bg = if solid { bg.0 } else { [0; 4] };
             *out = gfx::Cell { at, bg, fg: fg.0, ..Default::default() };
             if c.extra.is_none() && !linked && matches!(c.c, ' ' | '\t' | '\0') && !flags.intersects(Flags::ALL_UNDERLINES | Flags::STRIKEOUT) {
@@ -374,8 +401,8 @@ pub fn screen_text<T: EventListener>(term: &Term<T>) -> String {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::session::Size;
-    use alacritty_terminal::{event::VoidListener, term::Config, vte::ansi::Processor};
+    use crate::{config, session::Size};
+    use alacritty_terminal::{event::VoidListener, grid::Scroll, term::Config, vte::ansi::Processor};
 
     pub fn term(cols: usize, text: &str) -> Term<VoidListener> {
         let mut t = Term::new(Config::default(), &Size { cols, rows: 5 }, VoidListener);
@@ -385,6 +412,43 @@ pub mod tests {
 
     fn link(t: &Term<VoidListener>, line: i32, column: usize) -> Option<String> {
         link_at(t, Point::new(Line(line), Column(column))).map(|(uri, _)| uri)
+    }
+
+    /// Making only what has changed gives the same picture as making it all.
+    #[test]
+    fn nothing_is_missed() {
+        use crate::stream::{Stream, tests::{Dice, anything, feed, screen}};
+        let theme = Theme::new(&Default::default());
+        let font = config::Config::default().font;
+        let mut text = Text::new(crate::text::Fonts::find(&font), &font, 1.0);
+        for seed in 1..=150u64 {
+            let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let (mut screen, mut stream) = (screen(2 + dice.roll(30), 1 + dice.roll(12)), Stream::new());
+            let mut view = View::new();
+            let mut last = Vec::new();
+            for turn in 0..60 {
+                let mut bytes = Vec::new();
+                for _ in 0..dice.roll(8) {
+                    bytes.extend(if dice.roll(3) == 0 { b"ab\x1b[32mc\r\nd".to_vec() } else { anything(&mut dice) });
+                }
+                feed(&mut stream, &mut screen, &bytes);
+                match dice.roll(12) {
+                    0 => screen.scroll_display(Scroll::Delta(dice.roll(9) as i32 - 3)),
+                    1 => screen.scroll_display(Scroll::Bottom),
+                    2 => screen.resize_to(Size { cols: 2 + dice.roll(30), rows: 1 + dice.roll(12) }),
+                    3 => screen.clear(dice.roll(2) == 0),
+                    _ => {}
+                }
+                let look = Look { focused: dice.roll(4) > 0, cursor_on: true, ..Default::default() };
+                view.update(&mut screen, &mut text, &theme, &look);
+                let mut fresh = View::new();
+                fresh.update(&mut screen, &mut text, &theme, &look);
+                let at = format!("seed {seed}, turn {turn}, {} after {}", bytes.escape_ascii(), last.escape_ascii());
+                assert!(view.grid.borrow().shown() == fresh.grid.borrow().shown(), "{at}");
+                assert!(view.extras == fresh.extras && view.marks == fresh.marks && view.cursor_at == fresh.cursor_at, "{at}");
+                last = bytes;
+            }
+        }
     }
 
     #[test]

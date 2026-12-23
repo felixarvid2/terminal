@@ -195,3 +195,26 @@ fn bench_fonts() {
     let config = Config::default();
     say("fonts ready", fastest(5, || drop(Text::new(Fonts::find(&config.font), &config.font, 1.25))).as_secs_f64() * 1e3, "ms");
 }
+
+#[test]
+#[ignore = "a measurement"]
+fn bench_resize() {
+    for (name, bytes) in [("plain", plain(4 << 20)), ("colored", colored(4 << 20))] {
+        let worker = filled(&bytes);
+        let mut term = worker.term.lock();
+        let (rows, all) = (term.screen_lines(), Term::total_lines(&term));
+        let mut cols = 160;
+        let mut t = Duration::MAX;
+        for _ in 0..20 {
+            cols = 319 - cols;
+            t = t.min(fastest(1, || term.resize_to(Size { cols, rows })));
+        }
+        say(&format!("another width, {name}, {all} lines"), t.as_secs_f64() * 1e6, "µs");
+        let mut rows = rows;
+        let t = fastest(20, || {
+            rows = 91 - rows;
+            term.resize_to(Size { cols, rows });
+        });
+        say("  another height", t.as_secs_f64() * 1e6, "µs");
+    }
+}

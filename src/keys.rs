@@ -254,6 +254,16 @@ impl Keys {
         self.chord(name).map(|c| c.mods() + &c.key()).unwrap_or_default()
     }
 
+    /// Every command: its name, its keys and what it does.
+    pub fn list(&self) -> String {
+        let mut out = String::new();
+        for (i, c) in COMMANDS.iter().enumerate() {
+            let keys: Vec<_> = self.0.iter().filter(|(_, n)| *n == i).map(|(c, _)| c.mods() + &c.key()).collect();
+            out += &format!("{:<18}{:<27}{}\n", c.name, keys.join(", "), c.label());
+        }
+        out
+    }
+
     /// Several at once: "Ctrl+Shift+T / N".
     pub fn show_all(&self, names: &[&str]) -> String {
         let mut out = String::new();

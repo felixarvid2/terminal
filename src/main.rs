@@ -44,6 +44,7 @@ const HELP: &str = "ai-terminal [--working-directory DIR] [-e COMMAND [ARGUMENTS
   -e, --                   run a command instead of the shell; the rest is its own
   --working-directory DIR  start there
   --check [QUESTION]       try the connection to the AI agent, and ask it something
+  --keys                   every command and its keys, for [keys] in the settings
   --version
   --help
 
@@ -54,6 +55,7 @@ const HELP_SV: &str = "ai-terminal [--working-directory KATALOG] [-e KOMMANDO [A
   -e, --                       kör ett kommando i stället för skalet; resten är dess eget
   --working-directory KATALOG  börja där
   --check [FRÅGA]              prova förbindelsen med AI-agenten, och fråga den något
+  --keys                       alla kommandon och deras tangenter, för [keys] i inställningarna
   --version
   --help
 
@@ -76,6 +78,12 @@ fn options() -> Options {
                 None => wrong(&arg),
             },
             "--check" => exit(agent::acp::check(args.next())),
+            "--keys" => {
+                let (config, problem) = config::load();
+                problem.iter().for_each(|p| eprintln!("ai-terminal: {p}"));
+                print!("{}", keys::Keys::new(&config.keys).unwrap_or_else(|_| keys::Keys::usual()).list());
+                exit(0);
+            }
             "--version" | "-V" => {
                 println!("ai-terminal {}", env!("CARGO_PKG_VERSION"));
                 exit(0);

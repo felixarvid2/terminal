@@ -63,7 +63,7 @@ impl App {
         };
         let mut rows: Vec<(i32, Row)> = COMMANDS
             .iter()
-            .filter(|c| available(c.need) && c.action != Action::Palette)
+            .filter(|c| available(c.need) && c.action != Action::Palette && (c.action != Action::Reopen || !self.closed.is_empty()))
             .filter_map(|c| {
                 // The other language counts a little less.
                 let score = c.words().iter().enumerate().filter_map(|(i, w)| Some(keys::fits(typed, w)? - i as i32)).max()?;

@@ -28,6 +28,8 @@
 # Säg till när ett kommando som tagit så här många sekunder är klart, om fönstret
 # eller fliken inte syns. 0: aldrig.
 #notify_after = 10
+# Visa kommandot överst när du bläddrar i en lång utskrift.
+#command_on_top = true
 # Minsta kontrast mellan text och bakgrund, 1 till 21. 1: som programmen vill ha
 # det. 4.5 gör svårläst text läsbar.
 #minimum_contrast = 1.0
@@ -62,7 +64,7 @@
 #palette = ["#45475a", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#bac2de", "#585b70", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#a6adc8"]
 
 # Egna kortkommandon: "tangent" = "kommando", eller "none" för att lämna tangenten
-# till programmen. Vad kommandona heter står i README.
+# till programmen. "ai-terminal --keys" visar vad kommandona heter.
 [keys]
 # "ctrl+shift+g" = "search"
 # "ctrl+shift+n" = "none"

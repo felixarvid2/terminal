@@ -128,8 +128,9 @@ fn shown(c: vec4<f32>) -> vec4<f32> {
     return c;
 }
 
-// A terminal: where it is, how large its cells are, and its scale.
-struct Place { origin: vec2<f32>, cell: vec2<f32>, scale: f32 };
+// A terminal: where it is, how large its cells are, its scale, the slot of
+// its uppermost row, and how many there are.
+struct Place { origin: vec2<f32>, cell: vec2<f32>, scale: f32, first: f32, rows: f32 };
 
 @group(1) @binding(0) var<uniform> place: Place;
 
@@ -155,13 +156,18 @@ fn on_screen(p: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(pixel.x / screen.size.x * 2.0 - 1.0, 1.0 - pixel.y / screen.size.y * 2.0, 0.0, 1.0);
 }
 
+fn cell_corner(at: vec2<u32>) -> vec2<f32> {
+    let rows = u32(place.rows);
+    return vec2<f32>(f32(at.x), f32((at.y + rows - u32(place.first)) % rows)) * place.cell;
+}
+
 @vertex
 fn cell_back(in: Cell) -> CellOut {
     let corner = vec2<f32>(f32(in.i & 1u), f32(in.i >> 1u));
     var out: CellOut;
     // Nothing to see: no size.
     let size = select(vec2<f32>(0.0), place.cell, in.bg.a > 0.0);
-    out.position = on_screen(vec2<f32>(in.at) * place.cell + corner * size);
+    out.position = on_screen(cell_corner(in.at) + corner * size);
     out.color = vec4<f32>(in.bg.rgb * in.bg.a, in.bg.a);
     return out;
 }
@@ -176,7 +182,7 @@ fn cell_glyph(in: Cell) -> CellOut {
     let corner = vec2<f32>(f32(in.i & 1u), f32(in.i >> 1u));
     let size = select(vec2<f32>(0.0), vec2<f32>(in.uv.zw), in.kind != 0u);
     var out: CellOut;
-    out.position = on_screen(vec2<f32>(in.at) * place.cell + vec2<f32>(in.offset) + corner * size);
+    out.position = on_screen(cell_corner(in.at) + vec2<f32>(in.offset) + corner * size);
     out.uv = vec2<f32>(in.uv.xy) + corner * size;
     out.color = vec4<f32>(in.fg.rgb * in.fg.a, in.fg.a);
     out.kind = in.kind;
