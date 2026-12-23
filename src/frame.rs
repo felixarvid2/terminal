@@ -234,7 +234,8 @@ impl App {
                 s.index.refresh(&term);
                 (matches, current) = (s.index.visible(&term), s.index.current(&term));
             }
-            let look = view::Look { focused, cursor_on: blink || !term.cursor_style().blinking, matches, current, link };
+            let marker = self.copy_mode.as_ref().filter(|_| in_use).map(|m| m.cursor(&term));
+            let look = view::Look { focused, cursor_on: blink || !term.cursor_style().blinking, matches, current, link, marker };
             pane.view.update(&mut term, ui.text, &self.theme, &look);
             (self.config.terminal.command_on_top.then(|| command_above(&term)).flatten(), term.grid().display_offset() > 0)
         };
@@ -347,6 +348,7 @@ impl App {
         self.search_bar(ui, all);
         self.offer(ui, all);
         self.draw_hints(ui);
+        self.draw_copy_mode(ui);
         ui.scene.pop_clip();
     }
 
@@ -594,6 +596,7 @@ impl App {
             (k(&["previous-command", "next-command"]), tr("Föregående / nästa kommando", "Previous / next command")),
             (k(&["page-up", "page-down"]), tr("Bläddra bakåt / framåt", "Scroll back / forward")),
             (k(&["search"]), tr("Sök", "Search")),
+            (k(&["copy-mode"]), tr("Markera text med tangenterna", "Select text with the keys")),
             (k(&["hints"]), tr("Välj en länk, sökväg eller hash med tangenterna", "Pick a link, path or hash with the keys")),
             (k(&["larger-text", "smaller-text", "normal-text"]), tr("Textens storlek", "Size of the text")),
             (tr("Ctrl+klick", "Ctrl+click").into(), tr("Öppna en länk", "Open a link")),
@@ -644,7 +647,7 @@ fn command_above<T: EventListener>(screen: &Screen<T>) -> Option<(String, bool)>
 }
 
 /// Where its command line is.
-fn command_line_above<T: EventListener>(screen: &Screen<T>) -> Option<u64> {
+pub fn command_line_above<T: EventListener>(screen: &Screen<T>) -> Option<u64> {
     let offset = screen.grid().display_offset() as i32;
     if offset == 0 || screen.alternate() {
         return None;

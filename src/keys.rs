@@ -83,6 +83,7 @@ pub static COMMANDS: &[Command] = {
         command("select-all", "Markera allt", "Select all", &[], Nothing, A::SelectAll),
         command("search", "Sök", "Search", &["ctrl+shift+f"], Nothing, A::Search),
         command("hints", "Välj en länk, sökväg eller hash med tangenterna", "Pick a link, path or hash with the keys", &["ctrl+shift+space"], Nothing, A::Hints),
+        command("copy-mode", "Markera text med tangenterna", "Select text with the keys", &["ctrl+shift+x"], Nothing, A::CopyMode),
         command("previous-command", "Gå till föregående kommando", "Go to the previous command", &["alt+pageup"], History, A::StepCommand(true)),
         command("next-command", "Gå till nästa kommando", "Go to the next command", &["alt+pagedown"], History, A::StepCommand(false)),
         command("copy-output", "Kopiera det senaste kommandots utskrift", "Copy what the last command printed", &["ctrl+shift+alt+c"], Nothing, A::CopyOutput),

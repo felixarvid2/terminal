@@ -85,6 +85,7 @@ Alla tangenter kan bytas under `[keys]` i inställningarna. `ai-terminal --keys`
 - **Kommandon som misslyckats** har ett rött streck i kanten och märken i rullningslisten. Bläddrar du i en lång utskrift står kommandot kvar överst; tryck på det för att gå dit.
 - **Långa kommandon** (över 10 sekunder) säger till när de är klara, om fönstret eller fliken inte syns. Program kan också säga till själva (OSC 9, 99 och 777) och visa hur långt de kommit (OSC 9;4). Det kräver `notify-send`.
 - **Flikarna från förra gången** kommer tillbaka om du sätter `restore_tabs = true`: flikar, rutor, namn och kataloger. Kommandon och utskrifter sparas inte.
+- **Markera med tangenterna** (Ctrl+Shift+X): pilarna eller vi:s tangenter flyttar, `v` markerar och Enter kopierar.
 - **Bilder** från till exempel `chafa`, `timg`, `kitten icat` och `yazi` visas, med [kittys protokoll](https://sw.kovidgoyal.net/kitty/graphics-protocol/) eller sixel. Rörliga bilder står stilla. Program får inte be terminalen att öppna filer; de skickar bilden i stället.
 
 `ai-terminal -e KOMMANDO …` kör ett kommando i stället för skalet. Inställningarna ligger i `~/.config/ai-terminal/config.toml`; [packaging/config.toml](packaging/config.toml) visar alla med sina standardvärden. De gäller så snart filen sparas.
@@ -99,6 +100,7 @@ Alla tangenter kan bytas under `[keys]` i inställningarna. `ai-terminal --keys`
 | `src/search.rs`, `hints.rs` | Sökningen, och valet av länkar och sökvägar |
 | `src/view.rs`, `text.rs`, `custom_glyphs.rs` | Rutnätet, texten och ramtecknen |
 | `src/saved.rs` | Flikarna och rutorna från förra gången |
+| `src/copy_mode.rs` | Markera text med tangenterna |
 | `src/pictures.rs` | Bilder i terminalen: kittys protokoll och sixel |
 | `src/gfx.rs`, `gfx.wgsl` | Grafikkortet |
 | `src/app.rs`, `frame.rs`, `panel.rs`, `ui.rs`, `field.rs` | Fönstret, menyerna och agentens panel |

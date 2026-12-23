@@ -43,6 +43,7 @@ use crate::{
     field::{Did, Field},
     gfx::{Drawn, Gpu, Rect, Scene},
     hints::Hints,
+    copy_mode::CopyMode,
     input::{self, KeyPress, MouseKind},
     keys::{Keys, Need},
     layout::{Divider, Way},
@@ -166,6 +167,7 @@ pub struct App {
     pub keys: Keys,
     /// Places on the screen to choose from with the keys.
     pub hints: Option<Hints>,
+    pub copy_mode: Option<CopyMode>,
     pub next_id: u64,
     pub agent: Agent,
     pub panel: Panel,
@@ -245,6 +247,7 @@ impl App {
             closed: Vec::new(),
             keys: Keys::new(&config.keys).unwrap_or_else(|_| Keys::usual()),
             hints: None,
+            copy_mode: None,
             next_id: 0,
             agent: Agent::new(),
             panel: Panel::new(config.agent.panel_width),
@@ -650,8 +653,17 @@ impl App {
                 self.search_edited();
             }
             Action::CloseSearch => {
-                self.search = None;
+                let search = self.search.take();
                 self.focus(Focus::Terminal);
+                // On from what was found.
+                if let (Some(mut mode), Some(pane)) = (self.copy_mode.take(), self.pane()) {
+                    let mut screen = pane.session.term.lock();
+                    if let Some(m) = search.and_then(|s| s.index.current(&screen)) {
+                        mode.go(&mut screen, *m.start());
+                    }
+                    drop(screen);
+                    self.copy_mode = Some(mode);
+                }
             }
             Action::Menu(kind) => {
                 if kind == MenuKind::New {
@@ -672,6 +684,7 @@ impl App {
             Action::PaletteField => {}
             Action::Pick(i) => self.pick(i),
             Action::Hints => self.open_hints(),
+            Action::CopyMode => self.open_copy_mode(),
             Action::StepCommand(older) => self.step_command(older),
             Action::ToLine(id, line) => {
                 self.go_to_pane(id);
@@ -834,7 +847,7 @@ impl App {
 
     // ---- The terminal
 
-    fn copy(&mut self) {
+    pub fn copy(&mut self) {
         let text = match self.focus {
             Focus::Panel => self.panel.field.marked(),
             Focus::Search => self.search.as_ref().and_then(|s| s.field.marked()),
@@ -961,12 +974,18 @@ impl App {
             // Held keys scroll and zoom, but do not open things again and again.
             let once = matches!(
                 action,
-                Action::Hints | Action::Palette | Action::Overview | Action::Fullscreen | Action::ZoomPane | Action::ToggleAgent
+                Action::Hints | Action::CopyMode | Action::Palette | Action::Overview | Action::Fullscreen | Action::ZoomPane | Action::ToggleAgent
                     | Action::Broadcast | Action::NewTab | Action::NewWindow | Action::Split(_) | Action::Close | Action::Settings
                     | Action::Help | Action::Menu(_) | Action::Explain | Action::ExplainScreen | Action::OpenHistory
             );
             if !(once && event.repeat) {
                 self.act(action);
+            }
+            return;
+        }
+        if self.copy_mode.is_some() && self.focus == Focus::Terminal {
+            if pressed {
+                self.copy_mode_key(&event.logical_key);
             }
             return;
         }
@@ -1105,6 +1124,7 @@ impl App {
             return self.redraw();
         }
         match self.focus {
+            Focus::Terminal if self.copy_mode.is_some() => {}
             Focus::Terminal => {
                 self.preedit = preedit;
                 commit.into_iter().for_each(|t| self.write(|_| t.clone().into_bytes()));
@@ -1401,6 +1421,9 @@ impl App {
 
     fn terminal_pressed(&mut self, button: MouseButton, x: f32, y: f32, clicks: u8) {
         self.focus(Focus::Terminal);
+        if button == MouseButton::Left && self.copy_mode.take().is_some() {
+            self.redraw();
+        }
         if button == MouseButton::Left && let Some((_, uri, _)) = &self.link {
             self.drag = Drag::Click(Action::OpenLink(uri.clone()));
             return;

@@ -64,6 +64,7 @@ pub enum Action {
     Scrollbar(u64),
     PasteMarked,
     Hints,
+    CopyMode,
     /// To the command before the first line that is seen, or after it.
     StepCommand(bool),
     ToLine(u64, u64),

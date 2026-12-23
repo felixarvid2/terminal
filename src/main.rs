@@ -9,6 +9,7 @@ mod blocks;
 mod clipboard;
 mod commands;
 mod config;
+mod copy_mode;
 mod custom_glyphs;
 mod field;
 mod frame;

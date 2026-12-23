@@ -374,7 +374,7 @@ impl App {
     }
 
     fn pane_changed(&mut self) {
-        (self.link, self.hints) = (None, None);
+        (self.link, self.hints, self.copy_mode) = (None, None, None);
         self.preedit.clear();
         let focused = self.focused && self.focus == Focus::Terminal;
         if let Some(pane) = self.pane_mut() {

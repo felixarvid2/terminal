@@ -187,7 +187,7 @@ impl App {
         let help = tr("Bokstaven öppnar en länk och kopierar annat. Stor bokstav: till kommandoraden. Esc: avbryt.",
                       "The letter opens a link and copies the rest. Capital letter: to the command line. Esc: cancel.");
         let span = Span::new(help, theme::TITLE);
-        let w = (ui.width(SMALL, span.clone()) + ui.s(24.0)).min(r.w - ui.s(16.0));
+        let w = (ui.width(SMALL, span.clone()) + ui.s(26.0)).min(r.w - ui.s(16.0));
         let bounds = Rect::new(r.x + (r.w - w) / 2.0, r.bottom() - ui.s(44.0), w, ui.s(32.0)).round();
         ui.popup(bounds);
         ui.label(bounds.inset(ui.s(12.0), 0.0), 0.5, SMALL, span);

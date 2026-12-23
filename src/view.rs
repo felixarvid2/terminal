@@ -33,6 +33,8 @@ pub struct Look {
     pub matches: Vec<Match>,
     pub current: Option<Match>,
     pub link: Option<Match>,
+    /// The cursor of the copy mode, which is shown instead of the program's.
+    pub marker: Option<Point>,
 }
 
 /// Something that lies on top of a cell: a line, or what is left of a glyph.
@@ -136,13 +138,14 @@ impl View {
         let (offset, colors) = (term.grid().display_offset() as i32, term.colors());
         let selection = term.selection.as_ref().and_then(|s| s.to_range(term));
         let shape = match term.cursor_style().shape {
+            _ if look.marker.is_some() => Some(if look.focused { CursorShape::Block } else { CursorShape::HollowBlock }),
             CursorShape::Hidden => None,
             _ if !term.mode().contains(TermMode::SHOW_CURSOR) => None,
             _ if !look.focused => Some(CursorShape::HollowBlock),
             _ if !look.cursor_on => None,
             shape => Some(shape),
         };
-        let mut at = term.grid().cursor.point;
+        let mut at = look.marker.unwrap_or(term.grid().cursor.point);
         if term.grid()[at].flags.contains(Flags::WIDE_CHAR_SPACER) && at.column > 0 {
             at.column -= 1;
         }
