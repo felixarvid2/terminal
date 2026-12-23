@@ -180,10 +180,17 @@ pub fn watch(tell: impl Fn() + Send + 'static) -> bool {
         io::Errno,
     };
     let Some(path) = path() else { return false };
-    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str()).map(String::from)) else { return false };
     let Ok(fd) = inotify::init(CreateFlags::CLOEXEC) else { return false };
-    // Editors write a new file and move it into place, or write in the old one.
-    if inotify::add_watch(&fd, dir, WatchFlags::CLOSE_WRITE | WatchFlags::MOVED_TO).is_err() {
+    // The file may be a link to one that is kept somewhere else.
+    let mut names = Vec::new();
+    for p in [Some(path.clone()), path.canonicalize().ok()].into_iter().flatten() {
+        let (Some(dir), Some(name)) = (p.parent(), p.file_name()) else { continue };
+        // Editors write a new file and move it into place, or write in the old one.
+        if inotify::add_watch(&fd, dir, WatchFlags::CLOSE_WRITE | WatchFlags::MOVED_TO).is_ok() {
+            names.push(name.to_owned());
+        }
+    }
+    if names.is_empty() {
         return false;
     }
     let look = move || {
@@ -191,7 +198,7 @@ pub fn watch(tell: impl Fn() + Send + 'static) -> bool {
         let mut events = inotify::Reader::new(fd, &mut buf);
         loop {
             match events.next() {
-                Ok(e) if e.file_name().is_some_and(|n| n.to_bytes() == name.as_bytes()) => tell(),
+                Ok(e) if e.file_name().is_some_and(|n| names.iter().any(|name| name.as_encoded_bytes() == n.to_bytes())) => tell(),
                 Ok(_) | Err(Errno::INTR) => {}
                 Err(_) => return,
             }

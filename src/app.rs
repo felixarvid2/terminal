@@ -486,6 +486,12 @@ impl App {
             self.panel.open = false;
             self.focus(Focus::Terminal);
         }
+        let (width, size) = (self.config.agent.panel_width, self.config.font.size);
+        if width != old.agent.panel_width {
+            self.panel.width = width;
+        }
+        // Not smaller or larger than it can be, whatever it was zoomed from.
+        self.zoom = self.zoom.clamp(5.0 - size, 60.0 - size);
         self.set_font_size();
         self.say(tr("Inställningarna har lästs in.", "The settings have been read."));
     }
@@ -641,7 +647,10 @@ impl App {
             Action::Pick(i) => self.pick(i),
             Action::Hints => self.open_hints(),
             Action::StepCommand(older) => self.step_command(older),
-            Action::ToLine(line) => self.go_to_line(line),
+            Action::ToLine(id, line) => {
+                self.go_to_pane(id);
+                self.go_to_line(line);
+            }
             Action::CopyOutput => self.copy_output(None),
             Action::CopyOutputAt(line) => self.copy_output(Some(line)),
             Action::SelectOutputAt(line) => self.select_output(line),
@@ -781,7 +790,9 @@ impl App {
         let bracketed = tab.mode().contains(TermMode::BRACKETED_PASTE);
         let at_prompt = tab.at_prompt();
         if at_prompt && (bracketed || !text.contains('\n')) {
-            self.type_text(&text);
+            // To this pane alone: only its command line has been looked at.
+            let Some(id) = self.pane().map(|p| p.id) else { return };
+            self.write_to(&[id], |mode| input::paste(&text, mode));
             self.focus(Focus::Terminal);
         } else {
             self.clipboard.iter_mut().for_each(|c| c.copy(text.clone()));
@@ -810,8 +821,8 @@ impl App {
     }
 
     fn paste(&mut self, text: String) {
-        let Some(tab) = self.pane() else { return };
-        if text.trim_end().contains(['\n', '\r']) && !tab.mode().contains(TermMode::BRACKETED_PASTE) {
+        let raw = |id: &u64| self.find(*id).is_some_and(|p| !p.mode().contains(TermMode::BRACKETED_PASTE));
+        if text.trim_end().contains(['\n', '\r']) && self.receivers().iter().any(raw) {
             // Every line would run at once.
             self.overlay = Overlay::Confirm(Confirm::Paste(text));
             return self.redraw();
@@ -826,10 +837,20 @@ impl App {
     /// To the program, from the user. What the bytes are depends on the mode
     /// that the program has set.
     pub fn write(&mut self, bytes: impl Fn(TermMode) -> Vec<u8>) {
-        let Some(tab) = self.tab() else { return };
-        for pane in tab.panes.iter().filter(|p| p.id == tab.active || tab.broadcast) {
+        self.write_to(&self.receivers(), bytes);
+    }
+
+    /// The panes that get what the user types: never one that is not seen.
+    fn receivers(&self) -> Vec<u64> {
+        let Some(tab) = self.tab() else { return Vec::new() };
+        let all = tab.broadcast && !tab.zoomed;
+        tab.panes.iter().filter(|p| (p.id == tab.active || all) && !p.session.ended).map(|p| p.id).collect()
+    }
+
+    fn write_to(&mut self, panes: &[u64], bytes: impl Fn(TermMode) -> Vec<u8>) {
+        for pane in panes.iter().filter_map(|id| self.find(*id)) {
             let bytes = bytes(pane.mode());
-            if bytes.is_empty() || pane.session.ended {
+            if bytes.is_empty() {
                 continue;
             }
             {
@@ -904,13 +925,24 @@ impl App {
             return;
         }
         if self.hints.is_some() {
-            if pressed {
+            // The keys that opened them may still be held.
+            if pressed && !event.repeat {
                 self.hint_key(&event.logical_key);
             }
             return;
         }
         if pressed && let Some(action) = self.shortcut(&event.logical_key) {
-            return self.act(action);
+            // Held keys scroll and zoom, but do not open things again and again.
+            let once = matches!(
+                action,
+                Action::Hints | Action::Palette | Action::Overview | Action::Fullscreen | Action::ZoomPane | Action::ToggleAgent
+                    | Action::Broadcast | Action::NewTab | Action::NewWindow | Action::Split(_) | Action::Close | Action::Settings
+                    | Action::Help | Action::Menu(_) | Action::Explain | Action::ExplainScreen | Action::OpenHistory
+            );
+            if !(once && event.repeat) {
+                self.act(action);
+            }
+            return;
         }
         let Some(win) = &mut self.win else { return };
         let Some(clipboard) = &mut self.clipboard else { return };
@@ -1016,11 +1048,18 @@ impl App {
         };
         if event.state == ElementState::Released {
             // Told to programs that ask for it, but nothing the user typed.
-            return tab.session.write(input::encode(&press, self.mods, tab.mode()));
+            for pane in self.receivers().iter().filter_map(|id| self.find(*id)) {
+                pane.session.write(input::encode(&press, self.mods, pane.mode()));
+            }
+            return;
         }
         let mods = self.mods;
         self.write(|mode| input::encode(&press, mods, mode));
-        if self.config.window.hide_mouse {
+        let modifier = matches!(event.logical_key, Key::Named(
+            NamedKey::Control | NamedKey::Shift | NamedKey::Alt | NamedKey::AltGraph | NamedKey::Super | NamedKey::Meta | NamedKey::Hyper | NamedKey::CapsLock | NamedKey::NumLock
+        ));
+        // Ctrl opens links and Shift marks text, with the mouse.
+        if self.config.window.hide_mouse && !modifier {
             self.show_mouse(false);
         }
     }
@@ -1285,8 +1324,9 @@ impl App {
         let clicks = if again && button == MouseButton::Left { n % 3 + 1 } else { 1 };
         self.clicks = (Instant::now(), x, y, clicks);
         match (button, action) {
-            (_, Action::Terminal(id)) => {
+            (_, Action::Terminal(id)) | (MouseButton::Right, Action::ToLine(id, _)) => {
                 self.go_to_pane(id);
+                self.update_link();
                 self.terminal_pressed(button, x, y, clicks);
             }
             (MouseButton::Left, Action::Divider(d)) => self.drag = Drag::Divider(d),
@@ -1434,7 +1474,7 @@ impl App {
             self.panel.scroll_by(lines * cell);
             return self.redraw();
         }
-        if !matches!(action, Action::Terminal(_) | Action::Scrollbar(_)) {
+        if !matches!(action, Action::Terminal(_) | Action::Scrollbar(_) | Action::ToLine(..)) {
             return;
         }
         if self.mods.control_key() {
@@ -1473,7 +1513,7 @@ impl App {
         let Some(i) = self.tab_of(id) else { return };
         let shown = i == self.active;
         let active = shown && self.tabs[i].active == id;
-        let seen = shown && self.focused;
+        let seen = shown && self.focused && (active || !self.tabs[i].zoomed);
         let theme = self.theme.clone();
         let offers = self.config.agent.enabled && self.config.agent.offer_help;
         let Some(tab) = self.find_mut(id) else { return };
@@ -1571,6 +1611,9 @@ impl App {
     // ---- Drawing and time
 
     fn draw(&mut self, events: &ActiveEventLoop) {
+        if self.exit || self.tabs.is_empty() {
+            return;
+        }
         self.redraw_at = None;
         self.drawn_at = Instant::now();
         self.look_at_window();
@@ -1579,10 +1622,11 @@ impl App {
             debug_assert!(i == self.active || overview);
             tab.panes.iter().for_each(|p| p.session.drawing());
         }
-        // The scrollbar comes and goes with the history.
-        let scrolls = |p: &Pane| p.session.term.lock().history_size() > 0;
-        let new_bars = self.tab().is_some_and(|t| t.panes.iter().any(|p| p.scrolls != scrolls(p)));
-        let all = self.all.take() || new_bars || overview || self.hints.is_some();
+        // The scrollbar comes and goes with the history, and the command at
+        // the top with the text.
+        let other = |p: &Pane| p.around != self.around(p);
+        let new_around = self.places().0.iter().filter_map(|(id, _)| self.find(*id)).any(other);
+        let all = self.all.take() || new_around || overview || self.hints.is_some();
         let trace = self.trace.then(cpu);
         let radius = if self.filling() { 0.0 } else { self.config.window.corner_radius * self.shape.scale };
         // A second time when the glyphs did not fit in the atlas.

@@ -66,7 +66,7 @@ pub enum Action {
     Hints,
     /// To the command before the first line that is seen, or after it.
     StepCommand(bool),
-    ToLine(u64),
+    ToLine(u64, u64),
     CopyOutput,
     CopyOutputAt(u64),
     SelectOutputAt(u64),

@@ -38,8 +38,8 @@ pub struct Pane {
     pub bell: bool,
     pub progress: Option<(Progress, Instant)>,
     pub view: View,
-    /// There was history to scroll in when it was last drawn as a whole.
-    pub scrolls: bool,
+    /// When it was last drawn as a whole (`App::around`).
+    pub around: (bool, Option<u64>),
 }
 
 impl Pane {
@@ -214,7 +214,7 @@ impl App {
                 bell: false,
                 progress: None,
                 view: View::new(),
-                scrolls: false,
+                around: Default::default(),
             }),
             Err(e) => {
                 self.say(format!("{name}: {e}"));
@@ -430,7 +430,7 @@ impl App {
     /// The entry under the mouse in the tab bar, or the pane under it.
     pub fn pane_at_mouse(&self) -> Option<u64> {
         match self.action_at_mouse() {
-            Action::Terminal(id) | Action::Scrollbar(id) => Some(id),
+            Action::Terminal(id) | Action::Scrollbar(id) | Action::ToLine(id, _) => Some(id),
             _ => None,
         }
     }

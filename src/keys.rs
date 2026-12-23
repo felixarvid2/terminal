@@ -186,6 +186,14 @@ impl Chord {
         (!alone || ours).then_some(Self { mods: state, press })
     }
 
+    /// Whether the same keys on the keyboard give both.
+    fn same(&self, other: &Self) -> bool {
+        match &other.press {
+            Press::Named(k) => self.is(other.mods, &Key::Named(*k)),
+            Press::Typed(k) => self.is(other.mods, &Key::Character(k.as_str().into())),
+        }
+    }
+
     fn is(&self, mods: ModifiersState, key: &Key) -> bool {
         match (&self.press, key) {
             (Press::Named(k), Key::Named(n)) => k == n && self.mods == mods,
@@ -226,7 +234,7 @@ impl Keys {
         }
         for (keys, name) in wanted {
             let chord = Chord::parse(keys).ok_or_else(|| format!("[keys] {keys:?}: {}", tr("ingen tangent att använda", "not a key to use")))?;
-            all.retain(|(c, _)| *c != chord);
+            all.retain(|(c, _)| !c.same(&chord));
             if name != "none" {
                 let i = COMMANDS.iter().position(|c| c.name == name);
                 let i = i.ok_or_else(|| format!("[keys] {name:?}: {}", tr("inget kommando heter så", "there is no such command")))?;
@@ -351,9 +359,11 @@ mod tests {
 
     #[test]
     fn the_users_own() {
-        let k = keys(&[("Ctrl+Shift+T", "search"), ("ctrl+shift+n", "none"), ("super+enter", "new-tab")]).unwrap();
+        let k = keys(&[("Ctrl+Shift+T", "search"), ("ctrl+shift+n", "none"), ("ctrl+shift+=", "none"), ("super+enter", "new-tab")]).unwrap();
         assert_eq!(name(&k, CTRL | SHIFT, Key::Character("T".into())), Some("search"));
         assert_eq!(name(&k, CTRL | SHIFT, Key::Character("N".into())), None);
+        // The same key, whether it needs Shift or not.
+        assert_eq!(name(&k, CTRL, Key::Character("=".into())), None);
         assert_eq!((k.show("new-tab").as_str(), k.show("search").as_str()), ("Super+Enter", "Ctrl+Shift+T"));
         for (key, command) in [("a", "search"), ("shift+a", "search"), ("enter", "search"), ("ctrl+nosuch", "search"), ("hyper+a", "search"), ("ctrl+a", "nosuch"), ("", "search")] {
             assert!(keys(&[(key, command)]).is_err(), "{key} {command}");

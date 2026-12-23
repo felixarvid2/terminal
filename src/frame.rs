@@ -304,6 +304,13 @@ impl App {
         }
     }
 
+    /// What there is to click on around the text: whether there is history to
+    /// scroll in, and the line of the command that is shown at the top.
+    pub fn around(&self, pane: &Pane) -> (bool, Option<u64>) {
+        let screen = pane.session.term.lock();
+        (screen.history_size() > 0, self.config.terminal.command_on_top.then(|| command_line_above(&screen)).flatten())
+    }
+
     fn around_terminal(&mut self, ui: &mut Ui) {
         let all = self.terminal_rect();
         ui.scene.push_clip(all);
@@ -312,16 +319,17 @@ impl App {
         let broadcast = self.tab().is_some_and(|t| t.broadcast);
         for (id, r) in places {
             ui.hit(r, Action::Terminal(id));
-            let bar = self.find(id).and_then(|p| self.scrollbar(p, r));
-            if let Some(p) = self.find_mut(id) {
-                p.scrolls = bar.is_some();
-            }
-            if let Some((track, _)) = bar {
+            let Some(p) = self.find(id) else { continue };
+            let around = self.around(p);
+            if let Some((track, _)) = self.scrollbar(p, r) {
                 ui.hit(track, Action::Scrollbar(id));
-                if let Some(up) = self.find(id).filter(|_| self.config.terminal.command_on_top).and_then(|p| command_line_above(&p.session.term.lock())) {
+                if let Some(up) = around.1 {
                     let bar = Rect { w: r.w - track.w, h: self.origin(r).1 - r.y + self.shape.cell.h, ..r };
-                    ui.hit(bar, Action::ToLine(up));
+                    ui.hit(bar, Action::ToLine(id, up));
                 }
+            }
+            if let Some(p) = self.find_mut(id) {
+                p.around = around;
             }
             if in_use != Some(id) && !broadcast {
                 // The one in use is the brightest.
