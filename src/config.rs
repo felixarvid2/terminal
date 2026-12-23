@@ -1,7 +1,7 @@
 //! ~/.config/ai-terminal/config.toml. A missing file means all defaults, and
 //! so does a broken one, with a message in the window.
 
-use std::{env, path::PathBuf};
+use std::{collections::BTreeMap, env, path::PathBuf};
 
 use serde::Deserialize;
 
@@ -16,6 +16,8 @@ pub struct Config {
     pub gpu: Gpu,
     pub agent: AgentConfig,
     pub colors: Colors,
+    /// "ctrl+shift+g" = "search" (keys.rs).
+    pub keys: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -49,6 +51,14 @@ pub struct Terminal {
     pub confirm_close: bool,
     /// Programs may put text on the clipboard (OSC 52). They can never read it.
     pub clipboard_write: bool,
+    /// What is marked goes to the clipboard at once.
+    pub copy_on_select: bool,
+    /// Tell when a command that took this many seconds is done, unless it can
+    /// be seen. 0: never.
+    pub notify_after: u64,
+    /// The least contrast between text and its background, 1 to 21. 1: as
+    /// the program wants it.
+    pub minimum_contrast: f32,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -59,6 +69,8 @@ pub struct Window {
     pub corner_radius: f32,
     /// Of the terminal's background: 1.0 is solid.
     pub opacity: f32,
+    /// While you type.
+    pub hide_mouse: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -107,13 +119,16 @@ impl Default for Terminal {
             shell_integration: true,
             confirm_close: true,
             clipboard_write: true,
+            copy_on_select: false,
+            notify_after: 10,
+            minimum_contrast: 1.0,
         }
     }
 }
 
 impl Default for Window {
     fn default() -> Self {
-        Self { width: 1100.0, height: 700.0, corner_radius: 12.0, opacity: 1.0 }
+        Self { width: 1100.0, height: 700.0, corner_radius: 12.0, opacity: 1.0, hide_mouse: true }
     }
 }
 
@@ -154,6 +169,34 @@ pub fn load() -> (Config, Option<String>) {
     }
 }
 
+/// Tells when the file has been written, in a thread that sleeps until then.
+/// False: there is no directory to look in yet.
+pub fn watch(tell: impl Fn() + Send + 'static) -> bool {
+    use rustix::{
+        fs::inotify::{self, CreateFlags, WatchFlags},
+        io::Errno,
+    };
+    let Some(path) = path() else { return false };
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str()).map(String::from)) else { return false };
+    let Ok(fd) = inotify::init(CreateFlags::CLOEXEC) else { return false };
+    // Editors write a new file and move it into place, or write in the old one.
+    if inotify::add_watch(&fd, dir, WatchFlags::CLOSE_WRITE | WatchFlags::MOVED_TO).is_err() {
+        return false;
+    }
+    let look = move || {
+        let mut buf = [std::mem::MaybeUninit::uninit(); 4096];
+        let mut events = inotify::Reader::new(fd, &mut buf);
+        loop {
+            match events.next() {
+                Ok(e) if e.file_name().is_some_and(|n| n.to_bytes() == name.as_bytes()) => tell(),
+                Ok(_) | Err(Errno::INTR) => {}
+                Err(_) => return,
+            }
+        }
+    };
+    std::thread::Builder::new().name("config".into()).spawn(look).is_ok()
+}
+
 fn parse(text: &str) -> Result<Config, String> {
     let mut c: Config = toml::from_str(text).map_err(|e| {
         let line = e.span().map(|s| text[..s.start].matches('\n').count() + 1);
@@ -169,6 +212,8 @@ fn parse(text: &str) -> Result<Config, String> {
     c.window.corner_radius = c.window.corner_radius.clamp(0.0, 40.0);
     c.window.opacity = c.window.opacity.clamp(0.1, 1.0);
     c.agent.panel_width = c.agent.panel_width.clamp(280.0, 1200.0);
+    c.terminal.minimum_contrast = c.terminal.minimum_contrast.clamp(1.0, 21.0);
+    crate::keys::Keys::new(&c.keys)?;
     c.terminal.scrollback = c.terminal.scrollback.min(1_000_000);
     if !matches!(c.colors.palette.len(), 0 | 16) {
         return Err(format!("[colors] palette: 16, {} {}", tr("inte", "not"), c.colors.palette.len()));

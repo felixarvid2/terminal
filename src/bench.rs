@@ -184,7 +184,7 @@ fn bench_search() {
             index.step(&term, true);
         });
         say(&format!("  another word ({} hits)", index.count().1), t.as_secs_f64() * 1e6, "µs");
-        say("  the next hit", fastest(20, || drop(index.step(&term, true))).as_secs_f64() * 1e6, "µs");
+        say("  the next hit", fastest(20, || assert!(index.step(&term, true).is_some() || index.count().1 == 0)).as_secs_f64() * 1e6, "µs");
         say("  what is seen", fastest(20, || drop(index.visible(&term))).as_secs_f64() * 1e6, "µs");
     }
 }

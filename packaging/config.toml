@@ -1,5 +1,6 @@
 # ai-terminal: ~/.config/ai-terminal/config.toml
-# Raderna med # visar standardvärdena. Ändringar gäller i nya fönster.
+# Raderna med # visar standardvärdena. Ändringar gäller så snart filen sparas
+# (utom fönstrets storlek och [gpu], som gäller nya fönster).
 
 [font]
 #family = "Ubuntu Sans Mono"
@@ -22,6 +23,14 @@
 #confirm_close = true
 # Program får lägga text i urklipp (OSC 52). De får aldrig läsa det.
 #clipboard_write = true
+# Lägg det du markerar i urklipp direkt, utan Ctrl+Shift+C.
+#copy_on_select = false
+# Säg till när ett kommando som tagit så här många sekunder är klart, om fönstret
+# eller fliken inte syns. 0: aldrig.
+#notify_after = 10
+# Minsta kontrast mellan text och bakgrund, 1 till 21. 1: som programmen vill ha
+# det. 4.5 gör svårläst text läsbar.
+#minimum_contrast = 1.0
 
 [window]
 #width = 1100.0
@@ -29,6 +38,8 @@
 #corner_radius = 12.0
 # Bakgrundens täckning, 0.1 till 1.0.
 #opacity = 1.0
+# Göm muspekaren medan du skriver.
+#hide_mouse = true
 
 [gpu]
 # "auto": kortet som skärmen sitter på, så att NVIDIA-kortet får sova.
@@ -49,3 +60,9 @@
 #cursor = "#f5e0dc"
 #selection = "#585b70"
 #palette = ["#45475a", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#bac2de", "#585b70", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#a6adc8"]
+
+# Egna kortkommandon: "tangent" = "kommando", eller "none" för att lämna tangenten
+# till programmen. Vad kommandona heter står i README.
+[keys]
+# "ctrl+shift+g" = "search"
+# "ctrl+shift+n" = "none"

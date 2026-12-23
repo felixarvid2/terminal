@@ -7,6 +7,7 @@ use crate::{
     agent::Choice,
     gfx::{Rect, Scene},
     icons::Icon,
+    layout::{Divider, Way},
     text::{Fit, POINT, Span, Text},
     theme::{self, Rgba},
 };
@@ -19,8 +20,9 @@ pub const SMALL: f32 = 13.0;
 pub enum MenuKind {
     New,
     Main,
-    /// Right click in the terminal, at this place, over this link.
-    Context(f32, f32, Option<String>),
+    /// Right click in the terminal: where, over which link, and in which
+    /// command's output (a line of it).
+    Context { x: f32, y: f32, link: Option<String>, output: Option<u64> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -40,10 +42,38 @@ pub enum Action {
     Container(String),
     Tab(u64),
     CloseTab(u64),
+    /// The pane in use, or the tab if it is the only one.
+    Close,
+    Reopen,
+    Rename,
+    StepTab(i8),
+    MoveTab(i8),
+    NthTab(usize),
     Overview,
+    // Panes
+    /// Beside the one in use, or below it.
+    Split(bool),
+    ToPane(Way),
+    Grow(Way),
+    ZoomPane,
+    EvenPanes,
+    Broadcast,
+    Divider(Divider),
     // The terminal
-    Terminal,
-    Scrollbar,
+    Terminal(u64),
+    Scrollbar(u64),
+    PasteMarked,
+    Hints,
+    /// To the command before the first line that is seen, or after it.
+    StepCommand(bool),
+    ToLine(u64),
+    CopyOutput,
+    CopyOutputAt(u64),
+    SelectOutputAt(u64),
+    OpenHistory,
+    Clear,
+    /// A page up or down, or to the beginning (left) or the end (right).
+    Scroll(Way),
     Copy,
     Paste,
     SelectAll,
@@ -62,8 +92,13 @@ pub enum Action {
     Confirm,
     Help,
     Settings,
+    Palette,
+    PaletteField,
+    Pick(usize),
     // The agent
     Panel,
+    /// Opens it, goes to it, or closes it.
+    ToggleAgent,
     PanelEdge,
     Transcript,
     Field,

@@ -22,7 +22,7 @@ use alacritty_terminal::{
     event::EventListener,
     grid::Dimensions,
     index::{Column, Line},
-    term::{Term, TermMode, cell::{Cell, Flags}},
+    term::{Config, Term, TermMode, cell::{Cell, Flags}},
     vte::ansi::{Attr, CharsetIndex, ClearMode, Color, Handler, LineClearMode, NamedColor, Processor, Rgb, StandardCharset},
 };
 
@@ -107,6 +107,13 @@ impl<T: EventListener> Screen<T> {
         Self { term, base: 0, history: 0, limit, reflows: 0, blocks: Blocks::default(), held: false }
     }
 
+    pub fn set_options(&mut self, config: Config, limit: usize) {
+        self.settle();
+        self.limit = limit;
+        self.term.set_options(config);
+        self.settle();
+    }
+
     pub fn alternate(&self) -> bool {
         self.term.mode().contains(TermMode::ALT_SCREEN)
     }
@@ -131,6 +138,22 @@ impl<T: EventListener> Screen<T> {
             self.base += (self.history - now) as u64;
         }
         self.history = now;
+    }
+
+    /// Away with the history, and with what is on the screen if that is asked
+    /// for too.
+    pub fn clear(&mut self, all: bool) {
+        if self.alternate() {
+            return;
+        }
+        self.settle();
+        if all {
+            self.term.clear_screen(ClearMode::All);
+            self.term.goto(0, 0);
+        }
+        self.settle();
+        self.term.clear_screen(ClearMode::Saved);
+        self.settle();
     }
 
     /// Room in the history before it is full.
@@ -348,7 +371,7 @@ impl Stream {
                 continue;
             }
             self.last = Some(c);
-            if c.width() == Some(1) {
+            if narrow(c) || c.width() == Some(1) {
                 simple[count] = c;
                 count += 1;
             } else {
@@ -608,6 +631,12 @@ fn plain(bytes: &[u8]) -> usize {
     let (blocks, _) = bytes.as_chunks::<16>();
     let whole = 16 * blocks.iter().take_while(|b| b.iter().fold(true, |all, b| all & (b.wrapping_sub(0x20) < 0x5f))).count();
     whole + bytes[whole..].iter().take_while(|b| printable(b)).count()
+}
+
+/// The common ones without looking them up: letters with accents, Greek,
+/// Cyrillic, and lines for boxes.
+fn narrow(c: char) -> bool {
+    matches!(c, ' '..='~' | '\u{ae}'..='\u{2ff}' | '\u{370}'..='\u{377}' | '\u{38e}'..='\u{482}' | '\u{2500}'..='\u{259f}')
 }
 
 /// Characters that take one cell each, at the cursor, as `Term::input` would

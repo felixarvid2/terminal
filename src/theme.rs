@@ -75,6 +75,8 @@ pub struct Theme {
     pub cursor: Rgba,
     pub selection: Rgba,
     palette: [Rgba; 256],
+    /// The least there may be between text and what is behind it.
+    pub contrast: f32,
 }
 
 impl Theme {
@@ -103,6 +105,7 @@ impl Theme {
             cursor: or(&c.cursor, 0xf5e0dc),
             selection: or(&c.selection, 0x585b70),
             palette,
+            contrast: 1.0,
         }
     }
 
@@ -136,14 +139,56 @@ impl Theme {
         }
     }
 
+    /// The text's colour, made lighter or darker if it can hardly be told
+    /// from what is behind it.
+    pub fn readable(&self, fg: Rgba, bg: Rgba) -> Rgba {
+        if self.contrast <= 1.0 || contrast(fg, bg) >= self.contrast {
+            return fg;
+        }
+        let ends = [Rgba::new(0xffffff), Rgba::new(0)];
+        let end = if contrast(ends[0], bg) >= contrast(ends[1], bg) { ends[0] } else { ends[1] };
+        // As little as is enough.
+        let (mut low, mut high) = (0.0, 1.0);
+        for _ in 0..7 {
+            let middle = (low + high) / 2.0;
+            if contrast(fg.mix(end, middle), bg) >= self.contrast { high = middle } else { low = middle }
+        }
+        fg.mix(end, high)
+    }
+
     pub fn dim(&self, c: Rgba) -> Rgba {
         c.mix(self.background, 0.4)
     }
 }
 
+/// 1 to 21, as in WCAG.
+fn contrast(a: Rgba, b: Rgba) -> f32 {
+    static LINEAR: std::sync::LazyLock<[f32; 256]> = std::sync::LazyLock::new(|| {
+        std::array::from_fn(|i| {
+            let c = i as f32 / 255.0;
+            if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        })
+    });
+    let light = |c: Rgba| 0.2126 * LINEAR[usize::from(c.0[0])] + 0.7152 * LINEAR[usize::from(c.0[1])] + 0.0722 * LINEAR[usize::from(c.0[2])];
+    let (a, b) = (light(a), light(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_that_can_be_read() {
+        let mut t = Theme::new(&Default::default());
+        let (dark, back) = (Rgba::new(0x222233), t.background);
+        assert!((contrast(Rgba::new(0xffffff), Rgba::new(0)) - 21.0).abs() < 0.01);
+        assert_eq!(t.readable(dark, back), dark);
+        t.contrast = 4.5;
+        assert!((4.5..5.0).contains(&contrast(t.readable(dark, back), back)));
+        assert!(contrast(t.readable(Rgba::new(0xeeeeee), Rgba::new(0xffffff)), Rgba::new(0xffffff)) >= 4.5);
+        assert_eq!(t.readable(t.foreground, back), t.foreground);
+    }
 
     #[test]
     fn colours() {

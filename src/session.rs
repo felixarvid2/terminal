@@ -186,6 +186,21 @@ fn window_size(size: Size, cell: (u32, u32)) -> WindowSize {
     }
 }
 
+fn options_for(config: &config::Terminal) -> term::Config {
+    let shape = match config.cursor {
+        CursorShape::Block => VteShape::Block,
+        CursorShape::Beam => VteShape::Beam,
+        CursorShape::Underline => VteShape::Underline,
+    };
+    term::Config {
+        scrolling_history: Screen::<Proxy>::history_for(config.scrollback),
+        default_cursor_style: CursorStyle { shape, blinking: config.cursor_blink },
+        kitty_keyboard: true,
+        osc52: if config.clipboard_write { Osc52::OnlyCopy } else { Osc52::Disabled },
+        ..Default::default()
+    }
+}
+
 pub struct Session {
     pub term: Arc<FairMutex<Screen<Proxy>>>,
     pub size: Size,
@@ -208,18 +223,6 @@ impl Session {
         cell: (u32, u32),
         notify: impl Fn(SessionEvent) + Send + Sync + 'static,
     ) -> io::Result<Self> {
-        let shape = match config.cursor {
-            CursorShape::Block => VteShape::Block,
-            CursorShape::Beam => VteShape::Beam,
-            CursorShape::Underline => VteShape::Underline,
-        };
-        let term_config = term::Config {
-            scrolling_history: Screen::<Proxy>::history_for(config.scrollback),
-            default_cursor_style: CursorStyle { shape, blinking: config.cursor_blink },
-            kitty_keyboard: true,
-            osc52: if config.clipboard_write { Osc52::OnlyCopy } else { Osc52::Disabled },
-            ..Default::default()
-        };
         // xterm-256color: known everywhere, also over ssh.
         let env = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("TERM_PROGRAM", "ai-terminal"),
                    ("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"))]
@@ -235,7 +238,7 @@ impl Session {
         let shared = Arc::new(Shared::new(window)?);
         let notify: Notify = Arc::new(notify);
         let proxy = Proxy { shared: shared.clone(), notify: notify.clone() };
-        let term = Arc::new(FairMutex::new(Screen::new(Term::new(term_config, &size, proxy), config.scrollback)));
+        let term = Arc::new(FairMutex::new(Screen::new(Term::new(options_for(config), &size, proxy), config.scrollback)));
         let session = Self {
             term: term.clone(),
             size,
@@ -258,6 +261,11 @@ impl Session {
         };
         std::thread::Builder::new().name("pty".into()).spawn(move || worker.run(pty))?;
         Ok(session)
+    }
+
+    /// The settings have changed.
+    pub fn set_options(&self, config: &config::Terminal) {
+        self.term.lock().set_options(options_for(config), config.scrollback);
     }
 
     pub fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
@@ -736,7 +744,8 @@ mod tests {
         assert_eq!(tab.run(&long).command.as_deref(), Some(&long[..]));
         assert!(tab.session.busy().is_none());
         drop(tab);
-        std::fs::remove_dir_all(home).unwrap();
+        // Not always possible: the shell may be writing its history there.
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]
@@ -749,7 +758,8 @@ mod tests {
         assert_eq!(tab.run("hej").output.lines().last(), Some("hej"));
         assert_eq!(tab.run("echo \"${ZDOTDIR-tom}\"").output.lines().last(), Some("tom"));
         drop(tab);
-        std::fs::remove_dir_all(home).unwrap();
+        // Not always possible: the shell may be writing its history there.
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]
@@ -760,7 +770,8 @@ mod tests {
         assert!(f.output.contains("/finns-inte"));
         assert!(tab.run("hej").output.contains("hej"));
         drop(tab);
-        std::fs::remove_dir_all(home).unwrap();
+        // Not always possible: the shell may be writing its history there.
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]
@@ -778,7 +789,8 @@ mod tests {
         assert_eq!(f.status, Some(130));
         assert!(!f.failed());
         drop(tab);
-        std::fs::remove_dir_all(home).unwrap();
+        // Not always possible: the shell may be writing its history there.
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]

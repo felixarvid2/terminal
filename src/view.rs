@@ -122,6 +122,7 @@ impl View {
         };
         let mut matches = &look.matches[..];
         let mut marks = Vec::new();
+        #[allow(clippy::needless_range_loop)]
         for row in 0..rows {
             let line = Line(row as i32 - offset);
             marks.clear();
@@ -182,6 +183,10 @@ impl View {
                     Mark::Link => linked = true,
                     Mark::Cursor => (fg, bg, solid) = (theme.background, self.cursor_color, true),
                 }
+            }
+            // Not lines and blocks: they may be meant to be hard to see.
+            if theme.contrast > 1.0 && !matches!(c.c, '\u{2500}'..='\u{259f}' | '\u{e000}'..='\u{f8ff}') && !flags.contains(Flags::HIDDEN) {
+                fg = theme.readable(fg, if solid { bg } else { theme.background });
             }
             let at = [column as u16, row as u16];
             let bg = if solid { bg.0 } else { [0; 4] };
@@ -336,11 +341,15 @@ pub fn link_at<T>(term: &Term<T>, point: Point) -> Option<(String, Match)> {
             points.extend(std::iter::repeat_n(p, c.len_utf8()));
         }
     }
-    LINK.find_iter(&text).find_map(|m| {
-        let uri = without_punctuation(m.as_str());
-        let range: RangeInclusive<Point> = points[m.start()]..=points[m.start() + uri.len() - 1];
-        range.contains(&point).then(|| (uri.to_string(), range))
+    links(&text).find_map(|m| {
+        let range: RangeInclusive<Point> = points[m.start]..=points[m.end - 1];
+        range.contains(&point).then(|| (text[m].to_string(), range))
     })
+}
+
+/// Where there are links in a text.
+pub fn links(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> {
+    LINK.find_iter(text).map(|m| m.start()..m.start() + without_punctuation(m.as_str()).len())
 }
 
 /// What stands around an address in a sentence is not a part of it.
@@ -363,12 +372,12 @@ pub fn screen_text<T: EventListener>(term: &Term<T>) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::session::Size;
     use alacritty_terminal::{event::VoidListener, term::Config, vte::ansi::Processor};
 
-    fn term(cols: usize, text: &str) -> Term<VoidListener> {
+    pub fn term(cols: usize, text: &str) -> Term<VoidListener> {
         let mut t = Term::new(Config::default(), &Size { cols, rows: 5 }, VoidListener);
         Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new().advance(&mut t, text.as_bytes());
         t

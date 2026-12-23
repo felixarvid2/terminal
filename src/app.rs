@@ -35,17 +35,24 @@ use crate::{
         Agent,
         acp,
         answer,
-        question::{self, Finished, Place, Question},
+        question::{self, Place, Question},
     },
+    blocks,
     clipboard::Clipboard,
     config::{self, Config},
     field::{Did, Field},
     gfx::{Drawn, Gpu, Rect, Scene},
+    hints::Hints,
     input::{self, KeyPress, MouseKind},
+    keys::{Keys, Need},
+    layout::{Divider, Way},
+    palette::Palette,
     panel::Panel,
     search::Index,
-    session::{Session, SessionEvent, Size},
+    session::{Proxy, SessionEvent},
     shell::{self, Launch},
+    stream::{Progress, Screen},
+    tabs::{Closed, Pane, STALE, Tab},
     text::{Cell, Fonts, POINT, Text},
     theme::Theme,
     ui::{Action, Hit, MenuKind, Ui},
@@ -59,6 +66,8 @@ pub enum UserEvent {
     Session(u64, SessionEvent),
     Agent(acp::Event),
     Containers(Vec<String>),
+    /// config.toml has been written.
+    Config,
 }
 
 /// What the command line asked for.
@@ -66,31 +75,6 @@ pub enum UserEvent {
 pub struct Options {
     pub command: Vec<String>,
     pub cwd: Option<PathBuf>,
-}
-
-pub struct Tab {
-    pub id: u64,
-    pub session: Session,
-    title: Option<String>,
-    pub last: Option<Finished>,
-    /// The last command failed, and nobody has said no to an explanation.
-    pub offer: bool,
-    running: bool,
-    pub bell: bool,
-    pub view: view::View,
-}
-
-impl Tab {
-    pub fn title(&self) -> String {
-        match &self.title {
-            Some(t) if !t.trim().is_empty() => t.trim().to_string(),
-            _ => self.session.launch.name().to_string(),
-        }
-    }
-
-    fn mode(&self) -> TermMode {
-        *self.session.term.lock().mode()
-    }
 }
 
 /// The window's size and state, in pixels.
@@ -119,7 +103,8 @@ pub enum Focus {
 }
 
 pub enum Confirm {
-    Tab(u64, String),
+    /// A tab or a pane, and the programs in it.
+    Close(u64, Vec<String>),
     Window(Vec<String>),
     Paste(String),
 }
@@ -129,6 +114,7 @@ pub enum Overlay {
     Menu(MenuKind, Option<usize>),
     /// The tabs in miniature, and the marked one.
     Overview(usize),
+    Palette(Box<Palette>),
     Help,
     Confirm(Confirm),
 }
@@ -152,6 +138,7 @@ enum Drag {
     Title(f32, f32),
     Select,
     Report(u8),
+    Divider(Divider),
     Tab(u64),
     Panel(f32),
     Scrollbar(f32),
@@ -160,7 +147,7 @@ enum Drag {
 }
 
 pub struct App {
-    proxy: EventLoopProxy<UserEvent>,
+    pub proxy: EventLoopProxy<UserEvent>,
     pub config: Config,
     pub theme: Theme,
     options: Options,
@@ -171,7 +158,11 @@ pub struct App {
     fonts: Option<std::thread::JoinHandle<Fonts>>,
     pub tabs: Vec<Tab>,
     pub active: usize,
-    next_id: u64,
+    pub closed: Vec<Closed>,
+    pub keys: Keys,
+    /// Places on the screen to choose from with the keys.
+    pub hints: Option<Hints>,
+    pub next_id: u64,
     pub agent: Agent,
     pub panel: Panel,
     pub search: Option<Search>,
@@ -180,20 +171,25 @@ pub struct App {
     /// The window has the keyboard.
     pub focused: bool,
     pub containers: Vec<String>,
+    /// When the desktop was last told something.
+    pub notified: Option<Instant>,
     pub toast: Option<(String, Instant)>,
     /// Points added to the font size.
     pub zoom: f32,
-    clipboard: Option<Clipboard>,
+    pub clipboard: Option<Clipboard>,
     pub hits: Vec<Hit>,
     pub mouse: Option<(f32, f32)>,
-    mods: ModifiersState,
+    /// While the user types.
+    mouse_hidden: bool,
+    pub mods: ModifiersState,
     drag: Drag,
     clicks: (Instant, f32, f32, u8),
     /// Parts of a line that the touchpad has scrolled.
     wheel: f32,
     /// The last cell that was reported to a program.
     reported: (usize, usize),
-    pub link: Option<(String, Match)>,
+    /// The pane, the address, and where it is.
+    pub link: Option<(u64, String, Match)>,
     pub preedit: String,
     pub cursor_at: Rect,
     ime_at: Rect,
@@ -203,10 +199,10 @@ pub struct App {
     redraw_at: Option<Instant>,
     /// Something besides the terminal is to be drawn anew.
     all: std::cell::Cell<bool>,
-    /// There is history to scroll in.
-    pub scrolls: bool,
     pub started: Instant,
-    exit: bool,
+    pub exit: bool,
+    /// config.toml is watched.
+    watching: bool,
     error: Option<String>,
     /// AI_TERMINAL_TRACE is set: say how long every picture took (tests/speed.py).
     trace: bool,
@@ -225,7 +221,8 @@ impl App {
         let now = Instant::now();
         Self {
             proxy,
-            theme: Theme::new(&config.colors),
+            theme: theme(&config),
+            watching: false,
             options,
             win: None,
             fonts: {
@@ -236,6 +233,9 @@ impl App {
             shape: Shape { w: 1.0, h: 1.0, scale: 1.0, maximized: false, fullscreen: false, cell: Cell::default() },
             tabs: Vec::new(),
             active: 0,
+            closed: Vec::new(),
+            keys: Keys::new(&config.keys).unwrap_or_else(|_| Keys::usual()),
+            hints: None,
             next_id: 0,
             agent: Agent::new(),
             panel: Panel::new(config.agent.panel_width),
@@ -244,11 +244,13 @@ impl App {
             focus: Focus::Terminal,
             focused: true,
             containers: Vec::new(),
+            notified: None,
             toast: problem.map(|p| (p, now + 3 * TOAST)),
             zoom: 0.0,
             clipboard: None,
             hits: Vec::new(),
             mouse: None,
+            mouse_hidden: false,
             mods: ModifiersState::empty(),
             drag: Drag::None,
             clicks: (now, 0.0, 0.0, 0),
@@ -262,7 +264,6 @@ impl App {
             drawn_at: now,
             redraw_at: None,
             all: std::cell::Cell::new(true),
-            scrolls: false,
             started: now,
             exit: false,
             error: None,
@@ -301,11 +302,12 @@ impl App {
             argv => Launch::command(argv),
         };
         let cwd = self.options.cwd.take().or_else(|| std::env::current_dir().ok());
-        self.open_tab(launch, cwd);
+        self.open_tab(launch, cwd, None);
         if self.tabs.is_empty() {
             return Err(self.toast.take().map(|(t, _)| t).unwrap_or_default());
         }
         let gpu = Gpu::new(events, window.clone(), &self.config.gpu, true)?;
+        self.watch_config();
         self.clipboard = Some(Clipboard::new(&events.owned_display_handle()));
         self.gpu_name = gpu.name.clone();
         self.win = Some(Win { window, gpu, text, scene: Scene::new() });
@@ -344,7 +346,7 @@ impl App {
         Rect::new(0.0, 0.0, self.shape.w, self.shape.h)
     }
 
-    fn px(&self, v: f32) -> f32 {
+    pub fn px(&self, v: f32) -> f32 {
         (v * self.shape.scale).round()
     }
 
@@ -378,32 +380,13 @@ impl App {
         Rect { w: self.panel_rect().map_or(r.w, |p| p.x), ..r }
     }
 
-    /// The grid's upper left corner.
-    pub fn grid_origin(&self) -> (f32, f32) {
-        let r = self.terminal_rect();
-        (r.x + self.px(1.0), r.y + self.px(2.4))
-    }
-
-    fn grid_size(&self) -> Size {
-        let (r, cell) = (self.terminal_rect(), self.shape.cell);
-        let (x, y) = self.grid_origin();
-        Size {
-            cols: (((r.right() - x) / cell.w) as usize).clamp(2, 4000),
-            rows: (((r.bottom() - y) / cell.h) as usize).clamp(1, 2000),
-        }
-    }
-
-    pub fn tab(&self) -> Option<&Tab> {
-        self.tabs.get(self.active)
-    }
-
-    fn redraw(&self) {
+    pub fn redraw(&self) {
         self.all.set(true);
         self.refresh();
     }
 
     /// Only the terminal has changed.
-    fn refresh(&self) {
+    pub fn refresh(&self) {
         if let Some(w) = &self.win {
             w.window.request_redraw();
         }
@@ -424,115 +407,12 @@ impl App {
         (self.started.elapsed().as_millis() / BEAT.as_millis()) as usize
     }
 
-    // ---- Tabs
-
-    fn shell(&self) -> Launch {
+    pub fn shell(&self) -> Launch {
         Launch::shell(&self.config.terminal.shell, self.config.terminal.shell_integration)
     }
 
-    fn cell(&self) -> (u32, u32) {
+    pub fn cell(&self) -> (u32, u32) {
         (self.shape.cell.w as u32, self.shape.cell.h as u32)
-    }
-
-    fn open_tab(&mut self, launch: Launch, cwd: Option<PathBuf>) {
-        let id = self.next_id;
-        self.next_id += 1;
-        let proxy = self.proxy.clone();
-        let notify = move |e| drop(proxy.send_event(UserEvent::Session(id, e)));
-        let name = launch.name().to_string();
-        match Session::start(&self.config.terminal, launch, cwd, self.grid_size(), self.cell(), notify) {
-            Ok(session) => {
-                let at = (self.active + 1).min(self.tabs.len());
-                let tab = Tab { id, session, title: None, last: None, offer: false, running: false, bell: false, view: view::View::new() };
-                self.tabs.insert(at, tab);
-                self.activate(at);
-            }
-            Err(e) => self.say(format!("{name}: {e}")),
-        }
-    }
-
-    fn new_tab(&mut self) {
-        let launch = self.shell();
-        let cwd = self.cwd();
-        self.open_tab(launch, cwd);
-    }
-
-    fn cwd(&self) -> Option<PathBuf> {
-        self.tab().and_then(|t| t.session.cwd())
-    }
-
-    fn activate(&mut self, index: usize) {
-        if let Some(old) = self.tab()
-            && self.active != index
-            && self.focused
-        {
-            report_focus(old, false);
-        }
-        self.active = index.min(self.tabs.len().saturating_sub(1));
-        self.link = None;
-        self.preedit.clear();
-        if self.focus == Focus::Terminal && let Some(tab) = self.tab() {
-            report_focus(tab, self.focused);
-        }
-        if let Some(tab) = self.tabs.get_mut(self.active) {
-            tab.bell = false;
-        }
-        if let Some(s) = &mut self.search {
-            // Another terminal, another text.
-            s.index = Index::default();
-            s.index.look_for(&s.field.text(), s.expression);
-        }
-        self.panel.attach = None;
-        self.fit();
-        self.update_title();
-        self.redraw();
-    }
-
-    /// The active tab as big as its place in the window.
-    fn fit(&mut self) {
-        let (size, cell) = (self.grid_size(), self.cell());
-        if let Some(tab) = self.tabs.get_mut(self.active) {
-            tab.session.resize(size, cell);
-        }
-    }
-
-    fn update_title(&self) {
-        if let (Some(w), Some(t)) = (&self.win, self.tab()) {
-            w.window.set_title(&t.title());
-        }
-    }
-
-    fn index(&self, id: u64) -> Option<usize> {
-        self.tabs.iter().position(|t| t.id == id)
-    }
-
-    fn close_tab(&mut self, id: u64, ask: bool) {
-        let Some(i) = self.index(id) else { return };
-        if ask && self.config.terminal.confirm_close && let Some(program) = self.tabs[i].session.busy() {
-            self.overlay = Overlay::Confirm(Confirm::Tab(id, program));
-            return self.redraw();
-        }
-        self.tabs.remove(i);
-        if self.tabs.is_empty() {
-            self.exit = true;
-            return;
-        }
-        let next = if i < self.active { self.active - 1 } else { self.active };
-        self.active = next.min(self.tabs.len() - 1);
-        if let Overlay::Overview(s) = &mut self.overlay {
-            *s = (*s).min(self.tabs.len() - 1);
-        }
-        self.activate(self.active);
-    }
-
-    fn close_window(&mut self) {
-        let busy: Vec<String> = self.tabs.iter().filter_map(|t| t.session.busy()).collect();
-        if busy.is_empty() || !self.config.terminal.confirm_close {
-            self.exit = true;
-        } else {
-            self.overlay = Overlay::Confirm(Confirm::Window(busy));
-            self.redraw();
-        }
     }
 
     fn new_window(&mut self) {
@@ -540,14 +420,16 @@ impl App {
         if let Some(cwd) = self.cwd() {
             cmd.arg("--working-directory").arg(cwd);
         }
-        self.launch(cmd);
+        self.launch(cmd, true);
     }
 
     /// Start a program that has nothing to do with this one.
-    fn launch(&mut self, mut cmd: std::process::Command) {
+    /// Loud: say so if there is no such program.
+    pub fn launch(&mut self, mut cmd: std::process::Command, loud: bool) {
         match cmd.stdin(Stdio::null()).stdout(Stdio::null()).process_group(0).spawn() {
             Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
-            Err(e) => self.say(format!("{}: {e}", cmd.get_program().to_string_lossy())),
+            Err(e) if loud => self.say(format!("{}: {e}", cmd.get_program().to_string_lossy())),
+            Err(_) => {}
         }
     }
 
@@ -559,12 +441,53 @@ impl App {
                 return self.say(format!("{}: {e}", path.display()));
             }
         }
+        self.watch_config();
         // The editor may come with arguments of its own ("code --wait").
         let script = r#"for e in "$VISUAL" "$EDITOR" nano vim vi; do
             command -v "${e%% *}" >/dev/null 2>&1 && [ -n "$e" ] && exec $e "$1"
         done; echo "$1"; exit 1"#;
         let argv = ["sh", "-c", script, "config.toml", &path.to_string_lossy()].map(String::from);
-        self.open_tab(Launch::command(&argv), None);
+        self.open_tab(Launch::command(&argv), None, None);
+    }
+
+    fn watch_config(&mut self) {
+        let proxy = self.proxy.clone();
+        self.watching = self.watching || config::watch(move || drop(proxy.send_event(UserEvent::Config)));
+    }
+
+    /// What can be changed in a window that is open: all but its size, the
+    /// graphics card and the shells that already run.
+    fn reload(&mut self) {
+        let (config, problem) = config::load();
+        if let Some(p) = problem {
+            // The old ones are better than the defaults.
+            return self.say(p);
+        }
+        if config == self.config {
+            return;
+        }
+        let old = std::mem::replace(&mut self.config, config);
+        let config = &self.config;
+        self.theme = theme(config);
+        self.keys = Keys::new(&config.keys).unwrap_or_else(|_| Keys::usual());
+        if config.terminal != old.terminal {
+            self.tabs.iter().flat_map(|t| &t.panes).for_each(|p| p.session.set_options(&config.terminal));
+        }
+        if let Some(w) = &mut self.win {
+            if config.font.family != old.font.family {
+                let glyphs = w.text.generation;
+                w.text = Text::new(Fonts::find(&config.font), &config.font, self.shape.scale);
+                w.text.generation = glyphs;
+            }
+            // Everything is drawn anew, with the new colours.
+            w.text.generation += 1;
+        }
+        if !config.agent.enabled && self.panel.open {
+            self.panel.open = false;
+            self.focus(Focus::Terminal);
+        }
+        self.set_font_size();
+        self.say(tr("Inställningarna har lästs in.", "The settings have been read."));
     }
 
     fn set_zoom(&mut self, step: i8) {
@@ -588,7 +511,7 @@ impl App {
 
     pub fn act(&mut self, action: Action) {
         match action {
-            Action::Nothing | Action::Titlebar | Action::Resize(_) | Action::Terminal | Action::Scrollbar | Action::PanelEdge => {}
+            Action::Nothing | Action::Titlebar | Action::Resize(_) | Action::Terminal(_) | Action::Scrollbar(_) | Action::Divider(_) | Action::PanelEdge => {}
             Action::Transcript | Action::Field => self.focus(Focus::Panel),
             Action::SearchField => self.focus(Focus::Search),
             Action::Minimize => self.win.iter().for_each(|w| w.window.set_minimized(true)),
@@ -601,7 +524,7 @@ impl App {
             Action::NewWindow => self.new_window(),
             Action::NewTab => self.new_tab(),
             Action::Container(name) => {
-                self.open_tab(Launch::command(&["distrobox".into(), "enter".into(), name]), None);
+                self.open_tab(Launch::command(&["distrobox".into(), "enter".into(), name]), None, None);
             }
             Action::Tab(id) => {
                 if let Some(i) = self.index(id) {
@@ -609,11 +532,40 @@ impl App {
                     self.activate(i);
                 }
             }
-            Action::CloseTab(id) => self.close_tab(id, true),
+            Action::CloseTab(id) => self.close(id, true),
+            Action::Close => {
+                if let Some(id) = self.pane().map(|p| p.id) {
+                    self.close(id, true);
+                }
+            }
+            Action::Reopen => self.reopen(),
+            Action::Rename => self.rename(),
+            Action::StepTab(step) => self.step_tab(step),
+            Action::MoveTab(step) => self.move_tab(step),
+            Action::NthTab(i) => {
+                if i == usize::MAX || i < self.tabs.len() {
+                    self.activate(i.min(self.tabs.len() - 1));
+                }
+            }
+            Action::Split(beside) => self.split(beside),
+            Action::ToPane(way) => self.step_pane(way),
+            Action::Grow(way) => self.grow_pane(way),
+            Action::ZoomPane => {
+                self.tabs.iter_mut().skip(self.active).take(1).for_each(|t| t.zoomed = !t.zoomed && t.panes.len() > 1);
+                self.fit();
+            }
+            Action::EvenPanes => {
+                self.tabs.iter_mut().skip(self.active).take(1).for_each(|t| t.layout.even());
+                self.fit();
+            }
+            Action::Broadcast => self.broadcast(),
             Action::Overview => {
                 self.overlay = match self.overlay {
                     Overlay::Overview(_) => Overlay::None,
-                    _ => Overlay::Overview(self.active),
+                    _ => {
+                        self.fit();
+                        Overlay::Overview(self.active)
+                    }
                 };
             }
             Action::Copy => self.copy(),
@@ -622,8 +574,13 @@ impl App {
                     self.paste(text);
                 }
             }
+            Action::PasteMarked => {
+                if let Some(text) = self.clipboard.as_mut().and_then(Clipboard::marked) {
+                    self.paste(text);
+                }
+            }
             Action::SelectAll => {
-                if let Some(tab) = self.tab() {
+                if let Some(tab) = self.pane() {
                     let mut term = tab.session.term.lock();
                     let mut s = Selection::new(SelectionType::Simple, Point::new(term.topmost_line(), 0.into()), Side::Left);
                     s.update(Point::new(term.bottommost_line(), term.last_column()), Side::Right);
@@ -633,7 +590,7 @@ impl App {
             Action::OpenLink(uri) => {
                 let mut cmd = std::process::Command::new("xdg-open");
                 cmd.arg(uri);
-                self.launch(cmd);
+                self.launch(cmd, true);
             }
             Action::CopyText(text) => {
                 self.clipboard.iter_mut().for_each(|c| c.copy(text.clone()));
@@ -673,12 +630,31 @@ impl App {
             }
             Action::CloseOverlay => self.overlay = Overlay::None,
             Action::Confirm => match std::mem::replace(&mut self.overlay, Overlay::None) {
-                Overlay::Confirm(Confirm::Tab(id, _)) => self.close_tab(id, false),
+                Overlay::Confirm(Confirm::Close(id, _)) => self.close(id, false),
                 Overlay::Confirm(Confirm::Window(_)) => self.exit = true,
                 Overlay::Confirm(Confirm::Paste(text)) => self.type_text(&text),
                 other => self.overlay = other,
             },
             Action::Help => self.overlay = Overlay::Help,
+            Action::Palette => self.open_palette(),
+            Action::PaletteField => {}
+            Action::Pick(i) => self.pick(i),
+            Action::Hints => self.open_hints(),
+            Action::StepCommand(older) => self.step_command(older),
+            Action::ToLine(line) => self.go_to_line(line),
+            Action::CopyOutput => self.copy_output(None),
+            Action::CopyOutputAt(line) => self.copy_output(Some(line)),
+            Action::SelectOutputAt(line) => self.select_output(line),
+            Action::OpenHistory => self.open_history(),
+            Action::Clear => self.clear(),
+            Action::Scroll(way) => self.scroll(match way {
+                Way::Up => Scroll::PageUp,
+                Way::Down => Scroll::PageDown,
+                Way::Left => Scroll::Top,
+                Way::Right => Scroll::Bottom,
+            }),
+            Action::ToggleAgent if self.panel.open && self.focus != Focus::Panel => self.focus(Focus::Panel),
+            Action::ToggleAgent => self.act(Action::Panel),
             Action::Settings => self.open_settings(),
             Action::Panel => {
                 if self.panel.open {
@@ -691,7 +667,7 @@ impl App {
             }
             Action::Explain => self.explain(false),
             Action::ExplainScreen => self.explain(true),
-            Action::Dismiss => self.tabs.iter_mut().skip(self.active).take(1).for_each(|t| t.offer = false),
+            Action::Dismiss => self.pane_mut().into_iter().for_each(|p| p.offer = false),
             Action::Send => self.send(),
             Action::Stop => self.agent.stop(),
             Action::NewConversation => {
@@ -702,7 +678,7 @@ impl App {
             }
             Action::ShowSent(i) => self.agent.toggle(i),
             Action::Attach => {
-                if let Some(f) = self.tab().and_then(|t| t.last.as_ref()) {
+                if let Some(f) = self.pane().and_then(|t| t.last.as_ref()) {
                     self.panel.attach = Some(!self.panel.attach.unwrap_or(f.failed()));
                 }
             }
@@ -719,12 +695,12 @@ impl App {
         self.redraw();
     }
 
-    fn focus(&mut self, focus: Focus) {
+    pub fn focus(&mut self, focus: Focus) {
         if self.focus != focus {
-            if let Some(tab) = self.tab() {
+            if let Some(pane) = self.pane() {
                 match (self.focus, focus) {
-                    (Focus::Terminal, _) => report_focus(tab, false),
-                    (_, Focus::Terminal) => report_focus(tab, self.focused),
+                    (Focus::Terminal, _) => pane.report_focus(false),
+                    (_, Focus::Terminal) => pane.report_focus(self.focused),
                     _ => {}
                 }
             }
@@ -749,13 +725,13 @@ impl App {
     }
 
     fn place(&self) -> Place {
-        let Some(tab) = self.tab() else { return Place::default() };
+        let Some(tab) = self.pane() else { return Place::default() };
         Place { shell: tab.session.launch.name().to_string(), cwd: tab.session.cwd().map(|c| shell::tilde(&c)) }
     }
 
     /// What is marked, else the last failure, else what the window shows.
     fn explain(&mut self, screen: bool) {
-        let Some(tab) = self.tab() else { return };
+        let Some(tab) = self.pane() else { return };
         let place = self.place();
         let marked = tab.session.term.lock().selection_to_string().filter(|t| !t.trim().is_empty());
         let question = match (marked, tab.last.as_ref().filter(|f| f.failed())) {
@@ -779,8 +755,8 @@ impl App {
         self.panel.scroll = 0.0;
         // The conversation has the last command now.
         self.panel.attach = Some(false);
-        if let Some(tab) = self.tabs.get_mut(self.active) {
-            tab.offer = false;
+        if let Some(pane) = self.pane_mut() {
+            pane.offer = false;
         }
         true
     }
@@ -790,7 +766,7 @@ impl App {
         if text.trim().is_empty() {
             return;
         }
-        let last = self.tab().and_then(|t| t.last.as_ref());
+        let last = self.pane().and_then(|t| t.last.as_ref());
         let question = question::own(&text, self.panel.attached(last), &self.place());
         if self.ask(question) {
             self.panel.field.set("");
@@ -801,9 +777,9 @@ impl App {
     /// user's own.
     fn insert(&mut self, command: &str) {
         let text = answer::clean(command);
-        let Some(tab) = self.tab() else { return };
+        let Some(tab) = self.pane() else { return };
         let bracketed = tab.mode().contains(TermMode::BRACKETED_PASTE);
-        let at_prompt = tab.session.launch.shell && !tab.running && !tab.session.ended && tab.session.busy().is_none();
+        let at_prompt = tab.at_prompt();
         if at_prompt && (bracketed || !text.contains('\n')) {
             self.type_text(&text);
             self.focus(Focus::Terminal);
@@ -827,14 +803,14 @@ impl App {
             Focus::Search => self.search.as_ref().and_then(|s| s.field.marked()),
             Focus::Terminal => None,
         };
-        let text = text.or_else(|| self.tab().and_then(|t| t.session.term.lock().selection_to_string()));
+        let text = text.or_else(|| self.pane().and_then(|t| t.session.term.lock().selection_to_string()));
         if let (Some(text), Some(c)) = (text, &mut self.clipboard) {
             c.copy(text);
         }
     }
 
     fn paste(&mut self, text: String) {
-        let Some(tab) = self.tab() else { return };
+        let Some(tab) = self.pane() else { return };
         if text.trim_end().contains(['\n', '\r']) && !tab.mode().contains(TermMode::BRACKETED_PASTE) {
             // Every line would run at once.
             self.overlay = Overlay::Confirm(Confirm::Paste(text));
@@ -843,38 +819,51 @@ impl App {
         self.type_text(&text);
     }
 
-    fn type_text(&mut self, text: &str) {
-        let Some(tab) = self.tab() else { return };
-        let bytes = input::paste(text, tab.mode());
-        self.write(bytes);
+    pub fn type_text(&mut self, text: &str) {
+        self.write(|mode| input::paste(text, mode));
     }
 
-    /// To the program, from the user.
-    fn write(&mut self, bytes: Vec<u8>) {
+    /// To the program, from the user. What the bytes are depends on the mode
+    /// that the program has set.
+    pub fn write(&mut self, bytes: impl Fn(TermMode) -> Vec<u8>) {
         let Some(tab) = self.tab() else { return };
-        if bytes.is_empty() {
-            return;
-        }
-        {
-            let mut term = tab.session.term.lock();
-            term.selection = None;
-            if term.grid().display_offset() > 0 {
-                term.scroll_display(Scroll::Bottom);
+        for pane in tab.panes.iter().filter(|p| p.id == tab.active || tab.broadcast) {
+            let bytes = bytes(pane.mode());
+            if bytes.is_empty() || pane.session.ended {
+                continue;
             }
+            {
+                let mut term = pane.session.term.lock();
+                term.selection = None;
+                if term.grid().display_offset() > 0 {
+                    term.scroll_display(Scroll::Bottom);
+                }
+            }
+            pane.session.write(bytes);
         }
-        tab.session.write(bytes);
         self.refresh();
     }
 
+    fn broadcast(&mut self) {
+        let Some(tab) = self.tabs.get_mut(self.active).filter(|t| t.panes.len() > 1) else { return };
+        tab.broadcast = !tab.broadcast;
+        let on = tab.broadcast;
+        self.say(if on {
+            tr("Det du skriver går till alla rutor i fliken.", "What you type goes to all panes in the tab.")
+        } else {
+            tr("Det du skriver går till en ruta.", "What you type goes to one pane.")
+        });
+    }
+
     fn scroll(&mut self, scroll: Scroll) {
-        if let Some(tab) = self.tab() {
-            tab.session.term.lock().scroll_display(scroll);
+        if let Some(pane) = self.pane() {
+            pane.session.term.lock().scroll_display(scroll);
         }
         self.refresh();
     }
 
     fn search_edited(&mut self) {
-        let (Some(tab), Some(s)) = (self.tabs.get(self.active), &mut self.search) else { return };
+        let (Some(tab), Some(s)) = (self.tabs.get(self.active).map(Tab::pane), &mut self.search) else { return };
         let text = s.field.text();
         s.missing = !s.index.look_for(&text, s.expression);
         if !text.is_empty() && !s.missing {
@@ -885,7 +874,7 @@ impl App {
     }
 
     fn search_step(&mut self, older: bool) {
-        let (Some(tab), Some(s)) = (self.tabs.get(self.active), &mut self.search) else { return };
+        let (Some(tab), Some(s)) = (self.tabs.get(self.active).map(Tab::pane), &mut self.search) else { return };
         if s.field.text().is_empty() {
             return;
         }
@@ -914,7 +903,13 @@ impl App {
             }
             return;
         }
-        if pressed && let Some(action) = self.shortcut(&event) {
+        if self.hints.is_some() {
+            if pressed {
+                self.hint_key(&event.logical_key);
+            }
+            return;
+        }
+        if pressed && let Some(action) = self.shortcut(&event.logical_key) {
             return self.act(action);
         }
         let Some(win) = &mut self.win else { return };
@@ -953,6 +948,9 @@ impl App {
     }
 
     fn overlay_key(&mut self, event: &KeyEvent) {
+        if matches!(self.overlay, Overlay::Palette(_)) {
+            return self.palette_key(event);
+        }
         let Key::Named(key) = &event.logical_key else { return };
         let count = match &self.overlay {
             Overlay::Menu(kind, _) => self.menu(kind).iter().filter(|i| i.action.is_some()).count(),
@@ -985,96 +983,25 @@ impl App {
         self.redraw();
     }
 
-    fn shortcut(&mut self, event: &KeyEvent) -> Option<Action> {
-        let (ctrl, shift, alt) = (self.mods.control_key(), self.mods.shift_key(), self.mods.alt_key());
-        let typed = match &event.logical_key {
-            Key::Character(c) => c.to_lowercase(),
-            _ => String::new(),
+    fn shortcut(&self, key: &Key) -> Option<Action> {
+        let command = self.keys.find(self.mods, key)?;
+        let free = match command.need {
+            Need::Nothing => true,
+            Need::Terminal => self.focus == Focus::Terminal,
+            // Programs that fill the window have no history of ours.
+            Need::History => self.focus == Focus::Terminal && !self.pane()?.mode().contains(TermMode::ALT_SCREEN),
+            Need::Tabs => self.tabs.len() > 1,
+            Need::Panes => self.tab()?.panes.len() > 1,
+            Need::Agent => self.config.agent.enabled,
         };
-        let in_terminal = self.focus == Focus::Terminal;
-        let action = match (ctrl, shift, alt, typed.as_str()) {
-            (true, true, false, "t") => Action::NewTab,
-            (true, true, false, "n") => Action::NewWindow,
-            (true, true, false, "w") => Action::CloseTab(self.tab()?.id),
-            (true, true, false, "q") => Action::CloseWindow,
-            (true, true, false, "o") => Action::Overview,
-            (true, true, false, "f") => Action::Search,
-            (true, true, false, "e") => Action::Explain,
-            (true, true, false, "c") if in_terminal => Action::Copy,
-            (true, true, false, "v") if in_terminal => Action::Paste,
-            (true, true, false, "a") => {
-                if self.panel.open && self.focus != Focus::Panel {
-                    Action::Field
-                } else {
-                    Action::Panel
-                }
-            }
-            (true, _, false, "+" | "=") => Action::Zoom(1),
-            (true, _, false, "-") => Action::Zoom(-1),
-            (true, false, false, "0") => Action::Zoom(0),
-            (true, false, false, ",") => Action::Settings,
-            (false, false, true, n) if matches!(n.as_bytes(), [b'1'..=b'9']) && self.tabs.len() > 1 => {
-                let i = usize::from(n.as_bytes()[0] - b'1');
-                // 9 is the last one, as in browsers.
-                let tab = if i == 8 { self.tabs.last() } else { self.tabs.get(i) };
-                Action::Tab(tab?.id)
-            }
-            _ => {
-                let Key::Named(key) = &event.logical_key else { return None };
-                return self.named_shortcut(key, ctrl, shift, alt);
-            }
-        };
-        Some(action)
-    }
-
-    fn named_shortcut(&mut self, key: &NamedKey, ctrl: bool, shift: bool, alt: bool) -> Option<Action> {
-        let n = self.tabs.len();
-        let step = match key {
-            NamedKey::PageUp => n - 1,
-            _ => 1,
-        };
-        match (ctrl, shift, alt, key) {
-            (false, false, false, NamedKey::F11) => Some(Action::Fullscreen),
-            (true, false, false, NamedKey::PageUp | NamedKey::PageDown) => {
-                Some(Action::Tab(self.tabs[(self.active + step) % n].id))
-            }
-            (true, true, false, NamedKey::PageUp | NamedKey::PageDown) => {
-                let to = (self.active + step) % n;
-                let tab = self.tabs.remove(self.active);
-                self.tabs.insert(to, tab);
-                self.active = to;
-                Some(Action::Nothing)
-            }
-            (false, true, false, NamedKey::Insert) if self.focus == Focus::Terminal => {
-                let text = self.clipboard.as_mut()?.marked()?;
-                self.paste(text);
-                Some(Action::Nothing)
-            }
-            (true, false, false, NamedKey::Insert) => Some(Action::Copy),
-            (false, true, false, _) if self.focus == Focus::Terminal => {
-                let scroll = match key {
-                    NamedKey::PageUp => Scroll::PageUp,
-                    NamedKey::PageDown => Scroll::PageDown,
-                    NamedKey::Home => Scroll::Top,
-                    NamedKey::End => Scroll::Bottom,
-                    _ => return None,
-                };
-                // Programs that fill the window have no history of ours.
-                if self.tab()?.mode().contains(TermMode::ALT_SCREEN) {
-                    return None;
-                }
-                self.scroll(scroll);
-                Some(Action::Nothing)
-            }
-            _ => None,
-        }
+        free.then(|| command.action.clone())
     }
 
     fn terminal_key(&mut self, event: &KeyEvent) {
-        let Some(tab) = self.tab() else { return };
+        let Some(tab) = self.pane() else { return };
         if tab.session.ended {
             if event.state == ElementState::Pressed && event.logical_key == Key::Named(NamedKey::Enter) {
-                self.close_tab(tab.id, false);
+                self.close(tab.id, false);
             }
             return;
         }
@@ -1087,12 +1014,15 @@ impl App {
             state: event.state,
             repeat: event.repeat,
         };
-        let bytes = input::encode(&press, self.mods, tab.mode());
         if event.state == ElementState::Released {
             // Told to programs that ask for it, but nothing the user typed.
-            return tab.session.write(bytes);
+            return tab.session.write(input::encode(&press, self.mods, tab.mode()));
         }
-        self.write(bytes);
+        let mods = self.mods;
+        self.write(|mode| input::encode(&press, mods, mode));
+        if self.config.window.hide_mouse {
+            self.show_mouse(false);
+        }
     }
 
     fn ime(&mut self, event: Ime) {
@@ -1101,10 +1031,18 @@ impl App {
             Ime::Commit(text) => (String::new(), Some(text)),
             _ => (String::new(), None),
         };
+        if let Overlay::Palette(p) = &mut self.overlay {
+            p.field.preedit = preedit;
+            if let Some(t) = commit {
+                p.field.insert(&t);
+                self.palette_edited();
+            }
+            return self.redraw();
+        }
         match self.focus {
             Focus::Terminal => {
                 self.preedit = preedit;
-                commit.into_iter().for_each(|t| self.write(t.into_bytes()));
+                commit.into_iter().for_each(|t| self.write(|_| t.clone().into_bytes()));
             }
             Focus::Panel => {
                 self.panel.field.preedit = preedit;
@@ -1130,35 +1068,51 @@ impl App {
         self.hits.iter().rposition(|h| h.rect.contains(x, y))
     }
 
-    fn action_at_mouse(&self) -> Action {
+    pub fn action_at_mouse(&self) -> Action {
         self.hovered().map_or(Action::Nothing, |i| self.hits[i].action.clone())
     }
 
-    /// The cell under the mouse, and which half of it.
-    fn cell_at(&self, x: f32, y: f32) -> (Point<usize>, Side) {
-        let Some(tab) = self.tab() else { return (Point::default(), Side::Left) };
-        let (ox, oy) = self.grid_origin();
-        let (cell, size) = (self.shape.cell, tab.session.size);
+    /// The cell under the mouse in a pane, and which half of it.
+    fn cell_at(&self, pane: &Pane, x: f32, y: f32) -> (Point<usize>, Side) {
+        let (ox, oy) = self.origin(self.place_of(pane.id));
+        let (cell, size) = (self.shape.cell, pane.session.size);
         let column = (x - ox) / cell.w;
         let side = if column >= size.cols as f32 || column.fract() > 0.5 { Side::Right } else { Side::Left };
         let line = ((y - oy) / cell.h).max(0.0) as usize;
         (Point::new(line.min(size.rows - 1), (column.max(0.0) as usize).min(size.cols - 1).into()), side)
     }
 
-    /// The program wants the mouse; Shift takes it back.
-    fn program_has_mouse(&self) -> bool {
-        !self.mods.shift_key() && self.tab().is_some_and(|t| !t.session.ended && t.mode().intersects(TermMode::MOUSE_MODE))
+    pub fn point_at(&self, pane: &Pane, screen: &Screen<Proxy>, x: f32, y: f32) -> Point {
+        viewport_to_point(screen.grid().display_offset(), self.cell_at(pane, x, y).0)
     }
 
-    fn report(&self, button: u8, kind: MouseKind) {
-        let (Some(tab), Some((x, y))) = (self.tab(), self.mouse) else { return };
-        let (p, _) = self.cell_at(x, y);
-        tab.session.write(input::mouse(button, kind, p.column.0, p.line, self.mods, tab.mode()));
+    /// The program wants the mouse; Shift takes it back.
+    fn program_has_mouse(&self, pane: &Pane) -> bool {
+        !self.mods.shift_key() && !pane.session.ended && pane.mode().intersects(TermMode::MOUSE_MODE)
+    }
+
+    fn report(&self, pane: &Pane, button: u8, kind: MouseKind) {
+        let Some((x, y)) = self.mouse else { return };
+        let (p, _) = self.cell_at(pane, x, y);
+        pane.session.write(input::mouse(button, kind, p.column.0, p.line, self.mods, pane.mode()));
+    }
+
+    /// The pane under the mouse, whether it is in use or not.
+    fn hovered_pane(&self) -> Option<&Pane> {
+        self.pane_at_mouse().and_then(|id| self.find(id))
+    }
+
+    fn show_mouse(&mut self, show: bool) {
+        if self.mouse_hidden == show {
+            self.mouse_hidden = !show;
+            self.win.iter().for_each(|w| w.window.set_cursor_visible(show));
+        }
     }
 
     fn moved(&mut self, x: f32, y: f32) {
         let before = self.hovered();
         self.mouse = Some((x, y));
+        self.show_mouse(true);
         if before != self.hovered() {
             self.redraw();
         }
@@ -1171,11 +1125,11 @@ impl App {
             }
             Drag::Select => self.select_to(x, y),
             Drag::Report(button) => {
-                let (p, _) = self.cell_at(x, y);
-                let wants = self.tab().is_some_and(|t| t.mode().intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION));
-                if wants && self.reported != (p.line, p.column.0) {
+                let Some(pane) = self.pane() else { return };
+                let (p, _) = self.cell_at(pane, x, y);
+                if pane.mode().intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) && self.reported != (p.line, p.column.0) {
+                    self.report(pane, button, MouseKind::Move);
                     self.reported = (p.line, p.column.0);
-                    self.report(button, MouseKind::Move);
                 }
             }
             Drag::Tab(id) => {
@@ -1212,16 +1166,26 @@ impl App {
                 }
                 self.redraw();
             }
-            Drag::None if self.action_at_mouse() == Action::Terminal => {
-                let (p, _) = self.cell_at(x, y);
-                if self.reported != (p.line, p.column.0) {
-                    self.reported = (p.line, p.column.0);
-                    if self.program_has_mouse() && self.tab().is_some_and(|t| t.mode().contains(TermMode::MOUSE_MOTION)) {
-                        self.report(3, MouseKind::Move);
+            Drag::Divider(divider) => {
+                let gap = self.gap();
+                if let Some(tab) = self.tabs.get_mut(self.active) {
+                    tab.layout.drag(&divider, x - gap / 2.0, y - gap / 2.0, gap);
+                }
+                self.fit();
+                self.redraw();
+            }
+            Drag::None => {
+                if let Some(pane) = self.hovered_pane().filter(|_| matches!(self.action_at_mouse(), Action::Terminal(_))) {
+                    let (p, _) = self.cell_at(pane, x, y);
+                    if self.reported != (p.line, p.column.0) {
+                        if self.program_has_mouse(pane) && pane.mode().contains(TermMode::MOUSE_MOTION) {
+                            self.report(pane, 3, MouseKind::Move);
+                        }
+                        self.reported = (p.line, p.column.0);
                     }
                 }
             }
-            Drag::None | Drag::Click(_) => {}
+            Drag::Click(_) => {}
         }
         self.update_link();
         self.update_cursor();
@@ -1230,13 +1194,15 @@ impl App {
     /// With Ctrl held, a link under the mouse can be opened.
     fn update_link(&mut self) {
         let link = (|| {
-            if !self.mods.control_key() || self.action_at_mouse() != Action::Terminal {
+            if !self.mods.control_key() || !matches!(self.action_at_mouse(), Action::Terminal(_)) {
                 return None;
             }
             let (x, y) = self.mouse?;
-            let (p, _) = self.cell_at(x, y);
-            let term = self.tab()?.session.term.lock();
-            view::link_at(&term, viewport_to_point(term.grid().display_offset(), p))
+            let pane = self.hovered_pane()?;
+            let (p, _) = self.cell_at(pane, x, y);
+            let term = pane.session.term.lock();
+            let (uri, place) = view::link_at(&term, viewport_to_point(term.grid().display_offset(), p))?;
+            Some((pane.id, uri, place))
         })();
         if self.link != link {
             self.link = link;
@@ -1247,8 +1213,11 @@ impl App {
     fn update_cursor(&self) {
         let Some(win) = &self.win else { return };
         use ResizeDirection::*;
-        let icon = match (&self.drag, self.action_at_mouse()) {
+        let icon = match (&self.drag, &self.action_at_mouse()) {
             (Drag::Panel(_), _) | (_, Action::PanelEdge) => CursorIcon::ColResize,
+            (Drag::Divider(Divider { beside, .. }), _) | (Drag::None, Action::Divider(Divider { beside, .. })) => {
+                if *beside { CursorIcon::ColResize } else { CursorIcon::RowResize }
+            }
             (_, Action::Resize(d)) => match d {
                 North => CursorIcon::NResize,
                 South => CursorIcon::SResize,
@@ -1259,17 +1228,17 @@ impl App {
                 SouthEast => CursorIcon::SeResize,
                 SouthWest => CursorIcon::SwResize,
             },
-            (_, Action::Terminal) if self.link.is_some() => CursorIcon::Pointer,
-            (_, Action::Terminal) if !self.program_has_mouse() => CursorIcon::Text,
-            (_, Action::Field | Action::SearchField) => CursorIcon::Text,
+            (_, Action::Terminal(_)) if self.link.is_some() => CursorIcon::Pointer,
+            (_, Action::Terminal(_)) if self.hovered_pane().is_some_and(|p| !self.program_has_mouse(p)) => CursorIcon::Text,
+            (_, Action::Field | Action::SearchField | Action::PaletteField) => CursorIcon::Text,
             _ => CursorIcon::Default,
         };
         win.window.set_cursor(icon);
     }
 
     fn select_to(&mut self, x: f32, y: f32) {
-        let (p, side) = self.cell_at(x, y);
-        if let Some(tab) = self.tab() {
+        if let Some(tab) = self.pane() {
+            let (p, side) = self.cell_at(tab, x, y);
             let mut term = tab.session.term.lock();
             let p = viewport_to_point(term.grid().display_offset(), p);
             if let Some(s) = &mut term.selection {
@@ -1279,13 +1248,13 @@ impl App {
         self.refresh();
     }
 
-    /// Where the scrollbar's place is, and its thumb.
-    pub fn scrollbar(&self) -> Option<(Rect, Rect)> {
-        let r = self.terminal_rect();
-        let tab = self.tab()?;
-        let term = tab.session.term.lock();
+    /// Where a pane's scrollbar's place is, and its thumb.
+    pub fn scrollbar(&self, pane: &Pane, r: Rect) -> Option<(Rect, Rect)> {
+        self.scrollbar_of(&pane.session.term.lock(), r)
+    }
+
+    pub fn scrollbar_of(&self, term: &Screen<Proxy>, r: Rect) -> Option<(Rect, Rect)> {
         let (history, rows, offset) = (term.history_size() as f32, term.screen_lines() as f32, term.grid().display_offset() as f32);
-        drop(term);
         if history == 0.0 {
             return None;
         }
@@ -1296,8 +1265,8 @@ impl App {
     }
 
     fn drag_scrollbar(&mut self, top: f32) {
-        let Some((track, thumb)) = self.scrollbar() else { return };
-        let Some(tab) = self.tab() else { return };
+        let Some(tab) = self.pane() else { return };
+        let Some((track, thumb)) = self.scrollbar(tab, self.place_of(tab.id)) else { return };
         let part = ((top - track.y) / (track.h - thumb.h).max(1.0)).clamp(0.0, 1.0);
         let mut term = tab.session.term.lock();
         let wanted = ((1.0 - part) * term.history_size() as f32).round() as i32;
@@ -1316,7 +1285,12 @@ impl App {
         let clicks = if again && button == MouseButton::Left { n % 3 + 1 } else { 1 };
         self.clicks = (Instant::now(), x, y, clicks);
         match (button, action) {
-            (_, Action::Terminal) => self.terminal_pressed(button, x, y, clicks),
+            (_, Action::Terminal(id)) => {
+                self.go_to_pane(id);
+                self.terminal_pressed(button, x, y, clicks);
+            }
+            (MouseButton::Left, Action::Divider(d)) => self.drag = Drag::Divider(d),
+            (MouseButton::Left, Action::PaletteField) => {}
             (MouseButton::Left, Action::Titlebar) if clicks == 2 => self.act(Action::Maximize),
             (MouseButton::Left, Action::Titlebar) => self.drag = Drag::Title(x, y),
             (MouseButton::Right, Action::Titlebar) => {
@@ -1333,8 +1307,10 @@ impl App {
                 let edge = self.panel_rect().map_or(x, |r| r.x);
                 self.drag = Drag::Panel(x - edge);
             }
-            (MouseButton::Left, Action::Scrollbar) => {
-                let Some((_, thumb)) = self.scrollbar() else { return };
+            (MouseButton::Left, Action::Scrollbar(id)) => {
+                self.go_to_pane(id);
+                let thumb = self.find(id).and_then(|p| self.scrollbar(p, self.place_of(id)));
+                let Some((_, thumb)) = thumb else { return };
                 let grab = if thumb.contains(x, y) { y - thumb.y } else { thumb.h / 2.0 };
                 self.drag = Drag::Scrollbar(grab);
                 self.drag_scrollbar(y - grab);
@@ -1359,26 +1335,32 @@ impl App {
 
     fn terminal_pressed(&mut self, button: MouseButton, x: f32, y: f32, clicks: u8) {
         self.focus(Focus::Terminal);
-        if button == MouseButton::Left && let Some((uri, _)) = &self.link {
+        if button == MouseButton::Left && let Some((_, uri, _)) = &self.link {
             self.drag = Drag::Click(Action::OpenLink(uri.clone()));
             return;
         }
-        if self.program_has_mouse() {
+        let Some(tab) = self.pane() else { return };
+        if self.program_has_mouse(tab) {
             let n = match button {
                 MouseButton::Left => 0,
                 MouseButton::Middle => 1,
                 MouseButton::Right => 2,
                 _ => return,
             };
+            self.report(tab, n, MouseKind::Press);
             self.drag = Drag::Report(n);
-            return self.report(n, MouseKind::Press);
+            return;
         }
-        let (p, side) = self.cell_at(x, y);
-        let Some(tab) = self.tab() else { return };
+        let (p, side) = self.cell_at(tab, x, y);
         match button {
             MouseButton::Left => {
                 let mut term = tab.session.term.lock();
                 let p = viewport_to_point(term.grid().display_offset(), p);
+                if clicks == 3 && self.mods.control_key() {
+                    let line = term.id(p.line);
+                    drop(term);
+                    return self.select_output(line);
+                }
                 if let (true, Some(s)) = (self.mods.shift_key(), &mut term.selection) {
                     s.update(p, side);
                 } else {
@@ -1401,9 +1383,12 @@ impl App {
             }
             MouseButton::Right => {
                 let term = tab.session.term.lock();
-                let link = view::link_at(&term, viewport_to_point(term.grid().display_offset(), p)).map(|(uri, _)| uri);
+                let p = viewport_to_point(term.grid().display_offset(), p);
+                let link = view::link_at(&term, p).map(|(uri, _)| uri);
+                let line = (!term.alternate()).then(|| term.id(p.line));
+                let output = line.filter(|l| term.blocks.at(*l).is_some_and(|b| blocks::range(&term, b).is_some()));
                 drop(term);
-                self.act(Action::Menu(MenuKind::Context(x, y, link)));
+                self.act(Action::Menu(MenuKind::Context { x, y, link, output }));
             }
             _ => {}
         }
@@ -1412,7 +1397,7 @@ impl App {
     fn released(&mut self, button: MouseButton) {
         match std::mem::replace(&mut self.drag, Drag::None) {
             Drag::Click(action) if button == MouseButton::Left => {
-                let opens_link = matches!(&action, Action::OpenLink(u) if self.link.as_ref().is_some_and(|(l, _)| l == u));
+                let opens_link = matches!(&action, Action::OpenLink(u) if self.link.as_ref().is_some_and(|(_, l, _)| l == u));
                 if opens_link || self.action_at_mouse() == action {
                     // Choosing something in a menu closes it.
                     if matches!(self.overlay, Overlay::Menu(..)) && !matches!(action, Action::Nothing | Action::Zoom(_)) {
@@ -1422,12 +1407,16 @@ impl App {
                 }
             }
             Drag::Select => {
-                let text = self.tab().and_then(|t| t.session.term.lock().selection_to_string());
+                self.clicked_in_prompt();
+                let text = self.pane().and_then(|t| t.session.term.lock().selection_to_string());
                 if let (Some(text), Some(c)) = (text, &mut self.clipboard) {
+                    if self.config.terminal.copy_on_select && !text.is_empty() {
+                        c.copy(text.clone());
+                    }
                     c.mark(text);
                 }
             }
-            Drag::Report(n) => self.report(n, MouseKind::Release),
+            Drag::Report(n) => self.pane().into_iter().for_each(|p| self.report(p, n, MouseKind::Release)),
             _ => {}
         }
     }
@@ -1445,7 +1434,7 @@ impl App {
             self.panel.scroll_by(lines * cell);
             return self.redraw();
         }
-        if !matches!(action, Action::Terminal | Action::Scrollbar) {
+        if !matches!(action, Action::Terminal(_) | Action::Scrollbar(_)) {
             return;
         }
         if self.mods.control_key() {
@@ -1461,31 +1450,36 @@ impl App {
         let whole = self.wheel.trunc();
         self.wheel -= whole;
         let n = whole as i32;
-        let Some(tab) = self.tab().filter(|_| n != 0) else { return };
+        let Some(tab) = self.hovered_pane().filter(|_| n != 0) else { return };
         let mode = tab.mode();
-        if self.program_has_mouse() {
+        if self.program_has_mouse(tab) {
             // One report per notch, as other terminals do.
             for _ in 0..(n.unsigned_abs() as usize).div_ceil(3) {
-                self.report(if n > 0 { 64 } else { 65 }, MouseKind::Press);
+                self.report(tab, if n > 0 { 64 } else { 65 }, MouseKind::Press);
             }
         } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) && !self.mods.shift_key() {
             let start = if mode.contains(TermMode::APP_CURSOR) { "\x1bO" } else { "\x1b[" };
             let key = format!("{start}{}", if n > 0 { 'A' } else { 'B' });
             tab.session.write(key.repeat(n.unsigned_abs() as usize).into_bytes());
         } else {
-            self.scroll(Scroll::Delta(n));
+            tab.session.term.lock().scroll_display(Scroll::Delta(n));
+            self.refresh();
         }
     }
 
     // ---- What happens elsewhere
 
     fn session_event(&mut self, id: u64, event: SessionEvent) {
-        let Some(i) = self.index(id) else { return };
-        let active = i == self.active;
-        let tab = &mut self.tabs[i];
+        let Some(i) = self.tab_of(id) else { return };
+        let shown = i == self.active;
+        let active = shown && self.tabs[i].active == id;
+        let seen = shown && self.focused;
+        let theme = self.theme.clone();
+        let offers = self.config.agent.enabled && self.config.agent.offer_help;
+        let Some(tab) = self.find_mut(id) else { return };
         match event {
             SessionEvent::Wakeup => {
-                if active || matches!(self.overlay, Overlay::Overview(_)) {
+                if shown || matches!(self.overlay, Overlay::Overview(_)) {
                     let next = self.drawn_at + FRAME;
                     if Instant::now() >= next {
                         self.refresh();
@@ -1518,27 +1512,42 @@ impl App {
                 }
             }
             SessionEvent::ColorRequest(n, format) => {
-                let [r, g, b, _] = self.theme.index(n, tab.session.term.lock().colors()).0;
+                let [r, g, b, _] = theme.index(n, tab.session.term.lock().colors()).0;
                 tab.session.write(format(Rgb { r, g, b }).into_bytes());
             }
             SessionEvent::CommandStarted => {
-                tab.running = true;
+                tab.running = Some(Instant::now());
                 tab.offer = false;
                 self.redraw();
             }
             SessionEvent::CommandEnded(finished) => {
-                tab.running = false;
-                tab.offer = finished.failed() && self.config.agent.enabled && self.config.agent.offer_help;
+                let took = tab.running.take().map_or(Duration::ZERO, |t| t.elapsed());
+                (tab.took, tab.progress) = (took, None);
+                tab.offer = offers && finished.failed();
+                let after = Duration::from_secs(self.config.terminal.notify_after);
+                if !seen && !after.is_zero() && took >= after && !finished.private {
+                    self.notify_finished(&finished, took);
+                }
+                let Some(tab) = self.find_mut(id) else { return };
                 tab.last = Some(finished);
                 if active {
                     self.panel.attach = None;
                 }
                 self.redraw();
             }
-            SessionEvent::Notify { .. } | SessionEvent::Progress(_) => {}
+            SessionEvent::Notify { title, body } => {
+                if !seen {
+                    let title = title.unwrap_or_else(|| tab.title());
+                    self.notify(&title, &body);
+                }
+            }
+            SessionEvent::Progress(p) => {
+                tab.progress = (p != Progress::None).then(|| (p, Instant::now()));
+                self.redraw();
+            }
             SessionEvent::Exited { stay } => {
                 tab.session.ended = true;
-                if stay { self.redraw() } else { self.close_tab(id, false) }
+                if stay { self.redraw() } else { self.close(id, false) }
             }
         }
     }
@@ -1565,14 +1574,15 @@ impl App {
         self.redraw_at = None;
         self.drawn_at = Instant::now();
         self.look_at_window();
-        if let Some(tab) = self.tab() {
-            tab.session.drawing();
-        }
-        if matches!(self.overlay, Overlay::Overview(_)) {
-            self.tabs.iter().for_each(|t| t.session.drawing());
+        let overview = matches!(self.overlay, Overlay::Overview(_));
+        for (i, tab) in self.tabs.iter().enumerate().filter(|(i, _)| *i == self.active || overview) {
+            debug_assert!(i == self.active || overview);
+            tab.panes.iter().for_each(|p| p.session.drawing());
         }
         // The scrollbar comes and goes with the history.
-        let all = self.all.take() || self.scrollbar().is_some() != self.scrolls || matches!(self.overlay, Overlay::Overview(_));
+        let scrolls = |p: &Pane| p.session.term.lock().history_size() > 0;
+        let new_bars = self.tab().is_some_and(|t| t.panes.iter().any(|p| p.scrolls != scrolls(p)));
+        let all = self.all.take() || new_bars || overview || self.hints.is_some();
         let trace = self.trace.then(cpu);
         let radius = if self.filling() { 0.0 } else { self.config.window.corner_radius * self.shape.scale };
         // A second time when the glyphs did not fit in the atlas.
@@ -1598,6 +1608,7 @@ impl App {
             }
         }
         let at = match (&self.focus, &self.search) {
+            _ if matches!(self.overlay, Overlay::Palette(_)) => self.palette_cursor(),
             (Focus::Panel, _) => self.panel.cursor_at,
             (Focus::Search, Some(s)) => s.cursor_at,
             _ => self.cursor_at,
@@ -1636,25 +1647,28 @@ impl App {
         let now = Instant::now();
         let since = self.input_at.elapsed();
         let blinks = match self.focus {
-            Focus::Terminal => self.tab().is_some_and(|t| t.session.term.lock().cursor_style().blinking),
+            _ if matches!(self.overlay, Overlay::Palette(_)) => true,
+            Focus::Terminal => self.pane().is_some_and(|t| t.session.term.lock().cursor_style().blinking),
             _ => true,
         };
         let blink = (blinks && self.focused && since < BLINK_FOR + BLINK).then(|| {
             let n = since.as_millis() / BLINK.as_millis() + 1;
             self.input_at + BLINK * n as u32
         });
-        let beat = (self.panel.open && self.agent.busy()).then(|| {
+        let progress = self.tabs.iter().flat_map(|t| &t.panes).filter_map(|p| p.progress).map(|(_, t)| t + STALE).min();
+        let working = self.tabs.iter().any(|t| t.progress() == Some(Progress::Busy));
+        let beat = (working || self.panel.open && self.agent.busy()).then(|| {
             let n = self.started.elapsed().as_millis() / BEAT.as_millis() + 1;
             self.started + BEAT * n as u32
         });
         let autoscroll = (self.drag == Drag::Select && self.outside() != 0).then(|| now + AUTOSCROLL);
-        [blink, beat, autoscroll, self.redraw_at, self.toast.as_ref().map(|(_, t)| *t)].into_iter().flatten().min()
+        [blink, beat, progress, autoscroll, self.redraw_at, self.toast.as_ref().map(|(_, t)| *t)].into_iter().flatten().min()
     }
 
     /// Lines to scroll while marking text past the edge of the window.
     fn outside(&self) -> i32 {
         let Some((_, y)) = self.mouse else { return 0 };
-        let r = self.terminal_rect();
+        let r = self.pane().map_or_else(|| self.terminal_rect(), |p| self.place_of(p.id));
         let cell = self.cell().1 as f32;
         if y < r.y {
             1 + ((r.y - y) / cell) as i32
@@ -1670,8 +1684,15 @@ impl App {
             self.toast = None;
             self.redraw();
         }
-        // The panel and the search field have cursors of their own.
-        if self.focus != Focus::Terminal || self.agent.busy() {
+        for pane in self.tabs.iter_mut().flat_map(|t| &mut t.panes) {
+            if pane.progress.is_some_and(|(_, t)| t.elapsed() >= STALE) {
+                pane.progress = None;
+                self.all.set(true);
+            }
+        }
+        let working = self.agent.busy() || self.tabs.iter().any(|t| t.progress() == Some(Progress::Busy));
+        // The fields have cursors of their own.
+        if self.focus != Focus::Terminal || working || matches!(self.overlay, Overlay::Palette(_)) {
             self.redraw();
         }
         if self.drag == Drag::Select && let Some((x, y)) = self.mouse && self.outside() != 0 {
@@ -1682,16 +1703,16 @@ impl App {
     }
 }
 
+fn theme(config: &Config) -> Theme {
+    let mut theme = Theme::new(&config.colors);
+    theme.contrast = config.terminal.minimum_contrast;
+    theme
+}
+
 /// How long this thread has worked.
 fn cpu() -> Duration {
     let t = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
     Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
-}
-
-fn report_focus(tab: &Tab, focused: bool) {
-    if tab.mode().contains(TermMode::FOCUS_IN_OUT) {
-        tab.session.write(if focused { &b"\x1b[I"[..] } else { &b"\x1b[O"[..] });
-    }
 }
 
 impl ApplicationHandler<UserEvent> for App {
@@ -1712,6 +1733,7 @@ impl ApplicationHandler<UserEvent> for App {
         match event {
             UserEvent::Session(id, e) => self.session_event(id, e),
             UserEvent::Agent(e) => self.agent_event(e),
+            UserEvent::Config => self.reload(),
             UserEvent::Containers(names) => {
                 self.containers = names;
                 self.redraw();
@@ -1733,8 +1755,8 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
                 self.input_at = Instant::now();
-                if self.focus == Focus::Terminal && let Some(tab) = self.tab() {
-                    report_focus(tab, focused);
+                if self.focus == Focus::Terminal && let Some(pane) = self.pane() {
+                    pane.report_focus(focused);
                 }
                 self.redraw();
             }
@@ -1784,55 +1806,76 @@ impl ApplicationHandler<UserEvent> for App {
 /// An entry in a menu. None as action: a line between.
 pub struct Item {
     pub label: String,
-    pub keys: &'static str,
+    pub keys: String,
     pub action: Option<Action>,
 }
 
 impl App {
     pub fn menu(&self, kind: &MenuKind) -> Vec<Item> {
-        let item = |label: &str, keys: &'static str, action| Item { label: label.into(), keys, action: Some(action) };
-        let line = || Item { label: String::new(), keys: "", action: None };
+        // With the keys of the command that has this name, if there is one.
+        let item = |label: &str, name: &str, action| Item { label: label.into(), keys: self.keys.show(name), action: Some(action) };
+        let line = || Item { label: String::new(), keys: String::new(), action: None };
         let agent = self.config.agent.enabled;
         let mut out = Vec::new();
         match kind {
             MenuKind::New => {
-                out.push(item(tr("Ny flik", "New tab"), "Ctrl+Shift+T", Action::NewTab));
-                out.push(item(tr("Nytt fönster", "New window"), "Ctrl+Shift+N", Action::NewWindow));
+                out.push(item(tr("Ny flik", "New tab"), "new-tab", Action::NewTab));
+                out.push(item(tr("Nytt fönster", "New window"), "new-window", Action::NewWindow));
+                out.push(line());
+                out.push(item(tr("Ny ruta till höger", "New pane to the right"), "split-right", Action::Split(true)));
+                out.push(item(tr("Ny ruta under", "New pane below"), "split-down", Action::Split(false)));
+                if !self.closed.is_empty() {
+                    out.push(line());
+                    out.push(item(tr("Öppna stängd flik", "Reopen closed tab"), "reopen-tab", Action::Reopen));
+                }
                 if !self.containers.is_empty() {
                     out.push(line());
-                    out.extend(self.containers.iter().map(|c| item(c, "distrobox", Action::Container(c.clone()))));
+                    out.extend(self.containers.iter().map(|c| Item { keys: "distrobox".into(), ..item(c, "", Action::Container(c.clone())) }));
                 }
             }
             MenuKind::Main => {
-                out.push(item(tr("Större text", "Larger text"), "Ctrl++", Action::Zoom(1)));
-                out.push(item(tr("Mindre text", "Smaller text"), "Ctrl+-", Action::Zoom(-1)));
-                out.push(item(tr("Vanlig storlek", "Normal size"), "Ctrl+0", Action::Zoom(0)));
+                out.push(item(tr("Större text", "Larger text"), "larger-text", Action::Zoom(1)));
+                out.push(item(tr("Mindre text", "Smaller text"), "smaller-text", Action::Zoom(-1)));
+                out.push(item(tr("Vanlig storlek", "Normal size"), "normal-text", Action::Zoom(0)));
                 out.push(line());
-                out.push(item(tr("Sök", "Search"), "Ctrl+Shift+F", Action::Search));
-                out.push(item(tr("Markera allt", "Select all"), "", Action::SelectAll));
+                out.push(item(tr("Sök", "Search"), "search", Action::Search));
+                out.push(item(tr("Markera allt", "Select all"), "select-all", Action::SelectAll));
+                out.push(item(tr("Kopiera senaste utskriften", "Copy the last output"), "copy-output", Action::CopyOutput));
                 if agent {
-                    out.push(item(tr("Förklara", "Explain"), "Ctrl+Shift+E", Action::Explain));
+                    out.push(item(tr("Förklara", "Explain"), "explain", Action::Explain));
                 }
                 out.push(line());
-                out.push(item(tr("Helskärm", "Full screen"), "F11", Action::Fullscreen));
-                out.push(item(tr("Inställningar", "Settings"), "Ctrl+,", Action::Settings));
-                out.push(item(tr("Kortkommandon", "Keyboard shortcuts"), "", Action::Help));
+                out.push(item(tr("Alla kommandon", "All commands"), "commands", Action::Palette));
+                out.push(item(tr("Helskärm", "Full screen"), "full-screen", Action::Fullscreen));
+                out.push(item(tr("Inställningar", "Settings"), "settings", Action::Settings));
+                out.push(item(tr("Kortkommandon", "Keyboard shortcuts"), "help", Action::Help));
             }
-            MenuKind::Context(_, _, link) => {
+            MenuKind::Context { link, output, .. } => {
                 if let Some(uri) = link {
-                    out.push(item(tr("Öppna länken", "Open link"), "Ctrl+klick", Action::OpenLink(uri.clone())));
+                    let open = item(tr("Öppna länken", "Open link"), "", Action::OpenLink(uri.clone()));
+                    out.push(Item { keys: tr("Ctrl+klick", "Ctrl+click").into(), ..open });
                     out.push(item(tr("Kopiera länken", "Copy link"), "", Action::CopyText(uri.clone())));
                     out.push(line());
                 }
-                let marked = self.tab().is_some_and(|t| t.session.term.lock().selection.as_ref().is_some_and(|s| !s.is_empty()));
+                let marked = self.pane().is_some_and(|t| t.session.term.lock().selection.as_ref().is_some_and(|s| !s.is_empty()));
                 if marked {
-                    out.push(item(tr("Kopiera", "Copy"), "Ctrl+Shift+C", Action::Copy));
+                    out.push(item(tr("Kopiera", "Copy"), "copy", Action::Copy));
                 }
-                out.push(item(tr("Klistra in", "Paste"), "Ctrl+Shift+V", Action::Paste));
+                out.push(item(tr("Klistra in", "Paste"), "paste", Action::Paste));
+                if let Some(line) = output {
+                    out.push(item(tr("Kopiera kommandots utskrift", "Copy the command's output"), "", Action::CopyOutputAt(*line)));
+                    out.push(item(tr("Markera kommandots utskrift", "Select the command's output"), "", Action::SelectOutputAt(*line)));
+                }
                 if agent {
                     out.push(line());
                     let label = if marked { tr("Förklara markeringen", "Explain selection") } else { tr("Förklara", "Explain") };
-                    out.push(item(label, "Ctrl+Shift+E", Action::Explain));
+                    out.push(item(label, "explain", Action::Explain));
+                }
+                out.push(line());
+                out.push(item(tr("Ny ruta till höger", "New pane to the right"), "split-right", Action::Split(true)));
+                out.push(item(tr("Ny ruta under", "New pane below"), "split-down", Action::Split(false)));
+                if self.tab().is_some_and(|t| t.panes.len() > 1) {
+                    out.push(item(tr("Stäng rutan", "Close the pane"), "close", Action::Close));
                 }
             }
         }
@@ -1842,22 +1885,12 @@ impl App {
     /// Heading, text, and what the button that goes on says.
     pub fn confirmation(&self, c: &Confirm) -> (String, String, &'static str) {
         match c {
-            Confirm::Tab(_, program) => (
-                tr("Stäng fliken?", "Close the tab?").into(),
-                if sv() { format!("{program} körs och avslutas då.") } else { format!("{program} is running and will be ended.") },
+            Confirm::Close(id, programs) => (
+                if self.index(*id).is_some() { tr("Stäng fliken?", "Close the tab?") } else { tr("Stäng rutan?", "Close the pane?") }.into(),
+                running(programs),
                 tr("Stäng", "Close"),
             ),
-            Confirm::Window(programs) => {
-                let mut names = programs.clone();
-                names.sort();
-                names.dedup();
-                let names = names.join(", ");
-                (
-                    tr("Stäng fönstret?", "Close the window?").into(),
-                    if sv() { format!("Program körs och avslutas då: {names}.") } else { format!("Programs are running and will be ended: {names}.") },
-                    tr("Stäng", "Close"),
-                )
-            }
+            Confirm::Window(programs) => (tr("Stäng fönstret?", "Close the window?").into(), running(programs), tr("Stäng", "Close")),
             Confirm::Paste(text) => (
                 tr("Klistra in flera rader?", "Paste several lines?").into(),
                 format!(
@@ -1868,5 +1901,17 @@ impl App {
                 tr("Klistra in", "Paste"),
             ),
         }
+    }
+}
+
+fn running(programs: &[String]) -> String {
+    let mut names = programs.to_vec();
+    names.sort();
+    names.dedup();
+    match (names.as_slice(), sv()) {
+        ([one], true) => format!("{one} körs och avslutas då."),
+        ([one], false) => format!("{one} is running and will be ended."),
+        (all, true) => format!("Program körs och avslutas då: {}.", all.join(", ")),
+        (all, false) => format!("Programs are running and will be ended: {}.", all.join(", ")),
     }
 }

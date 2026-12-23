@@ -1,0 +1,437 @@
+//! Tabs, and the panes that a tab is divided into. Every pane has a terminal
+//! of its own.
+
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+use alacritty_terminal::term::TermMode;
+
+use crate::{
+    agent::question::Finished,
+    app::{App, Confirm, Focus, Overlay, UserEvent},
+    gfx::Rect,
+    layout::{self, Divider, Layout, Way},
+    session::{Session, Size},
+    shell::Launch,
+    stream::Progress,
+    ui::Action,
+    view::View,
+    words::tr,
+};
+
+/// Progress that has not been told anything new about for this long is over.
+pub const STALE: Duration = Duration::from_secs(15);
+const CLOSED: usize = 20;
+
+pub struct Pane {
+    pub id: u64,
+    pub session: Session,
+    pub title: Option<String>,
+    pub last: Option<Finished>,
+    /// The last command failed, and nobody has said no to an explanation.
+    pub offer: bool,
+    /// Since when a command has been running.
+    pub running: Option<Instant>,
+    pub took: Duration,
+    pub bell: bool,
+    pub progress: Option<(Progress, Instant)>,
+    pub view: View,
+    /// There was history to scroll in when it was last drawn as a whole.
+    pub scrolls: bool,
+}
+
+impl Pane {
+    pub fn title(&self) -> String {
+        match &self.title {
+            Some(t) if !t.trim().is_empty() => t.trim().to_string(),
+            _ => self.session.launch.name().to_string(),
+        }
+    }
+
+    pub fn mode(&self) -> TermMode {
+        *self.session.term.lock().mode()
+    }
+
+    pub fn report_focus(&self, focused: bool) {
+        if self.mode().contains(TermMode::FOCUS_IN_OUT) {
+            self.session.write(if focused { &b"\x1b[I"[..] } else { &b"\x1b[O"[..] });
+        }
+    }
+
+    /// The shell waits for a command.
+    pub fn at_prompt(&self) -> bool {
+        self.session.launch.shell && self.running.is_none() && !self.session.ended && self.session.busy().is_none()
+    }
+}
+
+pub struct Tab {
+    pub id: u64,
+    /// What the user calls it.
+    pub name: Option<String>,
+    pub panes: Vec<Pane>,
+    pub layout: Layout,
+    /// The pane in use.
+    pub active: u64,
+    /// Only the pane in use is shown.
+    pub zoomed: bool,
+    /// What is typed goes to all panes.
+    pub broadcast: bool,
+}
+
+impl Tab {
+    pub fn pane(&self) -> &Pane {
+        // There is always one: a tab is closed together with its last pane.
+        self.panes.iter().find(|p| p.id == self.active).unwrap_or(&self.panes[0])
+    }
+
+    pub fn pane_mut(&mut self) -> &mut Pane {
+        let i = self.panes.iter().position(|p| p.id == self.active).unwrap_or(0);
+        &mut self.panes[i]
+    }
+
+    pub fn title(&self) -> String {
+        self.name.clone().unwrap_or_else(|| self.pane().title())
+    }
+
+    fn busy(&self) -> Vec<String> {
+        self.panes.iter().filter_map(|p| p.session.busy()).collect()
+    }
+
+    pub fn bell(&self) -> bool {
+        self.panes.iter().any(|p| p.bell)
+    }
+
+    /// Of the pane that has come the shortest way.
+    pub fn progress(&self) -> Option<Progress> {
+        let part = |p: &Progress| match p {
+            Progress::Normal(n) | Progress::Error(n) | Progress::Paused(n) => *n,
+            _ => 0,
+        };
+        self.panes.iter().filter_map(|p| p.progress).map(|(p, _)| p).min_by_key(part)
+    }
+}
+
+/// A tab that can be opened again.
+pub struct Closed {
+    launch: Launch,
+    cwd: Option<PathBuf>,
+    name: Option<String>,
+}
+
+impl App {
+    pub fn tab(&self) -> Option<&Tab> {
+        self.tabs.get(self.active)
+    }
+
+    /// The pane in use.
+    pub fn pane(&self) -> Option<&Pane> {
+        self.tab().map(Tab::pane)
+    }
+
+    pub fn pane_mut(&mut self) -> Option<&mut Pane> {
+        self.tabs.get_mut(self.active).map(Tab::pane_mut)
+    }
+
+    pub fn find(&self, id: u64) -> Option<&Pane> {
+        self.tabs.iter().flat_map(|t| &t.panes).find(|p| p.id == id)
+    }
+
+    pub fn find_mut(&mut self, id: u64) -> Option<&mut Pane> {
+        self.tabs.iter_mut().flat_map(|t| &mut t.panes).find(|p| p.id == id)
+    }
+
+    pub fn index(&self, tab: u64) -> Option<usize> {
+        self.tabs.iter().position(|t| t.id == tab)
+    }
+
+    /// Which tab a pane is in.
+    pub fn tab_of(&self, pane: u64) -> Option<usize> {
+        self.tabs.iter().position(|t| t.panes.iter().any(|p| p.id == pane))
+    }
+
+    // ---- Where things are
+
+    pub fn gap(&self) -> f32 {
+        self.px(7.0)
+    }
+
+    /// The panes that are shown, and the lines between them.
+    pub fn places(&self) -> (Vec<(u64, Rect)>, Vec<Divider>) {
+        let r = self.terminal_rect();
+        match self.tab() {
+            Some(t) if t.zoomed => (vec![(t.active, r)], Vec::new()),
+            Some(t) => t.layout.places(r, self.gap()),
+            None => Default::default(),
+        }
+    }
+
+    pub fn place_of(&self, pane: u64) -> Rect {
+        self.places().0.iter().find(|(id, _)| *id == pane).map_or_else(|| self.terminal_rect(), |(_, r)| *r)
+    }
+
+    /// The grid's upper left corner in a pane.
+    pub fn origin(&self, r: Rect) -> (f32, f32) {
+        (r.x + self.px(1.0), r.y + self.px(2.4))
+    }
+
+    fn size_in(&self, r: Rect) -> Size {
+        let (cell, (x, y)) = (self.shape.cell, self.origin(r));
+        Size {
+            cols: (((r.right() - x) / cell.w) as usize).clamp(2, 4000),
+            rows: (((r.bottom() - y) / cell.h) as usize).clamp(1, 2000),
+        }
+    }
+
+    /// The panes that are shown as big as their places in the window.
+    pub fn fit(&mut self) {
+        let cell = self.cell();
+        for (id, r) in self.places().0 {
+            let size = self.size_in(r);
+            if let Some(p) = self.find_mut(id) {
+                p.session.resize(size, cell);
+            }
+        }
+    }
+
+    // ---- Opening
+
+    fn start(&mut self, launch: Launch, cwd: Option<PathBuf>, size: Size) -> Option<Pane> {
+        let id = self.new_id();
+        let proxy = self.proxy.clone();
+        let notify = move |e| drop(proxy.send_event(UserEvent::Session(id, e)));
+        let name = launch.name().to_string();
+        match Session::start(&self.config.terminal, launch, cwd, size, self.cell(), notify) {
+            Ok(session) => Some(Pane {
+                id,
+                session,
+                title: None,
+                last: None,
+                offer: false,
+                running: None,
+                took: Duration::ZERO,
+                bell: false,
+                progress: None,
+                view: View::new(),
+                scrolls: false,
+            }),
+            Err(e) => {
+                self.say(format!("{name}: {e}"));
+                None
+            }
+        }
+    }
+
+    fn new_id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    pub fn open_tab(&mut self, launch: Launch, cwd: Option<PathBuf>, name: Option<String>) {
+        // With one more tab there may be a tab bar.
+        let size = self.size_in(self.terminal_rect());
+        let Some(pane) = self.start(launch, cwd, size) else { return };
+        let at = (self.active + 1).min(self.tabs.len());
+        let (id, active) = (self.new_id(), pane.id);
+        self.tabs.insert(at, Tab { id, name, layout: Layout::Pane(active), panes: vec![pane], active, zoomed: false, broadcast: false });
+        self.activate(at);
+    }
+
+    pub fn new_tab(&mut self) {
+        let launch = self.shell();
+        let cwd = self.cwd();
+        self.open_tab(launch, cwd, None);
+    }
+
+    pub fn reopen(&mut self) {
+        match self.closed.pop() {
+            Some(c) => self.open_tab(c.launch, c.cwd, c.name),
+            None => self.say(tr("Ingen flik har stängts.", "No tab has been closed.")),
+        }
+    }
+
+    /// Another pane beside or below the one in use, in the same place.
+    pub fn split(&mut self, beside: bool) {
+        let Some(pane) = self.pane() else { return };
+        let (id, r) = (pane.id, self.place_of(pane.id));
+        // In the same container, if it is one.
+        let launch = &pane.session.launch;
+        let launch = if launch.program == "distrobox" { launch.clone() } else { self.shell() };
+        if (if beside { r.w } else { r.h }) < self.px(if beside { 160.0 } else { 90.0 }) {
+            return self.say(tr("Rutan är för liten för att delas.", "The pane is too small to be split."));
+        }
+        let cwd = self.cwd();
+        let half = if beside { Rect { w: r.w / 2.0, ..r } } else { Rect { h: r.h / 2.0, ..r } };
+        let Some(new) = self.start(launch, cwd, self.size_in(half)) else { return };
+        let new_id = new.id;
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.zoomed = false;
+            tab.layout.split(id, beside, new_id);
+            tab.panes.push(new);
+        }
+        self.go_to_pane(new_id);
+        self.fit();
+    }
+
+    pub fn cwd(&self) -> Option<PathBuf> {
+        self.pane().and_then(|p| p.session.cwd())
+    }
+
+    // ---- Going from one to another
+
+    pub fn activate(&mut self, index: usize) {
+        if let Some(old) = self.pane()
+            && self.active != index
+            && self.focused
+        {
+            old.report_focus(false);
+        }
+        self.active = index.min(self.tabs.len().saturating_sub(1));
+        self.pane_changed();
+        self.fit();
+    }
+
+    /// To a pane in the active tab.
+    pub fn go_to_pane(&mut self, id: u64) {
+        let Some(tab) = self.tabs.get_mut(self.active).filter(|t| t.active != id && t.panes.iter().any(|p| p.id == id)) else { return };
+        if self.focused && self.focus == Focus::Terminal {
+            tab.pane().report_focus(false);
+        }
+        tab.active = id;
+        let zoomed = tab.zoomed;
+        self.pane_changed();
+        if zoomed {
+            self.fit();
+        }
+    }
+
+    fn pane_changed(&mut self) {
+        (self.link, self.hints) = (None, None);
+        self.preedit.clear();
+        let focused = self.focused && self.focus == Focus::Terminal;
+        if let Some(pane) = self.pane_mut() {
+            pane.bell = false;
+            if focused {
+                pane.report_focus(true);
+            }
+        }
+        if let Some(s) = &mut self.search {
+            // Another terminal, another text.
+            s.index = Default::default();
+            s.index.look_for(&s.field.text(), s.expression);
+        }
+        self.panel.attach = None;
+        self.update_title();
+        self.redraw();
+    }
+
+    pub fn update_title(&self) {
+        if let (Some(w), Some(t)) = (&self.win, self.tab()) {
+            w.window.set_title(&t.title());
+        }
+    }
+
+    pub fn step_tab(&mut self, step: i8) {
+        self.activate(self.stepped(step));
+    }
+
+    fn stepped(&self, step: i8) -> usize {
+        let n = self.tabs.len().max(1);
+        (self.active + n).saturating_add_signed(step.into()) % n
+    }
+
+    pub fn move_tab(&mut self, step: i8) {
+        let to = self.stepped(step);
+        let tab = self.tabs.remove(self.active);
+        self.tabs.insert(to, tab);
+        self.active = to;
+    }
+
+    pub fn step_pane(&mut self, way: Way) {
+        let Some(tab) = self.tab() else { return };
+        // The others are there, even if they are not shown.
+        let places = tab.layout.places(self.terminal_rect(), self.gap()).0;
+        if let Some(id) = layout::neighbour(&places, tab.active, way) {
+            self.go_to_pane(id);
+        }
+    }
+
+    pub fn grow_pane(&mut self, way: Way) {
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.layout.grow(tab.active, way, 0.03);
+        }
+        self.fit();
+    }
+
+    // ---- Closing
+
+    /// A tab, or a pane. The last pane takes its tab with it.
+    pub fn close(&mut self, id: u64, ask: bool) {
+        let whole = self.index(id).or_else(|| self.tab_of(id).filter(|i| self.tabs[*i].panes.len() == 1));
+        let Some(i) = whole.or_else(|| self.tab_of(id)) else { return };
+        let tab = &mut self.tabs[i];
+        let busy = match whole {
+            Some(_) => tab.busy(),
+            None => tab.panes.iter().filter(|p| p.id == id).filter_map(|p| p.session.busy()).collect(),
+        };
+        if ask && self.config.terminal.confirm_close && !busy.is_empty() {
+            self.overlay = Overlay::Confirm(Confirm::Close(id, busy));
+            return self.redraw();
+        }
+        if whole.is_some() {
+            return self.close_tab(i);
+        }
+        let next = tab.layout.remove(id);
+        tab.panes.retain(|p| p.id != id);
+        tab.zoomed &= tab.active != id && tab.panes.len() > 1;
+        tab.broadcast &= tab.panes.len() > 1;
+        if tab.active == id {
+            tab.active = next.unwrap_or(tab.panes[0].id);
+            if i == self.active {
+                self.pane_changed();
+            }
+        }
+        self.fit();
+        self.redraw();
+    }
+
+    fn close_tab(&mut self, i: usize) {
+        let tab = self.tabs.remove(i);
+        let pane = tab.pane();
+        if pane.session.launch.shell && !pane.session.ended {
+            self.closed.push(Closed { launch: pane.session.launch.clone(), cwd: pane.session.cwd(), name: tab.name.clone() });
+            if self.closed.len() > CLOSED {
+                self.closed.remove(0);
+            }
+        }
+        if self.tabs.is_empty() {
+            self.exit = true;
+            return;
+        }
+        let next = if i < self.active { self.active - 1 } else { self.active };
+        self.active = next.min(self.tabs.len() - 1);
+        if let Overlay::Overview(s) = &mut self.overlay {
+            *s = (*s).min(self.tabs.len() - 1);
+        }
+        self.activate(self.active);
+    }
+
+    pub fn close_window(&mut self) {
+        let busy: Vec<String> = self.tabs.iter().flat_map(Tab::busy).collect();
+        if busy.is_empty() || !self.config.terminal.confirm_close {
+            self.exit = true;
+        } else {
+            self.overlay = Overlay::Confirm(Confirm::Window(busy));
+            self.redraw();
+        }
+    }
+
+    /// The entry under the mouse in the tab bar, or the pane under it.
+    pub fn pane_at_mouse(&self) -> Option<u64> {
+        match self.action_at_mouse() {
+            Action::Terminal(id) | Action::Scrollbar(id) => Some(id),
+            _ => None,
+        }
+    }
+}

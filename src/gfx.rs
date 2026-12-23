@@ -277,7 +277,7 @@ impl Scene {
     }
 
     pub fn push_clip(&mut self, r: Rect) {
-        let (r, c) = (r.round(), self.clip());
+        let (r, c) = (self.placed(r).round(), self.clip());
         let (x, y) = (r.x.max(c.x), r.y.max(c.y));
         self.clips.push(Rect::new(x, y, (r.right().min(c.right()) - x).max(0.0), (r.bottom().min(c.bottom()) - y).max(0.0)));
     }
@@ -293,10 +293,13 @@ impl Scene {
         self.transform = (1.0, 0.0, 0.0);
     }
 
+    fn placed(&self, r: Rect) -> Rect {
+        let (s, x, y) = self.transform;
+        Rect::new(r.x * s + x, r.y * s + y, r.w * s, r.h * s)
+    }
+
     fn push(&mut self, r: Rect, uv: [f32; 4], color: Rgba, border: Rgba, shape: [f32; 2], kind: u32) {
-        let (s, dx, dy) = self.transform;
-        let r = if s == 1.0 { r } else { Rect::new(r.x * s + dx, r.y * s + dy, r.w * s, r.h * s) };
-        let c = self.clip();
+        let (r, c) = (self.placed(r), self.clip());
         if r.w <= 0.0 || r.h <= 0.0 || r.x >= c.right() || r.y >= c.bottom() || r.right() <= c.x || r.bottom() <= c.y {
             return;
         }

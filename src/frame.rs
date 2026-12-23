@@ -2,11 +2,16 @@
 //! after. What moves by itself (the terminals) can be drawn anew alone; the
 //! rest is drawn all at once.
 
+use alacritty_terminal::{event::EventListener, grid::Dimensions, index::Line};
+
 use crate::{
-    app::{App, Confirm, Focus, Overlay, Tab},
+    app::{App, Confirm, Focus, Overlay},
+    commands,
     gfx::{Layer, Rect},
     icons::Icon,
     panel::Context,
+    stream::{Progress, Screen},
+    tabs::{Pane, Tab},
     text::Span,
     theme::{self, Rgba},
     ui::{Action, Look, MenuKind, NORMAL, SMALL, Ui},
@@ -22,7 +27,9 @@ impl App {
         let body = self.body();
         let opacity = self.config.window.opacity;
         if matches!(self.overlay, Overlay::Overview(_)) {
-            ui.scene.rect(body, theme::TAB_BAR);
+            // And where the tabs were.
+            let top = self.header_height();
+            ui.scene.rect(Rect { y: top, h: window.bottom() - top, ..window }, theme::TAB_BAR);
         } else {
             ui.scene.rect(body, self.theme.background.alpha(opacity));
         }
@@ -52,11 +59,15 @@ impl App {
             self.edges(ui, window);
         }
         ui.mouse = mouse;
+        let blink = self.blink_on();
+        if let Overlay::Palette(p) = &mut self.overlay {
+            p.draw(ui, window, blink);
+        }
         match &self.overlay {
             Overlay::Menu(kind, marked) => self.draw_menu(ui, kind, *marked),
             Overlay::Help => self.help(ui),
             Overlay::Confirm(c) => self.confirm(ui, c),
-            Overlay::None | Overlay::Overview(_) => {}
+            Overlay::None | Overlay::Overview(_) | Overlay::Palette(_) => {}
         }
     }
 
@@ -103,6 +114,11 @@ impl App {
         let side = ui.s(if w > ui.s(620.0) { 222.0 } else { 80.0 });
         if w > ui.s(470.0) {
             ui.label(bar.inset(side, 0.0), 0.5, NORMAL, Span::new(title, color).weight(700));
+        }
+
+        if self.tabs.len() == 1 && let Some(p) = self.tab().and_then(Tab::progress) {
+            let line = ui.s(3.0);
+            progress_bar(ui, Rect::new(0.0, h - line, w, line), p, self.beat());
         }
 
         let size = ui.s(CONTROL);
@@ -165,7 +181,11 @@ impl App {
             let pad = ui.s(if w > ui.s(150.0) { 34.0 } else { 26.0 });
             let close = active || hover[i];
             let mut place = if w > ui.s(150.0) { r.inset(pad, 0.0) } else { Rect { x: r.x + ui.s(8.0), w: r.w - ui.s(8.0) - if close { pad } else { ui.s(8.0) }, ..r } };
-            if tab.bell {
+            if let Some(p) = tab.progress() {
+                let line = ui.s(3.0);
+                progress_bar(ui, Rect::new(r.x + radius, r.bottom() - line, r.w - 2.0 * radius, line), p, self.beat());
+            }
+            if tab.bell() {
                 ui.scene.circle(r.x + ui.s(14.0), r.y + r.h / 2.0, 3.5 * ui.scale, theme::YELLOW);
                 place = Rect { x: place.x + ui.s(6.0), w: place.w - ui.s(12.0), ..place };
             }
@@ -189,38 +209,41 @@ impl App {
         Rect::new(x, bar.y + ui.s(5.8), w, ui.s(36.2)).round()
     }
 
-    /// The terminal itself: what changes when a program writes something.
+    /// The terminals themselves: what changes when a program writes something.
     pub fn live(&mut self, ui: &mut Ui) {
         ui.scene.on(Layer::Live);
-        let r = self.terminal_rect();
-        let (x, y) = self.grid_origin();
-        let scrollbar = self.scrollbar();
+        let in_use = self.pane().map(|p| p.id);
+        for (id, r) in self.places().0 {
+            ui.scene.push_clip(r);
+            self.live_pane(ui, id, r, in_use == Some(id));
+            ui.scene.pop_clip();
+        }
+    }
+
+    fn live_pane(&mut self, ui: &mut Ui, id: u64, r: Rect, in_use: bool) {
+        let (x, y) = self.origin(r);
         let blink = self.blink_on();
-        ui.scene.push_clip(r);
-        let Some(tab) = self.tabs.get_mut(self.active) else { return };
-        let scrolled = {
-            let mut term = tab.session.term.lock();
+        let cell = self.shape.cell;
+        let focused = in_use && self.focused && self.focus == Focus::Terminal && matches!(self.overlay, Overlay::None);
+        let link = self.link.as_ref().filter(|(p, ..)| *p == id).map(|(.., m)| m.clone());
+        let Some(pane) = self.tabs.iter_mut().flat_map(|t| &mut t.panes).find(|p| p.id == id) else { return };
+        let (command, scrolled) = {
+            let mut term = pane.session.term.lock();
             let (mut matches, mut current) = (Vec::new(), None);
-            if let Some(s) = &mut self.search {
+            if let Some(s) = self.search.as_mut().filter(|_| in_use) {
                 s.index.refresh(&term);
                 (matches, current) = (s.index.visible(&term), s.index.current(&term));
             }
-            let look = view::Look {
-                focused: self.focused && self.focus == Focus::Terminal && matches!(self.overlay, Overlay::None),
-                cursor_on: blink || !term.cursor_style().blinking,
-                matches,
-                current,
-                link: self.link.as_ref().map(|(_, m)| m.clone()),
-            };
-            tab.view.update(&mut term, ui.text, &self.theme, &look);
-            term.grid().display_offset() > 0
+            let look = view::Look { focused, cursor_on: blink || !term.cursor_style().blinking, matches, current, link };
+            pane.view.update(&mut term, ui.text, &self.theme, &look);
+            (command_above(&term), term.grid().display_offset() > 0)
         };
-        tab.session.drawn();
-        tab.view.draw(ui.scene, &self.shape.cell, x, y);
-        if let Some(at) = tab.view.cursor_at(&self.shape.cell, x, y) {
+        pane.session.drawn();
+        pane.view.draw(ui.scene, &cell, x, y);
+        if let Some(at) = pane.view.cursor_at(&cell, x, y).filter(|_| in_use) {
             self.cursor_at = at;
         }
-        if !self.preedit.is_empty() {
+        if in_use && !self.preedit.is_empty() {
             let at = self.cursor_at;
             let size = (self.config.font.size + self.zoom) * crate::text::POINT;
             let span = Span::new(&self.preedit, theme::TITLE).mono();
@@ -230,7 +253,20 @@ impl App {
             ui.label(Rect::new(at.x, at.y, w + 2.0, at.h), 0.0, size, span);
             ui.scene.rect(Rect::new(at.x, at.bottom() - line, w, line), theme::TITLE);
         }
-        if let Some((track, thumb)) = scrollbar {
+        let Some(pane) = self.find(id) else { return };
+        self.failures(ui, pane, r, y);
+        if let Some((text, failed)) = command {
+            // Whose output this is, when its command line is out of sight.
+            let size = (self.config.font.size + self.zoom) * crate::text::POINT;
+            let bar = Rect::new(r.x, r.y, r.w, y - r.y + cell.h + ui.s(3.0)).round();
+            let line = ui.s(1.0);
+            ui.scene.rect(bar, theme::TAB_BAR);
+            ui.scene.rect(Rect::new(bar.x, bar.bottom() - line, bar.w, line), theme::LINE);
+            let color = if failed { theme::RED } else { theme::GREEN };
+            let mark = ui.label(Rect::new(x, y, bar.w, cell.h), 0.0, size, Span::new("❯ ", color).mono());
+            ui.label(Rect::new(x + mark, y, bar.w - mark - ui.s(16.0), cell.h), 0.0, size, Span::new(text, theme::TEXT).mono());
+        }
+        if let Some((track, thumb)) = self.scrollbar(pane, r) {
             let hover = ui.hover(track);
             if hover || scrolled {
                 let w = ui.s(if hover { 7.0 } else { 4.0 });
@@ -238,20 +274,71 @@ impl App {
                 ui.scene.rounded(bar, w / 2.0, theme::TITLE.alpha(if hover { 0.45 } else { 0.25 }));
             }
         }
-        ui.scene.pop_clip();
+    }
+
+    /// A red line beside the commands that failed, and red marks where they
+    /// are in the scrollbar when that is shown.
+    fn failures(&self, ui: &mut Ui, pane: &Pane, r: Rect, y: f32) {
+        let screen = pane.session.term.lock();
+        if screen.alternate() || screen.blocks.last().is_none() {
+            return;
+        }
+        let offset = screen.grid().display_offset() as i32;
+        let rows = screen.screen_lines() as i32;
+        let (first, last) = (screen.id(Line(-offset)), screen.id(Line(rows - 1 - offset)));
+        let cell = self.shape.cell;
+        let w = ui.s(1.5);
+        for b in screen.blocks.all().rev().skip_while(|b| b.prompt > last).take_while(|b| b.end.is_none_or(|e| e >= first)) {
+            let Some(end) = b.end.filter(|_| b.failed()) else { continue };
+            let (from, to) = (b.prompt.max(first) - first, end.min(last + 1).saturating_sub(first));
+            if to > from {
+                ui.scene.rect(Rect::new(r.x, y + from as f32 * cell.h, w, (to - from) as f32 * cell.h), theme::RED.alpha(0.8));
+            }
+        }
+        let Some((track, _)) = self.scrollbar_of(&screen, r).filter(|(t, _)| offset > 0 || ui.hover(*t)) else { return };
+        let (oldest, all) = (screen.id(screen.topmost_line()), screen.total_lines() as f32);
+        let (w, h) = (ui.s(8.0), ui.s(2.0));
+        for b in screen.blocks.all().filter(|b| b.failed() && b.prompt >= oldest) {
+            let at = track.y + (b.prompt - oldest) as f32 / all * (track.h - h);
+            ui.scene.rect(Rect::new(track.right() - w - ui.s(2.0), at.round(), w, h), theme::RED);
+        }
     }
 
     fn around_terminal(&mut self, ui: &mut Ui) {
-        let r = self.terminal_rect();
-        ui.scene.push_clip(r);
-        ui.hit(r, Action::Terminal);
-        let scrollbar = self.scrollbar();
-        self.scrolls = scrollbar.is_some();
-        if let Some((track, _)) = scrollbar {
-            ui.hit(track, Action::Scrollbar);
+        let all = self.terminal_rect();
+        ui.scene.push_clip(all);
+        let (places, dividers) = self.places();
+        let in_use = self.pane().map(|p| p.id);
+        let broadcast = self.tab().is_some_and(|t| t.broadcast);
+        for (id, r) in places {
+            ui.hit(r, Action::Terminal(id));
+            let bar = self.find(id).and_then(|p| self.scrollbar(p, r));
+            if let Some(p) = self.find_mut(id) {
+                p.scrolls = bar.is_some();
+            }
+            if let Some((track, _)) = bar {
+                ui.hit(track, Action::Scrollbar(id));
+                if let Some(up) = self.find(id).and_then(|p| command_line_above(&p.session.term.lock())) {
+                    let bar = Rect { w: r.w - track.w, h: self.origin(r).1 - r.y + self.shape.cell.h, ..r };
+                    ui.hit(bar, Action::ToLine(up));
+                }
+            }
+            if in_use != Some(id) && !broadcast {
+                // The one in use is the brightest.
+                ui.scene.rect(r, self.theme.background.alpha(0.35));
+            }
         }
-        self.search_bar(ui, r);
-        self.offer(ui, r);
+        let line = ui.s(1.0);
+        for d in dividers {
+            let (x, y) = d.rect.center();
+            let color = if broadcast { theme::YELLOW } else if ui.hover(d.rect) { theme::DIM } else { theme::SURFACE };
+            let r = if d.beside { Rect { x: x.floor(), w: line, ..d.rect } } else { Rect { y: y.floor(), h: line, ..d.rect } };
+            ui.scene.rect(r, color);
+            ui.hit(d.rect, Action::Divider(d));
+        }
+        self.search_bar(ui, all);
+        self.offer(ui, all);
+        self.draw_hints(ui);
         ui.scene.pop_clip();
     }
 
@@ -300,9 +387,13 @@ impl App {
 
     /// "make avslutades med kod 2 · Förklara". Nothing has been sent.
     fn offer(&self, ui: &mut Ui, r: Rect) {
-        let Some(f) = self.tab().filter(|t| t.offer).and_then(|t| t.last.as_ref()) else { return };
+        let Some(pane) = self.pane().filter(|p| p.offer) else { return };
+        let Some(f) = &pane.last else { return };
         let status = f.status.unwrap_or_default();
-        let text = if sv() { format!("{} avslutades med kod {status}", f.title()) } else { format!("{} ended with status {status}", f.title()) };
+        let mut text = if sv() { format!("{} avslutades med kod {status}", f.title()) } else { format!("{} ended with status {status}", f.title()) };
+        if pane.took.as_secs() >= 5 {
+            text += &format!(" ({})", commands::how_long(pane.took));
+        }
         let label = tr("Förklara", "Explain");
         let (pad, gap, h) = (ui.s(10.0), ui.s(8.0), ui.s(42.0));
         let (icon, close) = (ui.s(18.0), ui.s(26.0));
@@ -327,7 +418,7 @@ impl App {
         let Some(r) = self.panel_rect() else { return };
         let cx = Context {
             agent: &self.agent,
-            last: self.tabs.get(self.active).and_then(|t| t.last.as_ref()),
+            last: self.tabs.get(self.active).and_then(|t| t.pane().last.as_ref()),
             focused: self.focus == Focus::Panel && self.focused,
             cursor_on: self.blink_on(),
             beat: self.beat(),
@@ -364,9 +455,11 @@ impl App {
         let cw = (inner.w - gap * (columns - 1) as f32) / columns as f32;
         let ch = (inner.h - gap * (rows - 1) as f32) / rows as f32 - label;
         let cell = self.shape.cell;
+        let whole = self.terminal_rect();
+        let (gap_between, inset) = (self.gap(), (self.px(1.0), self.px(2.4)));
         for (i, tab) in self.tabs.iter_mut().enumerate() {
             let place = Rect::new(inner.x + (i % columns) as f32 * (cw + gap), inner.y + (i / columns) as f32 * (ch + label + gap), cw, ch);
-            let (gw, gh) = (tab.session.size.cols as f32 * cell.w, tab.session.size.rows as f32 * cell.h);
+            let (gw, gh) = (whole.w, whole.h);
             let scale = (place.w / gw).min(place.h / gh).min(1.0);
             let (cx, cy) = place.center();
             let card = Rect::new(cx - gw * scale / 2.0, cy - gh * scale / 2.0, gw * scale, gh * scale).round();
@@ -378,7 +471,17 @@ impl App {
             ui.scene.bordered(card.inset(-edge, -edge), radius, self.theme.background, border, line);
             ui.scene.on(Layer::Live);
             ui.scene.push_clip(card);
-            miniature(ui, tab, &self.theme, cell, card, scale);
+            let r = Rect::new(0.0, 0.0, gw, gh);
+            let (places, dividers) = if tab.zoomed { (vec![(tab.active, r)], Vec::new()) } else { tab.layout.places(r, gap_between) };
+            for (id, r) in places {
+                if let Some(pane) = tab.panes.iter_mut().find(|p| p.id == id) {
+                    miniature(ui, pane, &self.theme, cell, Rect { x: r.x + inset.0, y: r.y + inset.1, ..r }, card, scale);
+                }
+            }
+            for d in dividers {
+                let r = d.rect;
+                ui.scene.rect(Rect::new(card.x + r.x * scale, card.y + r.y * scale, r.w * scale, r.h * scale).round(), theme::LINE);
+            }
             ui.scene.pop_clip();
             ui.scene.on(Layer::Above);
             ui.hit(card.inset(-edge, -edge), Action::Tab(tab.id));
@@ -402,12 +505,12 @@ impl App {
         let (row, line, pad) = (ui.s(34.0), ui.s(9.0), ui.s(6.0));
         let height = |a: &Option<Action>| if a.is_some() { row } else { line };
         let h: f32 = items.iter().map(|i| height(&i.action)).sum::<f32>() + 2.0 * pad;
-        let w = ui.s(290.0);
+        let w = ui.s(330.0);
         let below = self.header_height() - ui.s(2.0);
         let (x, y) = match kind {
             MenuKind::New => (ui.s(8.0), below),
             MenuKind::Main => (window.w - ui.s(100.0) - w, below),
-            MenuKind::Context(x, y, _) => (*x, *y),
+            MenuKind::Context { x, y, .. } => (*x, *y),
         };
         let near = ui.s(6.0);
         let x = x.min(window.w - w - near).max(near);
@@ -465,33 +568,41 @@ impl App {
 
     fn help(&self, ui: &mut Ui) {
         self.shade(ui, Action::CloseOverlay);
-        let rows = [
-            ("Ctrl+Shift+E", tr("Förklara: det markerade, senaste felet eller skärmen", "Explain: the selection, the last error or the screen")),
-            ("Ctrl+Shift+A", tr("Agenten", "The agent")),
-            ("Ctrl+Shift+T / N", tr("Ny flik / nytt fönster", "New tab / new window")),
-            ("Ctrl+Shift+W / Q", tr("Stäng fliken / fönstret", "Close the tab / the window")),
-            ("Ctrl+PgUp / PgDn", tr("Föregående / nästa flik", "Previous / next tab")),
-            ("Alt+1 … 9", tr("Gå till en flik", "Go to a tab")),
-            ("Ctrl+Shift+O", tr("Översikt över flikarna", "Overview of the tabs")),
-            ("Ctrl+Shift+C / V", tr("Kopiera / klistra in", "Copy / paste")),
-            ("Ctrl+Shift+F", tr("Sök", "Search")),
-            ("Shift+PgUp / PgDn", tr("Bläddra bakåt / framåt", "Scroll back / forward")),
-            ("Ctrl++ / - / 0", tr("Textens storlek", "Size of the text")),
-            (tr("Ctrl+klick", "Ctrl+click"), tr("Öppna en länk", "Open a link")),
-            (tr("Alt+dra", "Alt+drag"), tr("Markera ett block", "Select a block")),
-            (tr("Shift+mus", "Shift+mouse"), tr("Markera när ett program använder musen", "Select when a program uses the mouse")),
-            ("F11", tr("Helskärm", "Full screen")),
+        let k = |names: &[&str]| self.keys.show_all(names);
+        let mut rows = vec![
+            (k(&["commands"]), tr("Alla kommandon, att söka bland", "All commands, to search among")),
+            (k(&["explain"]), tr("Förklara: det markerade, senaste felet eller skärmen", "Explain: the selection, the last error or the screen")),
+            (k(&["agent"]), tr("Agenten", "The agent")),
+            (k(&["new-tab", "new-window"]), tr("Ny flik / nytt fönster", "New tab / new window")),
+            (k(&["split-right", "split-down"]), tr("Dela: ny ruta till höger / under", "Split: new pane to the right / below")),
+            (k(&["pane-left", "pane-right", "pane-up", "pane-down"]), tr("Gå mellan rutorna (med Alt: flytta kanten)", "Go between the panes (with Alt: move the edge)")),
+            (k(&["zoom-pane"]), tr("Visa bara en ruta, eller alla", "Show only one pane, or all")),
+            (k(&["close", "close-window"]), tr("Stäng rutan eller fliken / fönstret", "Close the pane or tab / the window")),
+            (k(&["reopen-tab"]), tr("Öppna en stängd flik igen", "Reopen a closed tab")),
+            (k(&["previous-tab", "next-tab"]), tr("Föregående / nästa flik", "Previous / next tab")),
+            (k(&["overview"]), tr("Översikt över flikarna", "Overview of the tabs")),
+            (k(&["copy", "paste"]), tr("Kopiera / klistra in", "Copy / paste")),
+            (k(&["copy-output"]), tr("Kopiera det senaste kommandots utskrift", "Copy what the last command printed")),
+            (k(&["previous-command", "next-command"]), tr("Föregående / nästa kommando", "Previous / next command")),
+            (k(&["page-up", "page-down"]), tr("Bläddra bakåt / framåt", "Scroll back / forward")),
+            (k(&["search"]), tr("Sök", "Search")),
+            (k(&["hints"]), tr("Välj en länk, sökväg eller hash med tangenterna", "Pick a link, path or hash with the keys")),
+            (k(&["larger-text", "smaller-text", "normal-text"]), tr("Textens storlek", "Size of the text")),
+            (tr("Ctrl+klick", "Ctrl+click").into(), tr("Öppna en länk", "Open a link")),
+            (tr("Alt+klick / dra", "Alt+click / drag").into(), tr("Flytta markören på kommandoraden / markera ett block", "Move the cursor on the command line / select a block")),
+            (tr("Shift+mus", "Shift+mouse").into(), tr("Markera när ett program använder musen", "Select when a program uses the mouse")),
         ];
+        rows.retain(|(keys, _)| !keys.is_empty());
         let r = self.window_rect();
-        let (pad, row) = (ui.s(22.0), ui.s(26.0));
-        let w = ui.s(580.0).min(r.w - ui.s(24.0));
+        let (pad, row) = (ui.s(22.0), ui.s(24.0));
+        let w = ui.s(640.0).min(r.w - ui.s(24.0));
         let h = 2.0 * pad + ui.s(36.0) + rows.len() as f32 * row + ui.s(34.0);
         let bounds = Rect::new((r.w - w) / 2.0, ((r.h - h) / 2.0).max(ui.s(8.0)), w, h).round();
         ui.popup(bounds);
         let inner = bounds.inset(pad, pad);
         ui.label(Rect { h: ui.s(26.0), ..inner }, 0.0, 17.0, Span::new(tr("Kortkommandon", "Keyboard shortcuts"), theme::TITLE).weight(700));
         let mut y = inner.y + ui.s(36.0);
-        let left = ui.s(150.0);
+        let left = ui.s(196.0);
         for (keys, what) in rows {
             ui.label(Rect::new(inner.x, y, left, row), 0.0, SMALL, Span::new(keys, theme::BLUE).weight(500));
             ui.label(Rect::new(inner.x + left, y, inner.w - left, row), 0.0, SMALL, Span::new(what, theme::TEXT));
@@ -502,9 +613,53 @@ impl App {
     }
 }
 
-fn miniature(ui: &mut Ui, tab: &mut Tab, theme: &theme::Theme, cell: crate::text::Cell, card: Rect, scale: f32) {
+/// The whole terminal, small, in a card. `r`: its place in the tab.
+fn miniature(ui: &mut Ui, pane: &mut Pane, theme: &theme::Theme, cell: crate::text::Cell, r: Rect, card: Rect, scale: f32) {
     let look = view::Look { focused: true, ..Default::default() };
-    tab.view.update(&mut tab.session.term.lock(), ui.text, theme, &look);
-    tab.session.drawn();
-    ui.scene.transformed(scale, card.x, card.y, |scene| tab.view.draw(scene, &cell, 0.0, 0.0));
+    pane.view.update(&mut pane.session.term.lock(), ui.text, theme, &look);
+    pane.session.drawn();
+    ui.scene.transformed(scale, card.x, card.y, |scene| {
+        scene.push_clip(r);
+        pane.view.draw(scene, &cell, r.x, r.y);
+        scene.pop_clip();
+    });
+}
+
+/// The command whose output the window begins in the middle of, and whether
+/// it failed.
+fn command_above<T: EventListener>(screen: &Screen<T>) -> Option<(String, bool)> {
+    command_line_above(screen)?;
+    let block = screen.blocks.at(screen.id(Line(-(screen.grid().display_offset() as i32))))?;
+    let text = commands::typed(screen, block)?;
+    let text = crate::agent::question::first_line(&text, 200);
+    (!text.is_empty()).then(|| (text, block.failed()))
+}
+
+/// Where its command line is.
+fn command_line_above<T: EventListener>(screen: &Screen<T>) -> Option<u64> {
+    let offset = screen.grid().display_offset() as i32;
+    if offset == 0 || screen.alternate() {
+        return None;
+    }
+    let top = screen.id(Line(-offset));
+    let block = screen.blocks.at(top)?;
+    // The strip lies over the first line: not when that is the last one.
+    (block.output? <= top && block.end.is_none_or(|e| e > top + 1)).then_some(block.prompt)
+}
+
+fn progress_bar(ui: &mut Ui, r: Rect, p: Progress, beat: usize) {
+    let (color, from, to) = match p {
+        Progress::None => return,
+        Progress::Normal(n) => (theme::BLUE, 0.0, f32::from(n) / 100.0),
+        Progress::Error(n) => (theme::RED, 0.0, if n == 0 { 1.0 } else { f32::from(n) / 100.0 }),
+        Progress::Paused(n) => (theme::YELLOW, 0.0, if n == 0 { 1.0 } else { f32::from(n) / 100.0 }),
+        // Back and forth.
+        Progress::Busy => {
+            let at = [0, 1, 2, 3, 2, 1][beat % 6] as f32 * 0.25;
+            (theme::BLUE, at, at + 0.25)
+        }
+    };
+    let radius = r.h / 2.0;
+    ui.scene.rounded(r, radius, theme::TITLE.alpha(0.08));
+    ui.scene.rounded(Rect::new(r.x + r.w * from, r.y, (r.w * (to - from)).max(r.h), r.h), radius, color);
 }
