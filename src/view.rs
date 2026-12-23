@@ -12,12 +12,13 @@ use alacritty_terminal::{
         color::Colors,
         search::Match,
     },
-    vte::ansi::{CursorShape, NamedColor},
+    vte::ansi::{Color, CursorShape, NamedColor},
 };
 use regex::Regex;
 
 use crate::{
     gfx::{self, Grid, Rect, Scene, Sprite},
+    pictures::{self, Holder, Shown},
     stream::Screen,
     text::{BOLD, ITALIC, Text, WIDE},
     theme::{self, Rgba, Theme},
@@ -56,6 +57,9 @@ enum Mark {
 pub struct View {
     grid: Rc<RefCell<Grid>>,
     extras: Vec<Vec<Extra>>,
+    /// The cells of each row that show pictures.
+    holders: Vec<Vec<Holder>>,
+    pictures: Vec<Shown>,
     /// The columns of each row that are marked, in the order they are drawn.
     marks: Vec<Vec<(Mark, usize, usize)>>,
     cursor: Option<CursorShape>,
@@ -73,7 +77,7 @@ pub struct View {
 impl View {
     pub fn new() -> Self {
         Self {
-            grid: Rc::default(), extras: Vec::new(), marks: Vec::new(), cursor: None, cursor_at: None, cursor_color: theme::TITLE,
+            grid: Rc::default(), extras: Vec::new(), holders: Vec::new(), pictures: Vec::new(), marks: Vec::new(), cursor: None, cursor_at: None, cursor_color: theme::TITLE,
             made_for: (u64::MAX, 0, 0), top: 0, row: Vec::new(),
         }
     }
@@ -91,6 +95,7 @@ impl View {
             self.made_for = made_for;
             self.grid.borrow_mut().resize(columns, rows);
             self.extras = vec![Vec::new(); rows];
+            self.holders = vec![Vec::new(); rows];
             self.marks = vec![Vec::new(); rows];
             self.row = vec![gfx::Cell::default(); columns];
         }
@@ -110,10 +115,12 @@ impl View {
             let new = moved.unsigned_abs() as usize;
             if moved > 0 {
                 self.extras.rotate_left(new);
+                self.holders.rotate_left(new);
                 self.marks.rotate_left(new);
                 damaged[rows - new..].fill(true);
             } else {
                 self.extras.rotate_right(new);
+                self.holders.rotate_right(new);
                 self.marks.rotate_right(new);
                 damaged[..new].fill(true);
             }
@@ -180,10 +187,12 @@ impl View {
                 self.make_row(row, &term.grid()[line][..], colors, text, theme);
             }
         }
+        let holders = self.holders.iter().enumerate().flat_map(|(row, all)| all.iter().map(move |h| (row, h)));
+        self.pictures = screen.pictures.shown(screen.alternate(), top, rows, holders);
     }
 
     fn make_row(&mut self, row: usize, cells: &[Cell], colors: &Colors, text: &mut Text, theme: &Theme) {
-        let mut extras = Vec::new();
+        let (mut extras, mut holders) = (Vec::new(), Vec::new());
         let marks = &self.marks[row][..];
         let slot = self.grid.borrow().slot(row) as u16;
         for (column, (c, out)) in cells.iter().zip(&mut self.row).enumerate() {
@@ -229,6 +238,10 @@ impl View {
             if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
                 continue;
             }
+            if c.c == pictures::HOLDER {
+                hold(&mut holders, column, c);
+                continue;
+            }
             let wide = flags.contains(Flags::WIDE_CHAR);
             if !matches!(c.c, ' ' | '\t' | '\0') {
                 let style = if flags.contains(Flags::BOLD) { BOLD } else { 0 }
@@ -259,11 +272,19 @@ impl View {
         grid.set(row, &self.row);
         // `Live` is compared as a whole: nothing to tell about these.
         self.extras[row] = extras;
+        self.holders[row] = holders;
     }
 
     /// The terminal with its upper left corner at x, y.
     pub fn draw(&self, scene: &mut Scene, cell: &crate::text::Cell, x: f32, y: f32) {
         scene.grid(&self.grid, x, y, (cell.w, cell.h));
+        for p in &self.pictures {
+            let [px, py, w, h] = p.at;
+            // On whole pixels, like the text.
+            let r = Rect::new(x + px * cell.w, y + py * cell.h, w * cell.w, h * cell.h);
+            let (left, top) = (r.x.round(), r.y.round());
+            scene.picture(p, Rect::new(left, top, r.right().round() - left, r.bottom().round() - top));
+        }
         let place = |column: usize, row: usize| (x + column as f32 * cell.w, y + row as f32 * cell.h);
         for (row, extras) in self.extras.iter().enumerate() {
             for extra in extras {
@@ -294,6 +315,21 @@ impl View {
         let (row, column, wide) = self.cursor_at?;
         let w = if wide { 2.0 * cell.w } else { cell.w };
         Some(Rect::new(x + column as f32 * cell.w, y + row as f32 * cell.h, w, cell.h))
+    }
+}
+
+/// A cell where a program wants a part of a picture.
+fn hold(holders: &mut Vec<Holder>, column: usize, c: &Cell) {
+    let number = |c: Color| match c {
+        Color::Indexed(n) => n.into(),
+        Color::Spec(rgb) => u32::from(rgb.r) << 16 | u32::from(rgb.g) << 8 | u32::from(rgb.b),
+        Color::Named(_) => 0,
+    };
+    let colors = (number(c.fg), c.underline_color().map_or(0, number));
+    let new = Holder::read(column, colors, c.zerowidth().unwrap_or(&[]), holders.last());
+    match holders.last_mut() {
+        Some(last) if last.joins(&new) => last.count += 1,
+        _ => holders.push(new),
     }
 }
 

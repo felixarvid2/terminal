@@ -229,6 +229,11 @@ fn fs_nothing() -> @location(0) vec4<f32> {
 @group(1) @binding(0) var picture: texture_2d<f32>;
 
 @fragment
+fn fs_picture(in: Out) -> @location(0) vec4<f32> {
+    return shown(textureSample(picture, linear, in.uv) * in.color.a);
+}
+
+@fragment
 fn fs_copy(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     return textureLoad(picture, vec2<i32>(at.xy), 0);
 }

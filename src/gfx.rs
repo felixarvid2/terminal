@@ -10,11 +10,12 @@
 use std::{
     borrow::Cow,
     cell::RefCell,
+    collections::HashMap,
     ops::Range,
     path::Path,
     rc::Rc,
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
 };
@@ -23,7 +24,11 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::*;
 use winit::{event_loop::ActiveEventLoop, window::Window};
 
-use crate::{config, theme::Rgba};
+use crate::{
+    config,
+    pictures::{self, Picture, Shown},
+    theme::Rgba,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Rect {
@@ -248,6 +253,7 @@ struct Placed {
     cell: (f32, f32),
     scale: f32,
     clip: Rect,
+    pictures: Vec<(Shown, Quad)>,
 }
 
 impl Placed {
@@ -275,6 +281,8 @@ pub struct Scene {
     /// `Live` in the last picture.
     before: Vec<Quad>,
     grids: Vec<Placed>,
+    /// The pictures in the last picture of the window.
+    pictures_before: Vec<(u64, Quad)>,
     layer: Layer,
     /// Everything is new, not just what is live.
     all: bool,
@@ -288,7 +296,7 @@ const EVERYWHERE: Rect = Rect::new(-1e6, -1e6, 2e6, 2e6);
 impl Scene {
     pub fn new() -> Self {
         Self {
-            layers: Default::default(), before: Vec::new(), grids: Vec::new(), layer: Layer::Below, all: true, clips: Vec::new(),
+            layers: Default::default(), before: Vec::new(), grids: Vec::new(), pictures_before: Vec::new(), layer: Layer::Below, all: true, clips: Vec::new(),
             transform: (1.0, 0.0, 0.0),
         }
     }
@@ -315,7 +323,20 @@ impl Scene {
 
     pub fn grid(&mut self, grid: &Rc<RefCell<Grid>>, x: f32, y: f32, cell: (f32, f32)) {
         let (scale, dx, dy) = self.transform;
-        self.grids.push(Placed { grid: grid.clone(), x: x * scale + dx, y: y * scale + dy, cell, scale, clip: self.clip() });
+        self.grids.push(Placed { grid: grid.clone(), x: x * scale + dx, y: y * scale + dy, cell, scale, clip: self.clip(), pictures: Vec::new() });
+    }
+
+    /// A picture, or a part of one, in the grid that came last.
+    pub fn picture(&mut self, p: &Shown, r: Rect) {
+        let (r, c) = (self.placed(r), self.clip());
+        if let Some(grid) = self.grids.last_mut() {
+            let quad = Quad { rect: [r.x, r.y, r.w, r.h], uv: p.part, clip: [c.x, c.y, c.right(), c.bottom()], color: [255; 4], ..Zeroable::zeroed() };
+            grid.pictures.push((p.clone(), quad));
+        }
+    }
+
+    fn pictures(&self) -> impl Iterator<Item = &(Shown, Quad)> {
+        self.grids.iter().flat_map(|g| &g.pictures)
     }
 
     /// Where the window looks different from the last picture.
@@ -335,7 +356,11 @@ impl Scene {
         let same = |a: &Quad, b: &Quad| bytemuck::bytes_of(a) == bytemuck::bytes_of(b);
         let start = old.iter().zip(new).take_while(|(a, b)| same(a, b)).count();
         let end = old[start..].iter().rev().zip(new[start..].iter().rev()).take_while(|(a, b)| same(a, b)).count();
-        for q in old[start..old.len() - end].iter().chain(&new[start..new.len() - end]) {
+        let now: Vec<_> = self.pictures().map(|(p, q)| (p.picture.key, *q)).collect();
+        let same = now.len() == self.pictures_before.len() && now.iter().zip(&self.pictures_before).all(|(a, b)| a.0 == b.0 && same(&a.1, &b.1));
+        let pictures = if same { &[][..] } else { &now };
+        let pictures = pictures.iter().chain(if same { &[][..] } else { &self.pictures_before }).map(|(_, q)| q);
+        for q in old[start..old.len() - end].iter().chain(&new[start..new.len() - end]).chain(pictures) {
             let (clip, r) = (Rect::new(q.clip[0], q.clip[1], q.clip[2] - q.clip[0], q.clip[3] - q.clip[1]), q.rect);
             add(Rect::new(r[0], r[1], r[2], r[3]).intersection(&clip));
         }
@@ -445,6 +470,16 @@ impl Scene {
     }
 }
 
+/// A picture that the card has.
+struct OnCard {
+    group: BindGroup,
+    drawn: u64,
+    picture: Weak<Picture>,
+}
+
+/// More pictures than this are not kept on the card when they are not seen.
+const MANY: usize = 64;
+
 /// Pixels on their way to an atlas.
 pub struct Upload {
     pub color: bool,
@@ -468,6 +503,11 @@ pub struct Gpu {
     pipeline: RenderPipeline,
     corners: RenderPipeline,
     flat: RenderPipeline,
+    picture: RenderPipeline,
+    pictures: HashMap<u64, OnCard>,
+    picture_quads: Buffer,
+    /// How many times.
+    drawn: u64,
     bind_group: BindGroup,
     grid_pipelines: [RenderPipeline; 2],
     grid_layout: BindGroupLayout,
@@ -600,6 +640,7 @@ impl Gpu {
         let sampler = device.create_sampler(&SamplerDescriptor {
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
+            mipmap_filter: MipmapFilterMode::Linear,
             ..Default::default()
         });
         let view = |t: &Texture| t.create_view(&TextureViewDescriptor::default());
@@ -659,18 +700,23 @@ impl Gpu {
         let cells = |vs: &str, fs: &str| make(&grid_pipeline_layout, vs, fs, &cell_buffers, over);
         let copies = config.usage.contains(TextureUsages::COPY_DST);
         // The driver compiles each: most of the work, so all at once.
-        let (pipeline, corners, flat, back, glyph) = std::thread::scope(|s| {
+        let (pipeline, corners, flat, picture, back, glyph) = std::thread::scope(|s| {
+            let picture = s.spawn(|| make(&copy_pipeline_layout, "vs", "fs_picture", &quad_buffers, over));
             let flat = s.spawn(|| make(&pipeline_layout, "vs_flat", "fs_flat", &quad_buffers, over));
             let corners = s.spawn(|| quad(Some(BlendState { color: keep, alpha: keep })));
             let back = s.spawn(|| cells("cell_back", "fs_back"));
             let glyph = s.spawn(|| cells("cell_glyph", "fs_glyph"));
-            (quad(over), corners.join(), flat.join(), back.join(), glyph.join())
+            (quad(over), corners.join(), flat.join(), picture.join(), back.join(), glyph.join())
         });
         let made = "the driver could not make the shaders";
         Ok(Self {
             pipeline,
             corners: corners.map_err(|_| made)?,
             flat: flat.map_err(|_| made)?,
+            picture: picture.map_err(|_| made)?,
+            pictures: HashMap::new(),
+            picture_quads: quad_buffer(&device, 4),
+            drawn: 0,
             grid_pipelines: [back.map_err(|_| made)?, glyph.map_err(|_| made)?],
             erase: make(&pipeline_layout, "vs_all", "fs_nothing", &[], None),
             copy: (!copies).then(|| make(&copy_pipeline_layout, "vs_all", "fs_copy", &[], None)),
@@ -845,6 +891,7 @@ impl Gpu {
         for g in &scene.grids {
             self.send(g);
         }
+        self.send_pictures(scene);
 
         let mut encoder = self.device.create_command_encoder(&CommandEncoderDescriptor::default());
         if direct {
@@ -872,6 +919,7 @@ impl Gpu {
         self.queue.present(frame);
         scene.grids.iter().for_each(|g| g.grid.borrow_mut().changed = None);
         scene.before.clone_from(&scene.layers[Layer::Live as usize]);
+        scene.pictures_before = scene.pictures().map(|(p, q)| (p.picture.key, *q)).collect();
         scene.all = false;
         Drawn::Yes
     }
@@ -907,7 +955,10 @@ impl Gpu {
                 }
             }
         }
+        let mut picture = 0;
         for g in &scene.grids {
+            let first = picture;
+            picture += g.pictures.len() as u32;
             let grid = g.grid.borrow();
             let part = area.intersection(&g.clip.round());
             let Some((cells, _, group, _)) = grid.card.as_ref().filter(|_| part.w >= 1.0 && part.h >= 1.0) else { continue };
@@ -916,15 +967,28 @@ impl Gpu {
             let row = |y: f32, more: f32| (((y - g.y) / h + more).max(0.0) as usize).min(grid.rows());
             let pieces = grid.pieces(row(part.y, -1.0)..row(part.bottom(), 2.0));
             cut(&mut pass, part);
-            pass.set_bind_group(1, group, &[]);
-            pass.set_vertex_buffer(0, cells.slice(..));
+            // Pictures lie below the backgrounds, between them and the text,
+            // or on top.
+            let pictures = |pass: &mut RenderPass, level: usize| {
+                for (i, (p, _)) in (first..).zip(&g.pictures).filter(|(_, (p, _))| pictures::level(p.z) == level) {
+                    let Some(card) = self.pictures.get(&p.picture.key) else { continue };
+                    pass.set_pipeline(&self.picture);
+                    pass.set_bind_group(1, &card.group, &[]);
+                    pass.set_vertex_buffer(0, self.picture_quads.slice(..));
+                    pass.draw(0..4, i..i + 1);
+                }
+            };
             // All backgrounds first: a glyph may reach into its neighbour's cell.
             for (what, pipeline) in self.grid_pipelines.iter().enumerate() {
+                pictures(&mut pass, what);
                 pass.set_pipeline(pipeline);
+                pass.set_bind_group(1, group, &[]);
+                pass.set_vertex_buffer(0, cells.slice(..));
                 for p in &pieces {
                     grid.runs(p, what, |cells| pass.draw(0..4, cells));
                 }
             }
+            pictures(&mut pass, 2);
         }
         cut(&mut pass, area);
         quads(&mut pass, Layer::Live);
@@ -970,6 +1034,57 @@ impl Gpu {
             grid.place = now;
             self.queue.write_buffer(place, 0, bytemuck::cast_slice(&now));
         }
+    }
+
+    /// The pictures that the card does not have yet. Those that nobody shows
+    /// any more go when there are many.
+    fn send_pictures(&mut self, scene: &Scene) {
+        self.drawn += 1;
+        let quads: Vec<Quad> = scene.pictures().map(|(_, q)| *q).collect();
+        if !quads.is_empty() {
+            if self.picture_quads.size() < size_of_val(&quads[..]) as u64 {
+                self.picture_quads = quad_buffer(&self.device, (quads.len() as u64).next_power_of_two());
+            }
+            self.queue.write_buffer(&self.picture_quads, 0, bytemuck::cast_slice(&quads));
+        }
+        let most = self.device.limits().max_texture_dimension_2d;
+        for (p, _) in scene.pictures() {
+            if let Some(card) = self.pictures.get_mut(&p.picture.key) {
+                card.drawn = self.drawn;
+                continue;
+            }
+            // As much of it as the card can take.
+            let skip = p.picture.levels.iter().take_while(|l| l.w.max(l.h) > most).count();
+            let levels = &p.picture.levels[skip..];
+            let Some(first) = levels.first() else { continue };
+            let texture = self.device.create_texture(&TextureDescriptor {
+                label: Some("picture"),
+                size: Extent3d { width: first.w, height: first.h, depth_or_array_layers: 1 },
+                mip_level_count: levels.len() as u32,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba8Unorm,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            for (n, l) in (0..).zip(levels) {
+                self.queue.write_texture(
+                    TexelCopyTextureInfo { mip_level: n, ..texture.as_image_copy() },
+                    &l.pixels,
+                    TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * l.w), rows_per_image: None },
+                    Extent3d { width: l.w, height: l.h, depth_or_array_layers: 1 },
+                );
+            }
+            let group = self.device.create_bind_group(&BindGroupDescriptor {
+                label: None,
+                layout: &self.copy_layout,
+                entries: &[BindGroupEntry { binding: 0, resource: BindingResource::TextureView(&texture.create_view(&TextureViewDescriptor::default())) }],
+            });
+            self.pictures.insert(p.picture.key, OnCard { group, drawn: self.drawn, picture: Arc::downgrade(&p.picture) });
+        }
+        let many = self.pictures.len() > MANY;
+        self.pictures.retain(|_, c| c.drawn == self.drawn || (!many && c.picture.strong_count() > 0));
     }
 
     fn canvas(&self) -> Canvas {

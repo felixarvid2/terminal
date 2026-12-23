@@ -31,12 +31,15 @@ use unicode_width::UnicodeWidthChar;
 use crate::{
     blocks::{self, Blocks, Places},
     marks::{self, Mark},
+    pictures::{Pictures, Reader, Request, is_sixel},
 };
 
 /// Longer sequences than this are not ours (inline images and the like).
 pub const MAX_OSC: usize = 32 * 1024;
 /// A sequence that has not ended by now never will.
 const MAX_CSI: usize = 4096;
+/// The longest sequence with a picture in it.
+const MAX_LONG: usize = 256 << 20;
 /// A program that began a synchronized update and never ended it.
 const SYNC: Duration = Duration::from_millis(150);
 /// Lines of history beyond what was asked for, so that the history never is
@@ -57,6 +60,8 @@ pub enum Piece<'a> {
     Reply(Cow<'static, str>),
     /// The program asked to be told about its size: do so at once.
     TellSize,
+    /// It asked how many pixels a cell has.
+    TellCell,
 }
 
 /// OSC 9;4: how far a program has come.
@@ -87,6 +92,7 @@ pub struct Screen<T> {
     pub touched: Touched,
     /// Only some of the lines scroll (DECSTBM), or so it may be.
     margins: bool,
+    pub pictures: Pictures,
     /// While a program has the other screen: where the blocks were, and
     /// whether the size has changed since.
     under: Option<(Places, bool)>,
@@ -122,7 +128,7 @@ impl<T: EventListener> Screen<T> {
     }
 
     pub fn new(term: Term<T>, limit: usize) -> Self {
-        Self { term, base: 0, history: 0, limit, reflows: 0, blocks: Blocks::default(), held: false, touched: Touched::default(), margins: false, under: None }
+        Self { term, base: 0, history: 0, limit, reflows: 0, blocks: Blocks::default(), held: false, touched: Touched::default(), margins: false, pictures: Pictures::default(), under: None }
     }
 
     pub fn set_options(&mut self, config: Config, limit: usize) {
@@ -158,6 +164,7 @@ impl<T: EventListener> Screen<T> {
         let now = self.term.history_size();
         if now < self.history {
             self.base += (self.history - now) as u64;
+            self.pictures.forget_before(self.base);
         }
         self.history = now;
     }
@@ -180,7 +187,7 @@ impl<T: EventListener> Screen<T> {
     }
 
     /// Room in the history before it is full.
-    fn trim(&mut self) {
+    pub fn trim(&mut self) {
         // Before it is full: the next step may scroll many lines.
         if self.limit != 0 && self.term.history_size() + self.term.screen_lines() + STEP >= self.limit + SLACK {
             self.settle();
@@ -201,7 +208,7 @@ impl<T: EventListener> Screen<T> {
 
     /// Something that may write at the cursor, move it to the next line and
     /// scroll.
-    fn step(&mut self, act: impl FnOnce(&mut Term<T>)) {
+    pub fn step(&mut self, act: impl FnOnce(&mut Term<T>)) {
         let before = self.term.grid().cursor.point.line;
         self.touch();
         if self.term.grid().cursor.point.column <= 1 && let Some(lines) = &mut self.touched.lines {
@@ -247,7 +254,11 @@ impl<T: EventListener> Screen<T> {
 #[derive(Clone, Copy, PartialEq)]
 enum Text {
     Osc,
-    /// DCS, SOS, PM and APC. They end with ST only.
+    /// Sixel, among others. It and the rest end with ST only.
+    Dcs,
+    /// kitty's pictures.
+    Apc,
+    /// SOS and PM.
     Other,
 }
 
@@ -257,6 +268,12 @@ pub struct Stream {
     carry: Vec<u8>,
     string: Option<Text>,
     osc: Vec<u8>,
+    /// What there is of a picture.
+    long: Vec<u8>,
+    reader: Reader,
+    /// All of one has come: `feed` stops so that it can be unpacked while
+    /// the window goes on.
+    pub picture: Option<Request>,
     /// For REP, which repeats it.
     last: Option<char>,
     /// The program is drawing: show nothing until it is done, or until then.
@@ -280,7 +297,7 @@ enum End {
 impl Stream {
     pub fn new() -> Self {
         Self {
-            vte: Processor::new(), carry: Vec::new(), string: None, osc: Vec::new(), last: None, sync: None, done: false,
+            vte: Processor::new(), carry: Vec::new(), string: None, osc: Vec::new(), long: Vec::new(), reader: Reader::default(), picture: None, last: None, sync: None, done: false,
             tell_size: false, tell_theme: false,
         }
     }
@@ -288,7 +305,7 @@ impl Stream {
     /// Carries out the bytes, up to the end of a synchronized update. Returns
     /// how many it took.
     pub fn feed<T: EventListener>(&mut self, screen: &mut Screen<T>, bytes: &[u8], mut on: impl FnMut(&mut Screen<T>, Piece)) -> usize {
-        self.done = false;
+        (self.done, self.picture) = (false, None);
         if self.carry.is_empty() {
             return self.run(screen, bytes, &mut on);
         }
@@ -305,11 +322,19 @@ impl Stream {
         while at < bytes.len() {
             let rest = &bytes[at..];
             if self.string.is_some() {
+                let large = matches!(self.string, Some(Text::Dcs | Text::Apc));
                 let (used, ended) = self.string(screen, rest);
                 at += used;
+                if large {
+                    // Not text: nobody needs to be told.
+                    told = at;
+                }
                 if ended.is_none() {
                     self.carry.push(0x1b);
                     break;
+                }
+                if self.picture.is_some() {
+                    return at;
                 }
                 if ended == Some(true) && let Some(piece) = self.ours() {
                     on(screen, Piece::Bytes(&bytes[told..at]));
@@ -355,13 +380,24 @@ impl Stream {
                     End::At(n) => {
                         let sequence = &rest[..n];
                         at += n;
-                        match sequence[1] {
-                            b']' | b'P' | b'X' | b'^' | b'_' if n == 2 => {
-                                self.string = Some(if sequence[1] == b']' { Text::Osc } else { Text::Other });
+                        let kind = kind(sequence).unwrap_or(1);
+                        match sequence[kind] {
+                            b']' | b'P' | b'X' | b'^' | b'_' if n == kind + 1 => {
+                                self.string = Some(match sequence[kind] {
+                                    b']' => Text::Osc,
+                                    b'P' => Text::Dcs,
+                                    b'_' => Text::Apc,
+                                    _ => Text::Other,
+                                });
                                 self.osc.clear();
+                                self.long.clear();
+                                if matches!(self.string, Some(Text::Dcs | Text::Apc)) {
+                                    on(screen, Piece::Bytes(&bytes[told..at - n]));
+                                    told = at;
+                                }
                                 self.other(screen, sequence);
                             }
-                            b'[' => {
+                            b'[' if kind == 1 => {
                                 if let Some(piece) = self.csi(screen, sequence) {
                                     on(screen, Piece::Bytes(&bytes[told..at]));
                                     told = at;
@@ -376,6 +412,7 @@ impl Stream {
                                     (self.sync, self.tell_size, self.tell_theme) = (None, false, false);
                                     screen.margins = false;
                                     screen.blocks.clear();
+                                    screen.pictures.clear();
                                 }
                                 self.other(screen, sequence);
                             }
@@ -473,7 +510,13 @@ impl Stream {
         if osc && self.osc.len() < MAX_OSC {
             self.osc.extend_from_slice(&inside[..inside.len().min(MAX_OSC - self.osc.len())]);
         }
-        self.other(screen, inside);
+        match self.string {
+            // vte would only throw them away.
+            Some(Text::Dcs) if self.long.len() < MAX_LONG && is_sixel(&self.long) => self.long.extend_from_slice(inside),
+            Some(Text::Apc) if self.long.len() < MAX_LONG && self.long.first().is_none_or(|b| *b == b'G') => self.long.extend_from_slice(inside),
+            Some(Text::Dcs | Text::Apc) => {}
+            _ => self.other(screen, inside),
+        }
         let Some(end) = end else { return (bytes.len(), Some(false)) };
         let after = match (bytes[end], bytes.get(end + 1)) {
             (0x1b, None) => return (end, None),
@@ -482,18 +525,30 @@ impl Stream {
             // It ends here all the same, but it is no sequence of ours.
             (0x1b, _) => {
                 self.osc.clear();
+                self.long.clear();
                 0
             }
             _ => {
                 self.osc.clear();
+                self.long.clear();
                 1
             }
         };
+        let whole = !self.long.is_empty() && self.long.len() < MAX_LONG;
+        match self.string {
+            Some(Text::Dcs) if whole => self.picture = Reader::sixel(std::mem::take(&mut self.long)),
+            Some(Text::Apc) if whole && self.long[0] == b'G' => {
+                self.picture = self.reader.graphics(&self.long[1..]);
+                self.long.clear();
+            }
+            _ => self.long = Vec::new(),
+        }
+        let drawn = matches!(self.string, Some(Text::Other)) || self.picture.is_some();
         self.string = None;
         // Those that say what is where, not what it looks like: titles,
         // links, notifications, the shell's marks.
         let kind = self.osc.split(|b| *b == b';').next().unwrap_or_default();
-        screen.touched.all |= !osc || !matches!(kind, b"0" | b"1" | b"2" | b"7" | b"8" | b"9" | b"52" | b"99" | b"133" | b"777");
+        screen.touched.all |= drawn || osc && !matches!(kind, b"0" | b"1" | b"2" | b"7" | b"8" | b"9" | b"52" | b"99" | b"133" | b"777");
         self.other(screen, if bytes[end] == 0x1b { b"\x1b\\" } else { &bytes[end..=end] });
         (end + after, Some(true))
     }
@@ -509,6 +564,7 @@ impl Stream {
         let away = screen.alternate();
         if !away && let [0x1b, b'[', b'?', .., b'h'] = bytes && !harmless(bytes) {
             screen.under = Some((blocks::places(screen), false));
+            screen.pictures.clear_other();
         }
         self.vte.advance(&mut screen.term, bytes);
         if self.vte.sync_timeout().pending_timeout() {
@@ -549,6 +605,13 @@ impl Stream {
                 2 => term.clear_line(LineClearMode::All),
                 _ => {}
             },
+            b'J' if numbers.all()[0] == 2 => {
+                self.other(screen, sequence);
+                screen.cleared();
+            }
+            b't' if body == b"16" => return Some(Piece::TellCell),
+            // DA1: a VT220 with sixel and colours.
+            b'c' if matches!(body, b"" | b"0") => return Some(Piece::Reply("\x1b[?62;4;22c".into())),
             b'J' if numbers.all()[0] == 0 => {
                 term.clear_screen(ClearMode::Below);
                 let last = screen.id(screen.bottommost_line());
@@ -573,6 +636,17 @@ impl Stream {
 
     fn rare<T: EventListener>(&mut self, screen: &mut Screen<T>, sequence: &[u8], body: &[u8], action: u8) -> Option<Piece<'static>> {
         match (body, action) {
+            // XTSMGRAPHICS: how many colours sixel can have, and how large it
+            // can be.
+            ([b'?', numbers @ ..], b'S') => {
+                let all = Numbers::read(numbers)?;
+                let answer = match (all.or(0, 0), all.or(1, 0)) {
+                    (1, 1..=4) => "\x1b[?1;0;256S",
+                    (2, 1 | 4) => "\x1b[?2;0;10000;10000S",
+                    (kind, _) => return Some(Piece::Reply(format!("\x1b[?{kind};1S").into())),
+                };
+                return Some(Piece::Reply(answer.into()));
+            }
             (b">" | b">0", b'q') => {
                 return Some(Piece::Reply(concat!("\x1bP>|ai-terminal ", env!("CARGO_PKG_VERSION"), "\x1b\\").into()));
             }
@@ -718,15 +792,21 @@ fn harmless(sequence: &[u8]) -> bool {
     }
 }
 
+/// Where the byte is that says what kind of sequence it is: control characters
+/// may come before it.
+fn kind(bytes: &[u8]) -> Option<usize> {
+    (1..bytes.len()).find(|i| (0x20..0x7f).contains(&bytes[*i]) || matches!(bytes[*i], 0x18 | 0x1a | 0x1b))
+}
+
 fn end(bytes: &[u8]) -> End {
-    let from = match bytes.get(1) {
-        None => return End::Open,
+    let Some(at) = kind(bytes) else { return End::Open };
+    let from = match bytes[at] {
         // Inside a string there are other rules.
-        Some(b']' | b'P' | b'X' | b'^' | b'_') => return End::At(2),
-        Some(b'[') => 2,
-        Some(_) => 1,
+        b']' | b'P' | b'X' | b'^' | b'_' => return End::At(at + 1),
+        b'[' => at + 1,
+        _ => at,
     };
-    let last = if from == 2 { 0x40..=0x7e } else { 0x30..=0x7e };
+    let last = if from > at { 0x40..=0x7e } else { 0x30..=0x7e };
     for (i, b) in bytes.iter().enumerate().skip(from) {
         match b {
             0x1b => return End::Cut(i),
@@ -925,6 +1005,7 @@ pub mod tests {
             }
             1 => vec![dice.roll(256) as u8],
             2 => format!("\x1b[{}m", dice.roll(110)).into_bytes(),
+            3 if dice.roll(2) == 0 => b"\x1b\n[31mq\x1b\x07]0;x\x07r\x1b\r\n(0s\x1b\x7f_t\x1b\\u\x1b\x01\x18v".to_vec(),
             3 => b"\x1b[3\x1b[1mx\x1b[\x0a1Cy\x1b[2\x18z\x1b]0;half\x1b[1mk\xc3(\xe2\x82".to_vec(),
             _ => PARTS[if dice.roll(30) == 0 { dice.roll(40) } else { dice.roll(38) }].as_bytes().to_vec(),
         }

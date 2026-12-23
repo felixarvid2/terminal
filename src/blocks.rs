@@ -108,8 +108,13 @@ impl Blocks {
 /// into the line.
 type Place = (usize, usize);
 
-/// Where the prompt, the command line, the output and its last row are.
-pub type Places = Vec<[Option<Place>; 4]>;
+/// Where everything that belongs to the text is.
+#[derive(Default)]
+pub struct Places {
+    /// The prompt, the command line, the output and its last row.
+    blocks: Vec<[Option<Place>; 4]>,
+    pictures: Vec<Option<Place>>,
+}
 
 fn wraps<T>(term: &Term<T>, line: i32) -> bool {
     term.grid()[Line(line)][term.last_column()].flags.contains(Flags::WRAPLINE)
@@ -135,10 +140,10 @@ pub fn resize<T: EventListener, D: Dimensions>(screen: &mut Screen<T>, size: D) 
     }
 }
 
-/// Where the blocks are, in terms that another size does not change.
+/// Where the blocks and the pictures are, in terms that another size does not change.
 pub fn places<T: EventListener>(screen: &Screen<T>) -> Places {
-    if screen.blocks.0.is_empty() {
-        return Vec::new();
+    if screen.blocks.0.is_empty() && screen.pictures.starts().next().is_none() {
+        return Places::default();
     }
     let columns = screen.columns();
     let first_rows: Vec<i32> = starts(&screen.term).collect();
@@ -151,11 +156,14 @@ pub fn places<T: EventListener>(screen: &Screen<T>) -> Places {
         let last = b.end.and_then(|e| place(e.checked_sub(1)?, columns - 1));
         [place(b.prompt, 0), b.input.and_then(|(l, c)| place(l, c)), b.output.and_then(|l| place(l, 0)), last]
     };
-    screen.blocks.0.iter().map(of).collect()
+    Places { blocks: screen.blocks.0.iter().map(of).collect(), pictures: screen.pictures.starts().map(|l| place(l, 0)).collect() }
 }
 
-/// The blocks to their places.
+/// The blocks and the pictures to their places.
 pub fn put<T: EventListener>(screen: &mut Screen<T>, places: Places) {
+    if places.blocks.is_empty() && places.pictures.is_empty() {
+        return;
+    }
     let columns = screen.columns();
     let first_rows: Vec<i32> = starts(&screen.term).collect();
     let find = |place: Option<Place>| {
@@ -166,15 +174,18 @@ pub fn put<T: EventListener>(screen: &mut Screen<T>, places: Places) {
         Some((screen.id(Line(row)), offset % columns))
     };
     // What has left the history: before everything.
-    let found: Vec<_> = places.into_iter().map(|p| p.map(|p| find(p).unwrap_or((0, 0)))).collect();
+    let lines: Vec<_> = places.pictures.into_iter().map(|p| find(p).map_or(i64::MIN / 2, |(line, _)| line as i64)).collect();
+    let found: Vec<_> = places.blocks.into_iter().map(|p| p.map(|p| find(p).unwrap_or((0, 0)))).collect();
     for (b, [prompt, input, output, last]) in screen.blocks.0.iter_mut().zip(found) {
         b.prompt = prompt.0;
         b.input = b.input.map(|_| input);
         b.output = b.output.map(|_| output.0);
         b.end = b.end.map(|_| last.0 + 1);
     }
+    screen.pictures.lines().zip(lines).for_each(|(l, new)| *l = new);
     let oldest = screen.id(screen.topmost_line());
     screen.blocks.0.retain(|b| b.prompt >= oldest);
+    screen.pictures.forget_before(oldest);
 }
 
 /// What a command printed.

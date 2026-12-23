@@ -21,6 +21,7 @@ mod layout;
 mod marks;
 mod palette;
 mod panel;
+mod pictures;
 mod search;
 mod session;
 mod shell;

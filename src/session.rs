@@ -520,6 +520,13 @@ impl Worker {
         while !rest.is_empty() {
             // The window waits for as long as this takes.
             let n = self.turn(&rest[..rest.len().min(TURN)]);
+            if let Some(request) = self.stream.picture.take() {
+                // The window goes on while this is unpacked.
+                let ready = request.unpack();
+                let size = *self.shared.size.lock().unwrap();
+                let answer = self.term.lock().picture(ready, (size.cell_width, size.cell_height));
+                answer.into_iter().for_each(|a| self.shared.send(Msg::Write(a.into_bytes().into())));
+            }
             rest = &rest[n..];
             if self.stream.sync.is_none() {
                 self.wake();
@@ -600,6 +607,10 @@ impl Worker {
                 Cow::Borrowed(t) => t.as_bytes().into(),
                 Cow::Owned(t) => t.into_bytes().into(),
             })),
+            Piece::TellCell => {
+                let size = *self.shared.size.lock().unwrap();
+                self.shared.send(Msg::Write(format!("\x1b[6;{};{}t", size.cell_height, size.cell_width).into_bytes().into()));
+            }
             Piece::TellSize => {
                 let size = *self.shared.size.lock().unwrap();
                 self.shared.send(Msg::Write(size_report(size).into_bytes().into()));

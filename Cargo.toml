@@ -13,6 +13,10 @@ publish = false
 alacritty_terminal = "0.26"
 bytemuck = { version = "1", features = ["derive"] }
 copypasta = "0.10"
+# Pictures in the terminal come as base64, PNG and zlib.
+base64 = "0.22"
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+png = "0.18"
 # Shaping, font fallback and emoji.
 cosmic-text = "0.19"
 futures = { version = "0.3", default-features = false, features = ["std"] }
