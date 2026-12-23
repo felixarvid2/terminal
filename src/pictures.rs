@@ -1139,7 +1139,7 @@ mod tests {
         assert!(t.write("\x1b_Ga=p,I=13\x1b\\").contains("i=2147483649,I=13;OK"));
         // What nobody understands is no answer, and no text.
         assert_eq!(t.write("\x1b_Gwhat;is\x1b\\\x1b_other\x1b\\\x1bPnothing\x1b\\"), "");
-        assert_eq!(t.write("\x1b[?1;1;0S\x1b[?2;1S\x1b[?3;1S"), "\x1b[?1;0;256S\x1b[?2;0;10000;10000S\x1b[?3;1S");
+        assert_eq!(t.write("\x1b[?1;1;0S\x1b[?2;1S\x1b[?3;1S"), "\x1b[?1;0;256S\x1b[?2;0;5000;5000S\x1b[?3;1S");
         assert!(!t.told.iter().any(|b| b"AGow".contains(b)), "{:?}", t.told.escape_ascii().to_string());
     }
 

@@ -658,7 +658,7 @@ impl Stream {
                 let all = Numbers::read(numbers)?;
                 let answer = match (all.or(0, 0), all.or(1, 0)) {
                     (1, 1..=4) => "\x1b[?1;0;256S",
-                    (2, 1 | 4) => "\x1b[?2;0;10000;10000S",
+                    (2, 1 | 4) => "\x1b[?2;0;5000;5000S",
                     (kind, _) => return Some(Piece::Reply(format!("\x1b[?{kind};1S").into())),
                 };
                 return Some(Piece::Reply(answer.into()));
