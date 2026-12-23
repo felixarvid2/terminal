@@ -1,6 +1,6 @@
 [package]
 name = "ai-terminal"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 description = "GPU-drawn terminal for AI-native LFS: the system's AI agent explains errors and suggests commands"
@@ -13,13 +13,17 @@ publish = false
 alacritty_terminal = "0.26"
 bytemuck = { version = "1", features = ["derive"] }
 copypasta = "0.10"
+# Pictures in the terminal come as base64, PNG and zlib.
+base64 = "0.22"
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+png = "0.18"
 # Shaping, font fallback and emoji.
 cosmic-text = "0.19"
 futures = { version = "0.3", default-features = false, features = ["std"] }
 pollster = "0.4"
 regex = "1"
 polling = "3"
-rustix = { version = "1", features = ["fs", "process", "termios"] }
+rustix = { version = "1", features = ["fs", "process", "termios", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
@@ -30,6 +34,8 @@ winit = { version = "0.30", default-features = false, features = ["rwh_06", "way
 # Vector icons and powerline glyphs, rasterized from SVG paths.
 zeno = "0.3"
 unicode-script = "0.5"
+# As alacritty_terminal measures characters.
+unicode-width = "0.2"
 
 [profile.release]
 opt-level = 3

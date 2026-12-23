@@ -6,13 +6,10 @@
 //!   OSC 133;C   the command runs (cmdline=… is what was typed)
 //!   OSC 133;D;N the command ended with exit status N
 //!
-//! alacritty_terminal skips these sequences, so the bytes from the PTY pass
-//! through `Scanner` on their way to it.
+//! stream.rs finds them among the bytes from the PTY.
 
 use alacritty_terminal::vte::{Params, Parser, Perform};
 
-/// Longer sequences than this are not ours (inline images and the like).
-const MAX_OSC: usize = 32 * 1024;
 const HEAD: usize = 16 * 1024;
 const TAIL: usize = 64 * 1024;
 
@@ -27,84 +24,9 @@ pub enum Mark {
     CommandEnd { status: Option<i32> },
 }
 
-#[derive(Debug, PartialEq)]
-pub enum Piece<'a> {
-    Bytes(&'a [u8]),
-    Mark(Mark),
-}
-
-#[derive(Default, Clone, Copy, PartialEq)]
-enum State {
-    #[default]
-    Ground,
-    Escape,
-    Osc,
-    OscEscape,
-}
-
-/// Finds OSC 133 in a byte stream cut anywhere. Every byte is passed on, in
-/// order; a mark comes right after the bytes of its sequence.
-#[derive(Default)]
-pub struct Scanner {
-    state: State,
-    osc: Vec<u8>,
-}
-
-impl Scanner {
-    pub fn feed(&mut self, bytes: &[u8], mut out: impl FnMut(Piece)) {
-        let mut from = 0;
-        for (i, &b) in bytes.iter().enumerate() {
-            let mut done = false;
-            self.state = match (self.state, b) {
-                (State::Ground, 0x1b) => State::Escape,
-                (State::Ground, _) => State::Ground,
-                (State::Escape, b']') => {
-                    self.osc.clear();
-                    State::Osc
-                }
-                (State::Escape, 0x1b) => State::Escape,
-                (State::Escape, _) => State::Ground,
-                (State::Osc, 0x07) => {
-                    done = true;
-                    State::Ground
-                }
-                (State::Osc, 0x1b) => State::OscEscape,
-                // CAN and SUB abort a sequence.
-                (State::Osc, 0x18 | 0x1a) => State::Ground,
-                (State::Osc, _) => {
-                    if self.osc.len() < MAX_OSC {
-                        self.osc.push(b);
-                    }
-                    State::Osc
-                }
-                (State::OscEscape, b'\\') => {
-                    done = true;
-                    State::Ground
-                }
-                (State::OscEscape, b']') => {
-                    self.osc.clear();
-                    State::Osc
-                }
-                (State::OscEscape, 0x1b) => State::Escape,
-                (State::OscEscape, _) => State::Ground,
-            };
-            if done && let Some(mark) = parse(&self.osc) {
-                out(Piece::Bytes(&bytes[from..=i]));
-                out(Piece::Mark(mark));
-                from = i + 1;
-            }
-        }
-        if from < bytes.len() {
-            out(Piece::Bytes(&bytes[from..]));
-        }
-    }
-}
-
-fn parse(osc: &[u8]) -> Option<Mark> {
-    if osc.len() >= MAX_OSC {
-        return None;
-    }
-    let text = String::from_utf8_lossy(osc.strip_prefix(b"133;")?);
+/// What follows "133;".
+pub fn parse(osc: &[u8]) -> Option<Mark> {
+    let text = String::from_utf8_lossy(osc);
     let mut parts = text.split(';');
     match parts.next()? {
         "A" => Some(Mark::PromptStart),
@@ -286,60 +208,13 @@ impl Perform for Page {
 mod tests {
     use super::*;
 
-    fn run(chunks: &[&[u8]]) -> (Vec<u8>, Vec<Mark>) {
-        let (mut bytes, mut marks) = (Vec::new(), Vec::new());
-        let mut s = Scanner::default();
-        for c in chunks {
-            s.feed(c, |p| match p {
-                Piece::Bytes(b) => bytes.extend_from_slice(b),
-                Piece::Mark(m) => marks.push(m),
-            });
-        }
-        (bytes, marks)
-    }
-
     #[test]
-    fn finds_marks_and_passes_every_byte_on() {
-        let input: &[u8] = b"\x1b]133;A\x07$ \x1b]133;B\x1b\\ls\r\n\x1b]133;C;cmdline=ls%20-l%3B;unsure=1\x07x\x1b]133;D;2\x07";
-        let expected = vec![
-            Mark::PromptStart,
-            Mark::PromptEnd,
-            Mark::CommandStart { command: Some("ls -l;".into()), unsure: true },
-            Mark::CommandEnd { status: Some(2) },
-        ];
-        let (bytes, marks) = run(&[input]);
-        assert_eq!(bytes, input);
-        assert_eq!(marks, expected);
-        // Cut at every possible place.
-        for i in 0..input.len() {
-            let (bytes, marks) = run(&[&input[..i], &input[i..]]);
-            assert_eq!(bytes, input, "cut at {i}");
-            assert_eq!(marks, expected, "cut at {i}");
-        }
-    }
-
-    #[test]
-    fn output_belongs_between_the_marks() {
-        let mut s = Scanner::default();
-        let mut seen = Vec::new();
-        s.feed(b"\x1b]133;C\x07out\x1b]133;D;0\x07", |p| {
-            seen.push(match p {
-                Piece::Bytes(b) => String::from_utf8_lossy(b).into_owned(),
-                Piece::Mark(m) => format!("{m:?}"),
-            });
-        });
-        assert_eq!(seen.len(), 4);
-        assert_eq!(seen[2], "out\x1b]133;D;0\x07");
-    }
-
-    #[test]
-    fn other_sequences_are_no_marks() {
-        let (_, marks) = run(&[b"\x1b]0;title\x07\x1b]133;Z\x07\x1b]8;;http://x\x1b\\\x1b[31m]133;A\x07"]);
-        assert!(marks.is_empty());
-        let mut long = b"\x1b]133;C;cmdline=".to_vec();
-        long.extend(std::iter::repeat_n(b'a', MAX_OSC));
-        long.push(7);
-        assert!(run(&[&long]).1.is_empty());
+    fn marks_are_understood() {
+        assert_eq!(parse(b"A;cl=line"), Some(Mark::PromptStart));
+        assert_eq!(parse(b"B"), Some(Mark::PromptEnd));
+        assert_eq!(parse(b"C;cmdline=ls%20-l%3B;unsure=1"), Some(Mark::CommandStart { command: Some("ls -l;".into()), unsure: true }));
+        assert_eq!(parse(b"D;2"), Some(Mark::CommandEnd { status: Some(2) }));
+        assert_eq!(parse(b"Z"), None);
     }
 
     #[test]

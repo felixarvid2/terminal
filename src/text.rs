@@ -2,7 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    hash::{Hash, Hasher},
+    hash::{BuildHasherDefault, Hash, Hasher},
     rc::Rc,
 };
 
@@ -122,13 +122,37 @@ pub struct Cell {
 /// A glyph, and how far from the cell's corner its origin is.
 type Placed = (Sprite, f32, f32);
 
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct CellKey {
-    c: char,
-    more: Vec<char>,
-    bold: bool,
-    italic: bool,
-    wide: bool,
+/// How a cell's character is drawn. These bits together with the character
+/// are where its glyph is found.
+pub const BOLD: u8 = 1;
+pub const ITALIC: u8 = 2;
+pub const WIDE: u8 = 4;
+
+/// The glyph of a cell, ready for the card.
+#[derive(Clone)]
+pub struct Glyph {
+    pub uv: [u16; 4],
+    pub offset: [i16; 2],
+    /// As in `gfx::Cell`.
+    pub kind: u32,
+    /// The few that consist of several.
+    pub more: Rc<[Placed]>,
+}
+
+/// Characters are their own hash, more or less.
+#[derive(Default)]
+struct Mix(u64);
+
+impl Hasher for Mix {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        bytes.iter().for_each(|b| self.write_u32((*b).into()));
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(n)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -176,19 +200,48 @@ pub struct Text {
     swash: SwashCache,
     atlas: Atlas,
     glyphs: HashMap<CacheKey, Option<Sprite>>,
-    cells: HashMap<CellKey, Rc<[Placed]>>,
+    /// Of ASCII, in all four styles.
+    ascii: Vec<Option<Glyph>>,
+    cells: HashMap<u32, Glyph, BuildHasherDefault<Mix>>,
+    /// Those with accents and the like of their own.
+    composed: HashMap<(u32, Vec<char>), Glyph>,
+    /// Another one when all glyphs have moved.
+    pub generation: u64,
     icons: HashMap<(Icon, u32), Option<Sprite>>,
     layouts: HashMap<u64, (Rc<Layout>, u64)>,
     frame: u64,
     family: String,
     /// The characters in the font of the window, of the terminal, and of symbols.
     known: [HashSet<char>; 3],
+    /// Only the fonts in the program are there so far.
+    partial: bool,
+    /// Something was drawn that they do not have.
+    lacking: bool,
     size: f32,
     pub cell: Cell,
 }
 
-impl Text {
-    pub fn new(font: &config::Font, scale: f32) -> Self {
+/// The installed fonts. Finding them takes a while, and can be done while
+/// something else is.
+pub struct Fonts {
+    system: FontSystem,
+    family: String,
+    known: [HashSet<char>; 3],
+    partial: bool,
+}
+
+impl Fonts {
+    /// Those in the program, which are there at once. Enough to begin with,
+    /// unless the terminal is to have another font.
+    pub fn own(font: &config::Font) -> Option<Self> {
+        (font.family == config::Font::default().family).then(|| Self::with(font, true))
+    }
+
+    pub fn find(font: &config::Font) -> Self {
+        Self::with(font, false)
+    }
+
+    fn with(font: &config::Font, partial: bool) -> Self {
         let mut db = fontdb::Database::new();
         for data in [
             &include_bytes!("../assets/fonts/UbuntuSans.ttf")[..],
@@ -199,24 +252,43 @@ impl Text {
         ] {
             db.load_font_source(fontdb::Source::Binary(std::sync::Arc::new(data)));
         }
-        db.load_system_fonts();
+        if !partial {
+            let own = db.len();
+            db.load_system_fonts();
+            // Not another version of the same, or the text might change when
+            // the system's fonts have been found.
+            let ours = |f: &fontdb::FaceInfo| f.families.iter().any(|(n, _)| *n == UI || *n == config::Font::default().family);
+            let others: Vec<_> = db.faces().skip(own).filter(|f| ours(f)).map(|f| f.id).collect();
+            others.into_iter().for_each(|id| db.remove_face(id));
+        }
         let locale = std::env::var("LANG").unwrap_or_default();
         let locale = locale.split('.').next().unwrap_or("").replace('_', "-");
         let locale = if locale.len() < 2 { "en-US".to_string() } else { locale };
         let installed = db.faces().any(|f| f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(&font.family)));
         let family = if installed { font.family.clone() } else { config::Font::default().family };
         let known = [UI, &family, SYMBOLS].map(|name| characters(&db, name));
+        Self { system: FontSystem::new_with_locale_and_db_and_fallback(locale, db, Fallbacks), family, known, partial }
+    }
+}
+
+impl Text {
+    pub fn new(fonts: Fonts, font: &config::Font, scale: f32) -> Self {
         let mut text = Self {
-            fonts: FontSystem::new_with_locale_and_db_and_fallback(locale, db, Fallbacks),
+            fonts: fonts.system,
             swash: SwashCache::new(),
             atlas: Atlas::new(),
             glyphs: HashMap::new(),
-            cells: HashMap::new(),
+            ascii: vec![None; 4 * 128],
+            cells: HashMap::default(),
+            composed: HashMap::new(),
+            generation: 0,
             icons: HashMap::new(),
             layouts: HashMap::new(),
             frame: 0,
-            family,
-            known,
+            family: fonts.family,
+            known: fonts.known,
+            partial: fonts.partial,
+            lacking: false,
             size: 0.0,
             cell: Cell::default(),
         };
@@ -224,11 +296,32 @@ impl Text {
         text
     }
 
+    /// The system's fonts have been found. True: something has to be drawn
+    /// again. The fonts in the program keep their numbers, and their glyphs.
+    pub fn complete(&mut self, fonts: Fonts) -> bool {
+        if !self.partial || fonts.family != self.family {
+            return false;
+        }
+        (self.fonts, self.known, self.partial) = (fonts.system, fonts.known, false);
+        if self.lacking {
+            self.forget_cells();
+            self.layouts.clear();
+        }
+        std::mem::take(&mut self.lacking)
+    }
+
     /// The terminal's font size, in pixels.
     pub fn set_size(&mut self, size: f32, line_height: f32) {
         self.size = size;
         self.cell = self.measure(size, line_height);
+        self.forget_cells();
+    }
+
+    fn forget_cells(&mut self) {
+        self.ascii.fill(None);
         self.cells.clear();
+        self.composed.clear();
+        self.generation += 1;
     }
 
     fn measure(&mut self, size: f32, line_height: f32) -> Cell {
@@ -269,7 +362,7 @@ impl Text {
     pub fn reset(&mut self) {
         self.atlas = Atlas::new();
         self.glyphs.clear();
-        self.cells.clear();
+        self.forget_cells();
         self.icons.clear();
     }
 
@@ -294,6 +387,7 @@ impl Text {
         b.set_wrap(Wrap::None);
         let own = Attrs::new().family(Family::Name(family)).weight(Weight(weight)).style(if italic { Style::Italic } else { Style::Normal });
         let parts = if family == EMOJI { vec![(text, Pick::Own)] } else { split(text, &self.known[1], &self.known[2]) };
+        self.lacking |= self.partial && (family == EMOJI || parts.iter().any(|(_, p)| lacks(*p)));
         b.set_rich_text(parts.into_iter().map(|(t, pick)| (t, attributes(&own, pick))), &own, Shaping::Advanced, None);
         b.shape_until_scroll(&mut self.fonts, false);
         b
@@ -328,42 +422,63 @@ impl Text {
         sprite
     }
 
-    /// Draw the character of a cell whose upper left corner is at x, y.
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw_cell(&mut self, scene: &mut Scene, x: f32, y: f32, c: char, more: &[char], bold: bool, italic: bool, wide: bool, color: Rgba) {
-        let key = CellKey { c, more: more.to_vec(), bold, italic, wide };
-        let glyphs = match self.cells.get(&key) {
-            Some(g) => g.clone(),
-            None => {
-                let g: Rc<[_]> = self.shape_cell(&key).into();
-                self.cells.insert(key, g.clone());
-                g
+    /// The glyph of a cell. `more`: what stands on or under the character.
+    pub fn cell_glyph(&mut self, c: char, more: &[char], style: u8) -> &Glyph {
+        let key = c as u32 | u32::from(style) << 21;
+        if !more.is_empty() {
+            let key = (key, more.to_vec());
+            if !self.composed.contains_key(&key) {
+                let g = self.make_glyph(c, more, style);
+                self.composed.insert(key.clone(), g);
             }
-        };
-        for (sprite, dx, dy) in glyphs.iter() {
-            scene.sprite(sprite, x + dx, y + dy, color);
+            return &self.composed[&key];
         }
+        if c.is_ascii() && style & WIDE == 0 {
+            let i = usize::from(style) << 7 | c as usize;
+            if self.ascii[i].is_none() {
+                self.ascii[i] = Some(self.make_glyph(c, more, style));
+            }
+            return self.ascii[i].as_ref().unwrap();
+        }
+        if !self.cells.contains_key(&key) {
+            let g = self.make_glyph(c, more, style);
+            self.cells.insert(key, g);
+        }
+        &self.cells[&key]
     }
 
-    fn shape_cell(&mut self, key: &CellKey) -> Vec<Placed> {
+    fn make_glyph(&mut self, c: char, more: &[char], style: u8) -> Glyph {
+        let placed = self.shape_cell(c, more, style);
+        let mut out = Glyph { uv: [0; 4], offset: [0; 2], kind: 0, more: [].into() };
+        if let Some((s, dx, dy)) = placed.first() {
+            out.uv = s.uv.map(|v| v as u16);
+            out.offset = [(dx + s.left) as i16, (dy - s.top) as i16];
+            out.kind = if s.color { 2 } else { 1 };
+            out.more = placed[1..].into();
+        }
+        out
+    }
+
+    fn shape_cell(&mut self, c: char, more: &[char], style: u8) -> Vec<Placed> {
         let cell = self.cell;
-        if let Some(g) = custom_glyphs::draw(key.c, cell.w as usize, cell.h as usize) {
+        let (bold, italic, wide) = (style & BOLD != 0, style & ITALIC != 0, style & WIDE != 0);
+        if let Some(g) = custom_glyphs::draw(c, cell.w as usize, cell.h as usize) {
             return self.atlas.add(g.w as u32, g.h as u32, 0.0, 0.0, false, g.data).map(|s| (s, 0.0, 0.0)).into_iter().collect();
         }
-        let text: String = std::iter::once(key.c).chain(key.more.iter().copied()).collect();
+        let text: String = std::iter::once(c).chain(more.iter().copied()).collect();
         // Emoji that take two cells, or ask to be emoji, come in colour.
-        let emoji = key.more.contains(&'\u{fe0f}') || (key.wide && matches!(key.c, '\u{1f000}'..='\u{1faff}' | '\u{231a}'..='\u{2bff}'));
+        let emoji = more.contains(&'\u{fe0f}') || (wide && matches!(c, '\u{1f000}'..='\u{1faff}' | '\u{231a}'..='\u{2bff}'));
         let family = if emoji { EMOJI.to_string() } else { self.family.clone() };
-        let weight = if key.bold { 700 } else { 400 };
-        let room = cell.w * if key.wide { 2.0 } else { 1.0 };
+        let weight = if bold { 700 } else { 400 };
+        let room = cell.w * if wide { 2.0 } else { 1.0 };
         let mut size = self.size;
-        let mut buffer = self.shape(&text, &family, weight, key.italic, size);
+        let mut buffer = self.shape(&text, &family, weight, italic, size);
         let width = |b: &Buffer| b.layout_runs().map(|r| r.line_w).fold(0.0, f32::max);
         let w = width(&buffer);
         if w > room * 1.05 {
             // From another font, and wider than the cell.
             size *= room / w;
-            buffer = self.shape(&text, &family, weight, key.italic, size);
+            buffer = self.shape(&text, &family, weight, italic, size);
         }
         // Glyphs of the terminal's own font stand where the font puts them;
         // others are centered in their cells.
@@ -456,6 +571,7 @@ impl Text {
                 split(&s.text, &self.known[usize::from(s.mono)], &self.known[2]).into_iter().map(move |(t, pick)| (t, attributes(&own, pick)))
             })
             .collect();
+        self.lacking |= self.partial && spans.iter().any(|s| split(&s.text, &self.known[usize::from(s.mono)], &self.known[2]).iter().any(|(_, p)| lacks(*p)));
         b.set_rich_text(all, &Attrs::new().family(Family::Name(UI)), Shaping::Advanced, None);
         b.shape_until_scroll(&mut self.fonts, false);
         b
@@ -565,6 +681,11 @@ fn split<'a>(text: &'a str, own: &HashSet<char>, symbols: &HashSet<char>) -> Vec
     parts.into_iter().zip(ends).map(|((from, pick), to)| (&text[from..to], pick)).collect()
 }
 
+/// The program has no font for it.
+fn lacks(pick: Pick) -> bool {
+    matches!(pick, Pick::Emoji | Pick::Any)
+}
+
 fn attributes<'a>(own: &Attrs<'a>, pick: Pick) -> Attrs<'a> {
     let other = |own: &Attrs<'a>| own.clone().weight(Weight::NORMAL).style(Style::Normal);
     match pick {
@@ -579,17 +700,46 @@ fn attributes<'a>(own: &Attrs<'a>, pick: Pick) -> Attrs<'a> {
 mod tests {
     use super::*;
 
+    fn text(scale: f32) -> Text {
+        let font = config::Font::default();
+        Text::new(Fonts::find(&font), &font, scale)
+    }
+
+    #[test]
+    fn the_system_s_fonts_later() {
+        let font = config::Font::default();
+        let mut t = Text::new(Fonts::own(&font).unwrap(), &font, 1.25);
+        let mut all = text(1.25);
+        assert_eq!(t.cell.w, all.cell.w);
+        // The same glyphs from the same fonts, before and after.
+        let shapes = |t: &mut Text, s: &str| {
+            let b = t.shape(s, &font.family, 700, false, 18.0);
+            b.layout_runs().flat_map(|r| r.glyphs.iter().map(|g| (g.font_id, g.glyph_id, g.x.to_bits())).collect::<Vec<_>>()).collect::<Vec<_>>()
+        };
+        let known = "abc åäö ─ ● → ✓";
+        assert_eq!(shapes(&mut t, known), shapes(&mut all, known));
+        assert!(!t.lacking);
+        assert!(!t.complete(Fonts::find(&font)));
+        let mut t = Text::new(Fonts::own(&font).unwrap(), &font, 1.25);
+        t.cell_glyph('日', &[], WIDE);
+        let before = t.generation;
+        assert!(t.complete(Fonts::find(&font)));
+        assert!(t.generation > before);
+        assert_eq!(shapes(&mut t, "日本"), shapes(&mut all, "日本"));
+        assert!(Fonts::own(&config::Font { family: "Liberation Mono".into(), ..font.clone() }).is_none());
+    }
+
     #[test]
     fn cells_as_in_the_screenshot() {
         // 11 points at a scale of 1.25 gave cells of 10 by 22 pixels.
-        let t = Text::new(&config::Font::default(), 1.25);
+        let t = text(1.25);
         assert_eq!((t.cell.w, t.cell.h), (10.0, 22.0));
         assert!(t.cell.underline < t.cell.h && t.cell.underline > t.cell.baseline);
     }
 
     #[test]
     fn symbols_do_not_depend_on_the_system() {
-        let t = Text::new(&config::Font::default(), 1.0);
+        let t = text(1.0);
         let (own, symbols) = (&t.known[0], &t.known[2]);
         assert_eq!(split("✳ Ab", own, symbols), [("✳", Pick::Symbols), (" Ab", Pick::Own)]);
         assert_eq!(split("a✳\u{fe0f}日本", own, symbols), [("a", Pick::Own), ("✳\u{fe0f}", Pick::Emoji), ("日本", Pick::Any)]);
@@ -608,22 +758,21 @@ mod tests {
 
     #[test]
     fn a_full_atlas_starts_over() {
-        let mut t = Text::new(&config::Font::default(), 1.0);
-        let mut scene = Scene::new();
+        let mut t = text(1.0);
         t.set_size(200.0, 1.0);
+        let before = t.generation;
         for c in '!'..='~' {
-            t.draw_cell(&mut scene, 0.0, 0.0, c, &[], false, false, false, crate::theme::TEXT);
-            t.draw_cell(&mut scene, 0.0, 0.0, c, &[], true, false, false, crate::theme::TEXT);
-            t.draw_cell(&mut scene, 0.0, 0.0, c, &[], false, true, false, crate::theme::TEXT);
+            [0, BOLD, ITALIC].into_iter().for_each(|style| drop(t.cell_glyph(c, &[], style).clone()));
         }
         assert!(t.uploads().is_none());
-        t.draw_cell(&mut scene, 0.0, 0.0, 'a', &[], false, false, false, crate::theme::TEXT);
+        assert!(t.generation > before);
+        assert_eq!(t.cell_glyph('a', &[], 0).kind, 1);
         assert_eq!(t.uploads().unwrap().len(), 1);
     }
 
     #[test]
     fn layouts() {
-        let mut t = Text::new(&config::Font::default(), 1.0);
+        let mut t = text(1.0);
         let long = [Span::new("ett två tre fyra fem sex sju åtta nio tio", crate::theme::TEXT)];
         let free = t.layout(&long, 15.0, 20.0, Fit::Free);
         let cut = t.layout(&long, 15.0, 20.0, Fit::Cut(100.0));

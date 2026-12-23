@@ -51,7 +51,7 @@ Architecture: $arch
 Maintainer: felixarvid2 <felixarvid2@users.noreply.github.com>
 Installed-Size: $(du -sk --exclude=DEBIAN "$root" | cut -f1)
 Depends: $linked, $opened
-Recommends: fonts-noto-color-emoji, mesa-vulkan-drivers | vulkan-icd, xdg-utils
+Recommends: fonts-noto-color-emoji, less, libnotify-bin, mesa-vulkan-drivers | vulkan-icd, xdg-utils
 Section: x11
 Priority: optional
 Homepage: https://github.com/felixarvid2/terminal

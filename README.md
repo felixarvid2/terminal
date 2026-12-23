@@ -55,31 +55,57 @@ I LFS byggs den med `lpkg`, se [packaging/lfs](packaging/lfs/README.md).
 
 | Kortkommando | Gör |
 | --- | --- |
+| Ctrl+Shift+P | Alla kommandon, att söka bland |
 | Ctrl+Shift+E | Förklara det markerade, senaste felet eller skärmen |
 | Ctrl+Shift+A | Agenten |
 | Ctrl+Shift+T / N | Ny flik / nytt fönster |
-| Ctrl+Shift+W / Q | Stäng fliken / fönstret |
+| Ctrl+Shift+D / Ctrl+Shift+Alt+D | Dela: ny ruta till höger / under |
+| Ctrl+Shift+pil | Gå mellan rutorna; med Alt flyttas kanten |
+| Ctrl+Shift+Z | Visa bara en ruta, eller alla igen |
+| Ctrl+Shift+W / Q | Stäng rutan eller fliken / fönstret |
+| Ctrl+Shift+Alt+T | Öppna en stängd flik igen |
 | Ctrl+PgUp / PgDn, Alt+1 … 9 | Byt flik |
 | Ctrl+Shift+O | Översikt över flikarna |
 | Ctrl+Shift+C / V | Kopiera / klistra in |
-| Ctrl+Shift+F | Sök |
+| Ctrl+Shift+Alt+C | Kopiera det senaste kommandots utskrift |
+| Ctrl+Shift+F | Sök, även med reguljära uttryck |
+| Ctrl+Shift+Mellanslag | Välj en länk, sökväg, hash eller adress med tangenterna |
+| Alt+PgUp / PgDn | Föregående / nästa kommando |
+| Ctrl+Shift+H | Visa allt i `$PAGER` |
+| Ctrl+Shift+K | Rensa skärmen och historiken |
 | Shift+PgUp / PgDn | Bläddra |
 | Ctrl++ / - / 0 | Textens storlek |
 | Ctrl+klick | Öppna en länk |
-| Alt+dra | Markera ett block |
+| Alt+klick / dra | Flytta markören på kommandoraden / markera ett block |
 | Shift+mus | Markera när ett program använder musen |
 | F11 | Helskärm |
 
-`ai-terminal -e KOMMANDO …` kör ett kommando i stället för skalet. Inställningarna ligger i `~/.config/ai-terminal/config.toml`; [packaging/config.toml](packaging/config.toml) visar alla med sina standardvärden.
+Alla tangenter kan bytas under `[keys]` i inställningarna. `ai-terminal --keys` visar vad kommandona heter, även de som saknar tangent: döp om fliken, skriv i alla rutor samtidigt och så vidare.
+
+- **Kommandon som misslyckats** har ett rött streck i kanten och märken i rullningslisten. Bläddrar du i en lång utskrift står kommandot kvar överst; tryck på det för att gå dit.
+- **Långa kommandon** (över 10 sekunder) säger till när de är klara, om fönstret eller fliken inte syns. Program kan också säga till själva (OSC 9, 99 och 777) och visa hur långt de kommit (OSC 9;4). Det kräver `notify-send`.
+- **Flikarna från förra gången** kommer tillbaka om du sätter `restore_tabs = true`: flikar, rutor, namn och kataloger. Kommandon och utskrifter sparas inte.
+- **Markera med tangenterna** (Ctrl+Shift+X): pilarna eller vi:s tangenter flyttar, `v` markerar och Enter kopierar.
+- **Bilder** från till exempel `chafa`, `timg`, `kitten icat` och `yazi` visas, med [kittys protokoll](https://sw.kovidgoyal.net/kitty/graphics-protocol/) eller sixel. Rörliga bilder står stilla. Program får inte be terminalen att öppna filer; de skickar bilden i stället.
+
+`ai-terminal -e KOMMANDO …` kör ett kommando i stället för skalet. Inställningarna ligger i `~/.config/ai-terminal/config.toml`; [packaging/config.toml](packaging/config.toml) visar alla med sina standardvärden. De gäller så snart filen sparas.
 
 ## Koden
 
 | Fil | Innehåll |
 | --- | --- |
-| `src/session.rs`, `shell.rs`, `marks.rs` | Skalet, dess PTY och var kommandon börjar och slutar |
+| `src/session.rs`, `shell.rs` | Skalet, dess PTY och trådarna som läser den |
+| `src/stream.rs` | Den snabba vägen förbi tolken för vanlig text |
+| `src/marks.rs`, `blocks.rs`, `commands.rs` | Var kommandon börjar och slutar, och vad som går att göra med dem |
+| `src/search.rs`, `hints.rs` | Sökningen, och valet av länkar och sökvägar |
 | `src/view.rs`, `text.rs`, `custom_glyphs.rs` | Rutnätet, texten och ramtecknen |
+| `src/saved.rs` | Flikarna och rutorna från förra gången |
+| `src/copy_mode.rs` | Markera text med tangenterna |
+| `src/pictures.rs` | Bilder i terminalen: kittys protokoll och sixel |
 | `src/gfx.rs`, `gfx.wgsl` | Grafikkortet |
-| `src/app.rs`, `frame.rs`, `panel.rs`, `ui.rs`, `field.rs` | Fönstret, flikarna, menyerna och agentens panel |
+| `src/app.rs`, `frame.rs`, `panel.rs`, `ui.rs`, `field.rs` | Fönstret, menyerna och agentens panel |
+| `src/tabs.rs`, `layout.rs` | Flikarna och rutorna |
+| `src/keys.rs`, `palette.rs` | Kommandona, deras tangenter och listan över dem |
 | `src/agent/` | ACP, frågan, strykningen av hemligheter och svaret |
 
 ## Testa
