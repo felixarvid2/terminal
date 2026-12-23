@@ -20,16 +20,16 @@ use std::{
 
 use alacritty_terminal::{
     event::EventListener,
-    grid::Dimensions,
+    grid::{Dimensions, Scroll},
     index::{Column, Line},
     term::{Config, Term, TermMode, cell::{Cell, Flags}},
-    vte::ansi::{Attr, CharsetIndex, ClearMode, Color, Handler, LineClearMode, NamedColor, Processor, Rgb, StandardCharset},
+    vte::ansi::{Attr, CharsetIndex, ClearMode, Color, Handler, LineClearMode, NamedColor, Processor, Rgb, StandardCharset, Timeout},
 };
 
 use unicode_width::UnicodeWidthChar;
 
 use crate::{
-    blocks::Blocks,
+    blocks::{self, Blocks, Places},
     marks::{self, Mark},
 };
 
@@ -42,6 +42,8 @@ const SYNC: Duration = Duration::from_millis(150);
 /// Lines of history beyond what was asked for, so that the history never is
 /// full and every line that leaves the screen can be counted.
 const SLACK: usize = 1000;
+/// Lines that may scroll, besides a whole screen, before anyone counts them.
+const STEP: usize = 256;
 
 /// What comes out besides the text on the screen.
 #[derive(Debug, PartialEq)]
@@ -85,6 +87,9 @@ pub struct Screen<T> {
     pub touched: Touched,
     /// Only some of the lines scroll (DECSTBM), or so it may be.
     margins: bool,
+    /// While a program has the other screen: where the blocks were, and
+    /// whether the size has changed since.
+    under: Option<(Places, bool)>,
 }
 
 /// What has been written to since the window last looked.
@@ -117,7 +122,7 @@ impl<T: EventListener> Screen<T> {
     }
 
     pub fn new(term: Term<T>, limit: usize) -> Self {
-        Self { term, base: 0, history: 0, limit, reflows: 0, blocks: Blocks::default(), held: false, touched: Touched::default(), margins: false }
+        Self { term, base: 0, history: 0, limit, reflows: 0, blocks: Blocks::default(), held: false, touched: Touched::default(), margins: false, under: None }
     }
 
     pub fn set_options(&mut self, config: Config, limit: usize) {
@@ -139,6 +144,8 @@ impl<T: EventListener> Screen<T> {
         self.term.resize(size);
         if !self.alternate() {
             self.history = self.term.history_size();
+        } else if let Some((_, resized)) = &mut self.under {
+            *resized = true;
         }
         self.trim();
     }
@@ -174,7 +181,8 @@ impl<T: EventListener> Screen<T> {
 
     /// Room in the history before it is full.
     fn trim(&mut self) {
-        if self.limit != 0 && self.term.history_size() >= self.limit + SLACK {
+        // Before it is full: the next step may scroll many lines.
+        if self.limit != 0 && self.term.history_size() + self.term.screen_lines() + STEP >= self.limit + SLACK {
             self.settle();
             if self.history > self.limit {
                 self.term.grid_mut().update_history(self.limit);
@@ -196,12 +204,31 @@ impl<T: EventListener> Screen<T> {
     fn step(&mut self, act: impl FnOnce(&mut Term<T>)) {
         let before = self.term.grid().cursor.point.line;
         self.touch();
+        if self.term.grid().cursor.point.column <= 1 && let Some(lines) = &mut self.touched.lines {
+            // A wide character here may have left a mark at the end of the
+            // row above.
+            lines.0 = lines.0.saturating_sub(1);
+        }
         act(&mut self.term);
         self.touch();
         // Where lines disappear when they scroll, their numbers say nothing.
         if (self.margins || self.limit == 0 || self.alternate()) && self.term.grid().cursor.point.line <= before {
             self.touched.all = true;
+            self.keep_view();
         }
+    }
+
+    /// alacritty_terminal lets the view slide past the end of the history
+    /// when only some of the lines scroll.
+    fn keep_view(&mut self) {
+        if self.term.grid().display_offset() > self.term.history_size() {
+            self.term.scroll_display(Scroll::Delta(0));
+        }
+    }
+
+    /// Whether the lines have numbers that can be relied upon.
+    pub fn counts(&self) -> bool {
+        self.limit > 0 && !self.alternate()
     }
 
     /// The number of a line on the main screen.
@@ -348,6 +375,7 @@ impl Stream {
                                 if sequence == b"\x1bc" {
                                     (self.sync, self.tell_size, self.tell_theme) = (None, false, false);
                                     screen.margins = false;
+                                    screen.blocks.clear();
                                 }
                                 self.other(screen, sequence);
                             }
@@ -478,7 +506,21 @@ impl Stream {
             screen.margins = bytes != b"\x1b[r";
         }
         screen.touched.all |= self.string.is_none() && !harmless(bytes);
+        let away = screen.alternate();
+        if !away && let [0x1b, b'[', b'?', .., b'h'] = bytes && !harmless(bytes) {
+            screen.under = Some((blocks::places(screen), false));
+        }
         self.vte.advance(&mut screen.term, bytes);
+        if self.vte.sync_timeout().pending_timeout() {
+            // Written in some odd way. Synchronized updates are not left to
+            // vte: it would keep everything to itself from now on.
+            self.vte.stop_sync(&mut screen.term);
+        }
+        screen.keep_view();
+        if away && !screen.alternate() && let Some((places, true)) = screen.under.take() {
+            screen.history = screen.term.history_size();
+            blocks::put(screen, places);
+        }
         screen.settle();
         screen.trim();
     }
@@ -517,7 +559,9 @@ impl Stream {
             b'@' => term.insert_blank(first.into()),
             // vte has not seen the character.
             b'b' => {
-                for _ in 0..if self.last.is_some() { first } else { 0 } {
+                // More than fills the screen makes no difference.
+                let most = (screen.columns() * screen.screen_lines()).max(1000);
+                for _ in 0..if self.last.is_some() { usize::from(first).min(most) } else { 0 } {
                     screen.step(|term| term.input(self.last.unwrap_or(' ')));
                     screen.trim();
                 }
@@ -550,7 +594,8 @@ impl Stream {
             ([b'?', numbers @ ..], b'h' | b'l') => {
                 let (on, mut out, mut theirs) = (action == b'h', None, Vec::new());
                 for number in numbers.split(|b| *b == b';') {
-                    match number {
+                    let zeros = number.iter().take_while(|b| **b == b'0').count();
+                    match &number[zeros..] {
                         b"2026" => {
                             self.done = !on && self.sync.is_some();
                             self.sync = on.then(|| Instant::now() + SYNC);
@@ -560,7 +605,7 @@ impl Stream {
                             self.tell_size = on;
                             out = on.then_some(Piece::TellSize);
                         }
-                        other => theirs.push(other),
+                        _ => theirs.push(number),
                     }
                 }
                 if !theirs.is_empty() {
@@ -723,8 +768,9 @@ fn write<T: EventListener, C: Copy + Into<char>>(screen: &mut Screen<T>, mut tex
     if !simple {
         for c in text {
             screen.step(|term| term.input((*c).into()));
+            screen.trim();
         }
-        return screen.trim();
+        return;
     }
     if !text.is_empty() {
         screen.touch();
@@ -952,6 +998,35 @@ pub mod tests {
         assert_eq!(screen.id(Line(4)), 5042);
         feed(&mut stream, &mut screen, b"\x1b[?1049h\x1bc");
         assert_eq!(screen.id(Line(4)), 5042);
+    }
+
+    /// Many lines at once, just when the history is about to be full.
+    #[test]
+    fn no_line_goes_uncounted() {
+        for (text, name) in [("日".repeat(6000), "wide"), (format!("\x1b[4h{}", "x".repeat(24_000)), "insert"), (format!("\x1b(0{}", "q".repeat(24_000)), "lines")] {
+            let (mut screen, mut stream) = (screen(20, 5), Stream::new());
+            feed(&mut stream, &mut screen, text.as_bytes());
+            // 20 cells to a line, and the cursor waits at the end of the last.
+            let lines = if name == "wide" { 600 } else { 1200 };
+            assert_eq!(screen.id(screen.grid().cursor.point.line), lines - 1, "{name}");
+        }
+        for n in 1000..1060 {
+            let (mut screen, mut stream) = (screen(20, 24), Stream::new());
+            feed(&mut stream, &mut screen, &b"x\r\n".repeat(n));
+            let before = screen.id(Line(23));
+            feed(&mut stream, &mut screen, b"\x1b[2J");
+            // All but the last, which is empty.
+            assert_eq!(screen.id(Line(23)), before + 23, "{n}");
+        }
+    }
+
+    #[test]
+    fn odd_ways_to_begin_an_update() {
+        for odd in ["\x1b[?02026h", "\x1b[?2026:1h", "\x1b[?2026\nh", "\x1b[?2026;1h"] {
+            let (mut screen, mut stream) = (screen(20, 5), Stream::new());
+            feed(&mut stream, &mut screen, format!("{odd}\x1b[?2026l\x1b[?1049h").as_bytes());
+            assert!(screen.alternate(), "{odd:?}");
+        }
     }
 
     #[test]

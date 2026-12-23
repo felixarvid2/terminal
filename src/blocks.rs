@@ -98,10 +98,8 @@ impl Blocks {
         }
     }
 
-    fn lines(&mut self) -> impl Iterator<Item = &mut u64> {
-        self.0.iter_mut().flat_map(|b| {
-            [Some(&mut b.prompt), b.input.as_mut().map(|(l, _)| l), b.output.as_mut(), b.end.as_mut()].into_iter().flatten()
-        })
+    pub fn clear(&mut self) {
+        self.0.clear();
     }
 }
 
@@ -109,6 +107,9 @@ impl Blocks {
 /// (which may be wrapped over several rows) above the cursor's, and how far
 /// into the line.
 type Place = (usize, usize);
+
+/// Where the prompt, the command line, the output and its last row are.
+pub type Places = Vec<[Option<Place>; 4]>;
 
 fn wraps<T>(term: &Term<T>, line: i32) -> bool {
     term.grid()[Line(line)][term.last_column()].flags.contains(Flags::WRAPLINE)
@@ -122,31 +123,58 @@ fn starts<T>(term: &Term<T>) -> impl Iterator<Item = i32> {
 
 /// Another size, where the lines are wrapped in other places: the blocks
 /// follow their text.
-pub fn resize<T: EventListener, D: Dimensions>(screen: &mut Screen<T>, blocks: &mut Blocks, size: D) {
-    let columns = screen.columns();
-    if blocks.0.is_empty() || screen.alternate() || columns == size.columns() && screen.screen_lines() == size.screen_lines() {
-        return screen.resize_to(size);
+pub fn resize<T: EventListener, D: Dimensions>(screen: &mut Screen<T>, size: D) {
+    if screen.columns() == size.columns() && screen.screen_lines() == size.screen_lines() {
+        return;
     }
-    let first_rows: Vec<i32> = starts(&screen.term).collect();
-    let places: Vec<Option<Place>> = blocks
-        .lines()
-        .map(|id| {
-            let line = screen.line(*id)?.0.min(screen.grid().cursor.point.line.0);
-            let n = first_rows.partition_point(|first| *first > line);
-            Some((n, (line - first_rows.get(n)?) as usize * columns))
-        })
-        .collect();
+    // What is under the other screen finds its way when that is left.
+    let places = (!screen.alternate()).then(|| places(screen));
     screen.resize_to(size);
-    let first_rows: Vec<i32> = starts(&screen.term).collect();
+    if let Some(p) = places {
+        put(screen, p);
+    }
+}
+
+/// Where the blocks are, in terms that another size does not change.
+pub fn places<T: EventListener>(screen: &Screen<T>) -> Places {
+    if screen.blocks.0.is_empty() {
+        return Vec::new();
+    }
     let columns = screen.columns();
-    let ids = places.into_iter().map(|place| {
+    let first_rows: Vec<i32> = starts(&screen.term).collect();
+    let place = |id: u64, column: usize| {
+        let line = screen.line(id)?.0.min(screen.grid().cursor.point.line.0);
+        let n = first_rows.partition_point(|first| *first > line);
+        Some((n, (line - first_rows.get(n)?) as usize * columns + column))
+    };
+    let of = |b: &Block| {
+        let last = b.end.and_then(|e| place(e.checked_sub(1)?, columns - 1));
+        [place(b.prompt, 0), b.input.and_then(|(l, c)| place(l, c)), b.output.and_then(|l| place(l, 0)), last]
+    };
+    screen.blocks.0.iter().map(of).collect()
+}
+
+/// The blocks to their places.
+pub fn put<T: EventListener>(screen: &mut Screen<T>, places: Places) {
+    let columns = screen.columns();
+    let first_rows: Vec<i32> = starts(&screen.term).collect();
+    let find = |place: Option<Place>| {
         let (n, offset) = place?;
-        Some(screen.id(Line(first_rows.get(n)? + (offset / columns) as i32)))
-    });
+        // Not past the end of the line.
+        let last = if n == 0 { screen.grid().cursor.point.line.0 } else { first_rows.get(n - 1)? - 1 };
+        let row = (first_rows.get(n)? + (offset / columns) as i32).min(last);
+        Some((screen.id(Line(row)), offset % columns))
+    };
     // What has left the history: before everything.
-    blocks.lines().zip(ids.collect::<Vec<_>>()).for_each(|(line, id)| *line = id.unwrap_or(0));
+    let found: Vec<_> = places.into_iter().map(|p| p.map(|p| find(p).unwrap_or((0, 0)))).collect();
+    for (b, [prompt, input, output, last]) in screen.blocks.0.iter_mut().zip(found) {
+        b.prompt = prompt.0;
+        b.input = b.input.map(|_| input);
+        b.output = b.output.map(|_| output.0);
+        b.end = b.end.map(|_| last.0 + 1);
+    }
     let oldest = screen.id(screen.topmost_line());
-    blocks.0.retain(|b| b.prompt >= oldest);
+    screen.blocks.0.retain(|b| b.prompt >= oldest);
 }
 
 /// What a command printed.
@@ -160,7 +188,8 @@ pub fn range<T: EventListener>(screen: &Screen<T>, block: &Block) -> Option<(Poi
     let oldest = screen.id(screen.topmost_line());
     let from = screen.line(block.output?.max(oldest))?;
     let to = match block.end {
-        Some(end) => screen.line(end)?,
+        // The last row, for there may be none after it.
+        Some(end) => screen.line(end.checked_sub(1)?)? + 1,
         None => screen.grid().cursor.point.line + 1,
     };
     (to > from).then(|| (Point::new(from, Column(0)), Point::new(to - 1, screen.last_column())))

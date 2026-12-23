@@ -57,6 +57,9 @@ pub enum SessionEvent {
     Exited { stay: bool },
 }
 
+/// Bytes to carry out before the window may have a look.
+const TURN: usize = 32 * 1024;
+
 type Notify = Arc<dyn Fn(SessionEvent) + Send + Sync>;
 
 enum Msg {
@@ -282,12 +285,7 @@ impl Session {
         (self.size, self.cell) = (size, cell);
         let window = window_size(size, cell);
         *self.shared.size.lock().unwrap() = window;
-        {
-            let mut screen = self.term.lock();
-            let mut commands = std::mem::take(&mut screen.blocks);
-            blocks::resize(&mut screen, &mut commands, size);
-            screen.blocks = commands;
-        }
+        blocks::resize(&mut self.term.lock(), size);
         self.shared.send(Msg::Resize(window));
     }
 
@@ -520,7 +518,8 @@ impl Worker {
     pub(crate) fn process(&mut self, bytes: &[u8]) {
         let mut rest = bytes;
         while !rest.is_empty() {
-            let n = self.turn(rest);
+            // The window waits for as long as this takes.
+            let n = self.turn(&rest[..rest.len().min(TURN)]);
             rest = &rest[n..];
             if self.stream.sync.is_none() {
                 self.wake();
@@ -550,7 +549,7 @@ impl Worker {
                 let cursor = screen.grid().cursor.point;
                 let line = screen.id(cursor.line);
                 // Marks on the other screen say nothing about this one.
-                let here = !screen.alternate();
+                let here = screen.counts();
                 match mark {
                     Mark::PromptStart if here => {
                         let oldest = screen.id(screen.topmost_line());

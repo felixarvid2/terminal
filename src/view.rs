@@ -7,7 +7,7 @@ use alacritty_terminal::{
     grid::Dimensions,
     index::{Column, Line, Point},
     term::{
-        Term, TermDamage,
+        Term, TermDamage, TermMode,
         cell::{Cell, Flags},
         color::Colors,
         search::Match,
@@ -126,19 +126,24 @@ impl View {
         screen.term.reset_damage();
 
         let term = &screen.term;
-        let content = term.renderable_content();
-        let (offset, colors) = (content.display_offset as i32, content.colors);
-        let shape = match content.cursor.shape {
+        let (offset, colors) = (term.grid().display_offset() as i32, term.colors());
+        let selection = term.selection.as_ref().and_then(|s| s.to_range(term));
+        let shape = match term.cursor_style().shape {
             CursorShape::Hidden => None,
+            _ if !term.mode().contains(TermMode::SHOW_CURSOR) => None,
             _ if !look.focused => Some(CursorShape::HollowBlock),
             _ if !look.cursor_on => None,
             shape => Some(shape),
         };
-        let at = content.cursor.point;
+        let mut at = term.grid().cursor.point;
+        if term.grid()[at].flags.contains(Flags::WIDE_CHAR_SPACER) && at.column > 0 {
+            at.column -= 1;
+        }
+        let wide = term.grid()[at].flags.contains(Flags::WIDE_CHAR);
         let cursor_row = usize::try_from(at.line.0 + offset).ok().filter(|r| *r < rows);
         self.cursor_color = theme.index(NamedColor::Cursor as usize, colors);
         self.cursor = shape;
-        self.cursor_at = cursor_row.map(|row| (row, at.column.0, term.grid()[at].flags.contains(Flags::WIDE_CHAR)));
+        self.cursor_at = cursor_row.map(|row| (row, at.column.0, wide));
 
         // Which columns of a line lie between two points.
         let last = columns - 1;
@@ -159,13 +164,13 @@ impl View {
                 marks.extend(between(line, *m.start(), *m.end()).map(|(a, b)| (Mark::Match, a, b)));
             }
             marks.extend(look.current.as_ref().and_then(|m| between(line, *m.start(), *m.end())).map(|(a, b)| (Mark::Current, a, b)));
-            if let Some(s) = content.selection {
+            if let Some(s) = selection {
                 let part = if s.is_block { (s.start.line..=s.end.line).contains(&line).then_some((s.start.column.0, s.end.column.0)) } else { between(line, s.start, s.end) };
                 marks.extend(part.map(|(a, b)| (Mark::Selected, a, b)));
             }
             marks.extend(look.link.as_ref().and_then(|m| between(line, *m.start(), *m.end())).map(|(a, b)| (Mark::Link, a, b)));
             if shape == Some(CursorShape::Block) && cursor_row == Some(row) {
-                marks.push((Mark::Cursor, at.column.0, at.column.0));
+                marks.push((Mark::Cursor, at.column.0, at.column.0 + usize::from(wide)));
             }
             if marks != self.marks[row] {
                 self.marks[row].clone_from(&marks);
@@ -414,6 +419,38 @@ pub mod tests {
         link_at(t, Point::new(Line(line), Column(column))).map(|(uri, _)| uri)
     }
 
+    fn drawn(screen: &mut crate::stream::Screen<VoidListener>) -> View {
+        let font = config::Config::default().font;
+        let mut text = Text::new(crate::text::Fonts::find(&font), &font, 1.0);
+        let mut view = View::new();
+        view.update(screen, &mut text, &Theme::new(&Default::default()), &Look { focused: true, cursor_on: true, ..Default::default() });
+        view
+    }
+
+    #[test]
+    fn half_a_character_under_the_cursor() {
+        use crate::stream::{Stream, tests::{feed, screen}};
+        let (mut s, mut stream) = (screen(40, 5), Stream::new());
+        feed(&mut stream, &mut s, "日\r\x1b[P".as_bytes());
+        assert_eq!(drawn(&mut s).cursor_at, Some((0, 0, false)));
+        feed(&mut stream, &mut s, "\r\n日\x1b[D".as_bytes());
+        assert_eq!(drawn(&mut s).cursor_at, Some((1, 0, true)));
+    }
+
+    #[test]
+    fn scrolled_up_while_some_lines_scroll() {
+        use crate::stream::{Stream, tests::{feed, screen}};
+        let (mut s, mut stream) = (screen(10, 8), Stream::new());
+        feed(&mut stream, &mut s, &b"x\r\n".repeat(20));
+        s.scroll_display(Scroll::Delta(3));
+        feed(&mut stream, &mut s, &b"\x1b[5;1H\x1b[M".repeat(200));
+        assert!(s.grid().display_offset() <= s.history_size());
+        drawn(&mut s);
+        feed(&mut stream, &mut s, &[&b"\x1b[3;6r\x1b[6;1H"[..], &b"\n".repeat(200)].concat());
+        assert!(s.grid().display_offset() <= s.history_size());
+        drawn(&mut s);
+    }
+
     /// Making only what has changed gives the same picture as making it all.
     #[test]
     fn nothing_is_missed() {
@@ -426,6 +463,8 @@ pub mod tests {
             let (mut screen, mut stream) = (screen(2 + dice.roll(30), 1 + dice.roll(12)), Stream::new());
             let mut view = View::new();
             let mut last = Vec::new();
+            // Every other time the history is about to be shortened.
+            feed(&mut stream, &mut screen, &b"a\r\n".repeat(if seed % 2 == 0 { 700 + dice.roll(80) } else { 0 }));
             for turn in 0..60 {
                 let mut bytes = Vec::new();
                 for _ in 0..dice.roll(8) {

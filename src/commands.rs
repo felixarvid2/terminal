@@ -215,7 +215,7 @@ pub fn typed<T: EventListener>(screen: &Screen<T>, block: &blocks::Block) -> Opt
 fn steps<T: EventListener>(screen: &Screen<T>, to: Point) -> Option<i32> {
     let block = screen.blocks.last().filter(|b| b.output.is_none())?;
     let (line, column) = block.input?;
-    let start = Point::new(screen.line(line)?, Column(column));
+    let start = Point::new(screen.line(line)?, Column(column).min(screen.last_column()));
     let grid = screen.grid();
     let from = grid.cursor.point;
     let (a, b) = if to < from { (to.max(start), from) } else { (from, to) };
@@ -313,9 +313,7 @@ mod tests {
         assert_eq!(s.blocks.finished(), Some(&all[2]));
         // Other widths: the blocks follow their text.
         for cols in [3, 40, 7, 20] {
-            let mut b = std::mem::take(&mut s.blocks);
-            blocks::resize(&mut s, &mut b, Size { cols, rows: 6 });
-            s.blocks = b;
+            blocks::resize(&mut s, Size { cols, rows: 6 });
         }
         let same: Vec<_> = s.blocks.all().map(|b| (b.prompt, b.output, b.end)).collect();
         assert_eq!(same.len(), 4);
@@ -326,6 +324,45 @@ mod tests {
         let above = s.blocks.prompt(top(&s), true).unwrap();
         show(&mut s, above);
         assert_eq!(top(&s), above);
+    }
+
+    #[test]
+    fn another_size_while_a_program_has_the_other_screen() {
+        for (cols, rows) in [(40, 12), (40, 4), (20, 6), (9, 9), (60, 3)] {
+            let text: String = (0..8).map(|i| ran(&format!("cmd{i}"), &format!("out {i} which is rather long\r\nmore\r\n"), 0)).collect();
+            let mut s = shell(40, 6, &(text + PROMPT + "vim\r\n\x1b]133;C\x07"));
+            let mut stream = Stream::new();
+            stream.feed(&mut s, b"\x1b[?1049h\x1b[Hfull screen", |_, _| {});
+            blocks::resize(&mut s, Size { cols, rows });
+            stream.feed(&mut s, b"\r\nmore\x1b[?1049l", |_, _| {});
+            assert!(s.blocks.all().count() > 1);
+            for b in s.blocks.all().filter(|b| b.end.is_some()) {
+                let name = typed(&s, b).unwrap();
+                let n = name.strip_prefix("cmd").unwrap();
+                assert_eq!(blocks::output(&s, b).unwrap().trim_end(), format!("out {n} which is rather long\nmore"), "{cols}x{rows}");
+            }
+        }
+    }
+
+    #[test]
+    fn output_without_an_end_at_the_bottom() {
+        let mut s = shell(20, 3, &format!("1\r\n2\r\n{PROMPT}curl\r\n\x1b]133;C\x07{{}}"));
+        let end = s.id(s.grid().cursor.point.line) + 1;
+        s.blocks.ends(end, Some(0));
+        let out = |s: &Screen<VoidListener>| blocks::output(s, s.blocks.last().unwrap());
+        assert_eq!(out(&s).as_deref(), Some("{}"));
+        blocks::resize(&mut s, Size { cols: 12, rows: 4 });
+        assert_eq!(out(&s).as_deref(), Some("{}"));
+    }
+
+    #[test]
+    fn a_narrow_window_and_a_long_prompt() {
+        let mut s = shell(60, 5, &format!("\x1b]133;A\x07{}$ \x1b]133;B\x07ls", "x".repeat(50)));
+        blocks::resize(&mut s, Size { cols: 30, rows: 5 });
+        assert_eq!(s.blocks.last().unwrap().input.unwrap().1, 22);
+        for column in 0..30 {
+            steps(&s, Point::new(Line(1), Column(column)));
+        }
     }
 
     #[test]
