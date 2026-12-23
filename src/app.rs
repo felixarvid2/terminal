@@ -48,6 +48,7 @@ use crate::{
     layout::{Divider, Way},
     palette::Palette,
     panel::Panel,
+    saved,
     search::Index,
     session::{Proxy, SessionEvent},
     shell::{self, Launch},
@@ -59,6 +60,9 @@ use crate::{
     view,
     words::{sv, tr},
 };
+
+/// The least time between two times that the tabs are written down.
+const SAVE: Duration = Duration::from_secs(5);
 
 pub const APP_ID: &str = "lfs.ainative.Terminal";
 
@@ -201,6 +205,11 @@ pub struct App {
     all: std::cell::Cell<bool>,
     pub started: Instant,
     pub exit: bool,
+    /// The tabs for the next time, if that is wanted. They are written when
+    /// the window closes, and now and then before that: it may not get to it.
+    pub store: Option<saved::Store>,
+    pub to_save: bool,
+    pub saved_at: Instant,
     /// config.toml is watched.
     watching: bool,
     error: Option<String>,
@@ -266,6 +275,9 @@ impl App {
             all: std::cell::Cell::new(true),
             started: now,
             exit: false,
+            store: None,
+            to_save: false,
+            saved_at: now,
             error: None,
             trace: std::env::var_os("AI_TERMINAL_TRACE").is_some(),
             config,
@@ -301,8 +313,14 @@ impl App {
             [] => self.shell(),
             argv => Launch::command(argv),
         };
-        let cwd = self.options.cwd.take().or_else(|| std::env::current_dir().ok());
-        self.open_tab(launch, cwd, None);
+        // A window for something else has nothing to do with the saved tabs.
+        if self.config.window.restore_tabs && self.options.command.is_empty() && self.options.cwd.is_none() {
+            self.store = saved::Store::open();
+        }
+        if !self.restore() {
+            let cwd = self.options.cwd.take().or_else(|| std::env::current_dir().ok());
+            self.open_tab(launch, cwd, None);
+        }
         if self.tabs.is_empty() {
             return Err(self.toast.take().map(|(t, _)| t).unwrap_or_default());
         }
@@ -485,6 +503,14 @@ impl App {
         if !config.agent.enabled && self.panel.open {
             self.panel.open = false;
             self.focus(Focus::Terminal);
+        }
+        match (self.config.window.restore_tabs, &self.store) {
+            (true, None) if self.options.command.is_empty() => self.store = saved::Store::open(),
+            (false, Some(store)) => {
+                let _ = store.write(None);
+                self.store = None;
+            }
+            _ => {}
         }
         let (width, size) = (self.config.agent.panel_width, self.config.font.size);
         if width != old.agent.panel_width {
@@ -1570,6 +1596,8 @@ impl App {
                 }
                 let Some(tab) = self.find_mut(id) else { return };
                 tab.last = Some(finished);
+                // It may have been cd.
+                self.to_save = true;
                 if active {
                     self.panel.attach = None;
                 }
@@ -1830,6 +1858,9 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        if self.to_save && self.saved_at.elapsed() > SAVE {
+            self.save();
+        }
         if self.exit {
             events.exit();
         }
@@ -1840,6 +1871,7 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.save();
         // Before the event loop and its connection to the screen.
         self.tabs.clear();
         self.clipboard = None;

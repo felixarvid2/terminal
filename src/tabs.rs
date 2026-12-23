@@ -13,6 +13,7 @@ use crate::{
     app::{App, Confirm, Focus, Overlay, UserEvent},
     gfx::Rect,
     layout::{self, Divider, Layout, Way},
+    saved::{self, Place},
     session::{Session, Size},
     shell::Launch,
     stream::Progress,
@@ -186,6 +187,7 @@ impl App {
 
     /// The panes that are shown as big as their places in the window.
     pub fn fit(&mut self) {
+        self.to_save = true;
         let cell = self.cell();
         for (id, r) in self.places().0 {
             let size = self.size_in(r);
@@ -236,6 +238,71 @@ impl App {
         let (id, active) = (self.new_id(), pane.id);
         self.tabs.insert(at, Tab { id, name, layout: Layout::Pane(active), panes: vec![pane], active, zoomed: false, broadcast: false });
         self.activate(at);
+    }
+
+    /// What there is to come back to. Only shells: other programs were
+    /// started for something that is over.
+    fn saved(&self) -> Option<saved::Window> {
+        let mut out = saved::Window { active: 0, tabs: Vec::new() };
+        for (i, tab) in self.tabs.iter().enumerate() {
+            let shell = |id: u64| tab.panes.iter().find(|p| p.id == id && p.session.launch.shell && !p.session.ended);
+            let place = |id: u64| Some(Place::Pane { cwd: shell(id)?.session.cwd().and_then(|d| d.into_os_string().into_string().ok()) });
+            let Some(panes) = tab.layout.saved(&place) else { continue };
+            let ids = tab.layout.panes().into_iter().filter(|id| shell(*id).is_some());
+            let active = ids.take_while(|id| *id != tab.active).count().min(panes.count() - 1);
+            if i <= self.active {
+                out.active = out.tabs.len();
+            }
+            out.tabs.push(saved::Tab { name: tab.name.clone(), panes, active, zoomed: tab.zoomed });
+        }
+        (!out.tabs.is_empty()).then_some(out)
+    }
+
+    pub fn save(&mut self) {
+        self.to_save = false;
+        self.saved_at = Instant::now();
+        if let Some(store) = &self.store {
+            // Nothing to do about it if it cannot be done.
+            let _ = store.write(self.saved().as_ref());
+        }
+    }
+
+    /// The tabs from the last time. False: there were none.
+    pub fn restore(&mut self) -> bool {
+        let Some(window) = self.store.as_ref().and_then(saved::Store::read) else { return false };
+        for t in window.tabs {
+            let mut panes = Vec::new();
+            let size = self.size_in(self.terminal_rect());
+            let Some(layout) = self.restore_place(t.panes, size, &mut panes) else { continue };
+            let active = layout.panes()[t.active.min(panes.len() - 1)];
+            let zoomed = t.zoomed && panes.len() > 1;
+            let id = self.new_id();
+            self.tabs.push(Tab { id, name: t.name, layout, panes, active, zoomed, broadcast: false });
+        }
+        if self.tabs.is_empty() {
+            return false;
+        }
+        self.activate(window.active);
+        true
+    }
+
+    fn restore_place(&mut self, place: Place, size: Size, panes: &mut Vec<Pane>) -> Option<Layout> {
+        match place {
+            Place::Pane { cwd } => {
+                let launch = self.shell();
+                let pane = self.start(launch, cwd.map(PathBuf::from).filter(|d| d.is_dir()), size)?;
+                let id = pane.id;
+                panes.push(pane);
+                Some(Layout::Pane(id))
+            }
+            Place::Fork { beside, part, halves } => {
+                let [a, b] = *halves;
+                match (self.restore_place(a, size, panes), self.restore_place(b, size, panes)) {
+                    (Some(a), Some(b)) => Some(Layout::fork(beside, part, [a, b])),
+                    (a, b) => a.or(b),
+                }
+            }
+        }
     }
 
     pub fn new_tab(&mut self) {

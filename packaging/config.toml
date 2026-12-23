@@ -42,6 +42,9 @@
 #opacity = 1.0
 # Göm muspekaren medan du skriver.
 #hide_mouse = true
+# Börja med flikarna och rutorna från förra gången, i samma kataloger. Kommandon
+# och utskrifter sparas inte.
+#restore_tabs = false
 
 [gpu]
 # "auto": kortet som skärmen sitter på, så att NVIDIA-kortet får sova.

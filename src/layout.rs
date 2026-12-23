@@ -1,7 +1,7 @@
 //! How a tab is divided between its panes: a tree, where every fork divides a
 //! place in two.
 
-use crate::gfx::Rect;
+use crate::{gfx::Rect, saved::Place};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Way {
@@ -40,6 +40,22 @@ pub struct Divider {
 const LEAST: f32 = 0.05;
 
 impl Layout {
+    pub fn fork(beside: bool, part: f32, halves: [Layout; 2]) -> Self {
+        Self::Fork(Box::new(Fork { beside, part: if part.is_finite() { part.clamp(LEAST, 1.0 - LEAST) } else { 0.5 }, halves }))
+    }
+
+    /// Another tree of the same shape.
+    pub fn saved(&self, pane: &impl Fn(u64) -> Option<Place>) -> Option<Place> {
+        match self {
+            Self::Pane(id) => pane(*id),
+            Self::Fork(f) => match f.halves.each_ref().map(|h| h.saved(pane)) {
+                [Some(a), Some(b)] => Some(Place::Fork { beside: f.beside, part: f.part, halves: Box::new([a, b]) }),
+                // Its neighbour takes over the place.
+                [a, b] => a.or(b),
+            },
+        }
+    }
+
     pub fn panes(&self) -> Vec<u64> {
         match self {
             Self::Pane(id) => vec![*id],
@@ -108,16 +124,16 @@ impl Layout {
     pub fn drag(&mut self, divider: &Divider, x: f32, y: f32, gap: f32) {
         let of = divider.of;
         let part = if divider.beside { (x - of.x) / (of.w - gap).max(1.0) } else { (y - of.y) / (of.h - gap).max(1.0) };
-        if let Some(f) = self.fork(&divider.path) {
+        if let Some(f) = self.find(&divider.path) {
             f.part = part.clamp(LEAST, 1.0 - LEAST);
         }
     }
 
-    fn fork(&mut self, path: &[bool]) -> Option<&mut Fork> {
+    fn find(&mut self, path: &[bool]) -> Option<&mut Fork> {
         let Self::Fork(f) = self else { return None };
         match path {
             [] => Some(f),
-            [second, rest @ ..] => f.halves[usize::from(*second)].fork(rest),
+            [second, rest @ ..] => f.halves[usize::from(*second)].find(rest),
         }
     }
 

@@ -73,6 +73,8 @@ pub struct Window {
     pub opacity: f32,
     /// While you type.
     pub hide_mouse: bool,
+    /// The tabs that were open the last time.
+    pub restore_tabs: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -131,7 +133,7 @@ impl Default for Terminal {
 
 impl Default for Window {
     fn default() -> Self {
-        Self { width: 1100.0, height: 700.0, corner_radius: 12.0, opacity: 1.0, hide_mouse: true }
+        Self { width: 1100.0, height: 700.0, corner_radius: 12.0, opacity: 1.0, hide_mouse: true, restore_tabs: false }
     }
 }
 
