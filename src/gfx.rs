@@ -196,8 +196,8 @@ impl Grid {
         const GAP: usize = 64;
         let columns = self.columns.max(1);
         let mut run = 0..0;
-        for slot in piece.start / columns..piece.end / columns {
-            let used = &self.used[slot][what];
+        for (slot, used) in self.used.iter().enumerate().take(piece.end / columns).skip(piece.start / columns) {
+            let used = &used[what];
             if used.is_empty() {
                 continue;
             }
