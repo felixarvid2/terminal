@@ -215,6 +215,8 @@ pub struct App {
     /// The tabs for the next time, if that is wanted. They are written when
     /// the window closes, and now and then before that: it may not get to it.
     pub store: Option<saved::Store>,
+    /// The settings are those in the file, or there is none.
+    config_read: bool,
     /// The window was not opened for something in particular.
     plain: bool,
     pub to_save: bool,
@@ -255,6 +257,7 @@ impl Early {
 impl App {
     pub fn new(proxy: EventLoopProxy<UserEvent>, options: Options, early: Early) -> Self {
         let Early { config, problem, fonts, gpu } = early;
+        let config_read = problem.is_none();
         let now = Instant::now();
         Self {
             proxy,
@@ -303,6 +306,7 @@ impl App {
             started: now,
             exit: false,
             store: None,
+            config_read,
             plain: false,
             to_save: false,
             saved_at: now,
@@ -334,7 +338,7 @@ impl App {
         let window = Arc::new(events.create_window(attributes).map_err(|e| e.to_string())?);
         window.set_ime_allowed(true);
         let mut system = self.fonts.take();
-        let own = Fonts::own(&self.config.font);
+        let own = system.as_ref().and_then(|_| Fonts::own(&self.config.font));
         let fonts = own.or_else(|| system.take()?.join().ok()).unwrap_or_else(|| Fonts::find(&self.config.font));
         if let Some(system) = system {
             let proxy = self.proxy.clone();
@@ -351,7 +355,10 @@ impl App {
         // A window for something else has nothing to do with the saved tabs.
         self.plain = self.options.command.is_empty() && self.options.cwd.is_none();
         if !self.config.window.restore_tabs {
-            saved::forget();
+            // Not when the file could not be read: that may say otherwise.
+            if self.config_read {
+                saved::forget();
+            }
         } else if self.plain {
             self.store = saved::Store::open();
         }
@@ -1604,6 +1611,9 @@ impl App {
         let Some(tab) = self.find_mut(id) else { return };
         match event {
             SessionEvent::Wakeup => {
+                if active && let (Some(mode), Some(pane)) = (&mut self.copy_mode, self.tabs.get_mut(i).map(Tab::pane_mut)) {
+                    mode.text_changed(&mut pane.session.term.lock());
+                }
                 if shown || matches!(self.overlay, Overlay::Overview(_)) {
                     let next = self.drawn_at + FRAME;
                     if Instant::now() >= next {

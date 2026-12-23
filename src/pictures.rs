@@ -463,6 +463,14 @@ struct Placed {
     sixel: bool,
 }
 
+/// Further than any line.
+const END: i64 = i64::MAX / 2;
+
+fn new_key() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed)
+}
+
 impl Placed {
     /// Only what is on these lines. False: nothing is.
     fn cut(&mut self, lines: Range<i64>) -> bool {
@@ -538,6 +546,22 @@ impl Pictures {
     pub fn clear_other(&mut self) {
         self.placed[1].clear();
         self.tidy();
+    }
+
+    pub fn clear_main(&mut self) {
+        self.placed[0].clear();
+        self.tidy();
+    }
+
+    /// So many lines up on the other screen, which has nothing above.
+    pub fn move_other(&mut self, up: i64) {
+        if up > 0 && !self.placed[1].is_empty() {
+            self.placed[1].retain_mut(|p| {
+                p.line -= up;
+                p.cut(0..END)
+            });
+            self.tidy();
+        }
     }
 
     /// Lines before this one are gone.
@@ -792,22 +816,27 @@ impl<T: EventListener> Screen<T> {
         let columns_after = column + columns;
         let wraps = !sixel && columns_after >= self.columns();
         let (top, bottom) = self.region();
+        let mut moved = false;
         if keys.get(b'C') != 1 {
             for _ in 0..rows - 1 + usize::from(wraps) {
                 // The text moves up, but not into the history.
-                line -= i64::from(self.grid().cursor.point.line.0 + 1 == bottom && (other || top > 0));
+                if self.grid().cursor.point.line.0 + 1 == bottom && (other || top > 0) {
+                    line -= 1;
+                    moved = true;
+                }
                 self.line_feed();
                 self.trim();
             }
             self.goto_col(if sixel { column } else if wraps { 0 } else { columns_after });
         }
-        static PLACED: AtomicU64 = AtomicU64::new(0);
         let mut new = Placed {
-            key: PLACED.fetch_add(1, Ordering::Relaxed),
+            key: new_key(),
             picture: picture.clone(), id, placement, line, column, columns, rows, inside, sixel, z,
             part: [x / all_w, y / all_h, w / all_w, h / all_h],
         };
-        if !other || new.cut(0..i64::MAX / 2) {
+        // What had no room among the lines that scroll is above them now.
+        let from = if moved { self.first() + i64::from(top) } else { -END };
+        if new.cut(from..END) {
             self.pictures.placed[usize::from(other)].push(new);
         }
         self.pictures.tidy();
@@ -829,6 +858,7 @@ impl<T: EventListener> Screen<T> {
     /// as it was before. `up`: less than 0 is down.
     fn scrolled(&mut self, first: i64, (top, bottom): (i32, i32), up: i64) {
         let other = self.alternate();
+        let to_the_end = bottom == self.screen_lines() as i32;
         let placed = &mut self.pictures.placed[usize::from(other)];
         let count = placed.len();
         let (from, to) = (first + i64::from(top), first + i64::from(bottom));
@@ -839,12 +869,13 @@ impl<T: EventListener> Screen<T> {
             return;
         }
         placed.retain_mut(|p| {
-            // Those that are only partly among these lines stay.
-            if p.line < from || p.line + p.rows as i64 > to && !(other && top == 0) {
+            // Those that are only partly among these lines stay. Below the
+            // last row of the window there is nothing else.
+            if p.line < from || p.line >= to || p.line + p.rows as i64 > to && !to_the_end {
                 return true;
             }
             p.line -= up;
-            p.cut(from..to)
+            p.cut(from..if up > 0 { END } else { to })
         });
         if placed.len() < count {
             self.pictures.tidy();
@@ -853,10 +884,17 @@ impl<T: EventListener> Screen<T> {
 
     /// To the next line, which may move the others.
     pub fn line_feed(&mut self) {
-        let region = self.region();
-        let scrolls = !self.pictures.none_placed() && self.grid().cursor.point.line.0 + 1 == region.1;
-        let first = self.first();
-        self.step(|term| term.linefeed());
+        self.moving(true, |term| term.linefeed());
+    }
+
+    /// Something that goes to the next line, if that is so.
+    pub fn moving(&mut self, next_line: bool, act: impl FnOnce(&mut alacritty_terminal::Term<T>)) {
+        if !next_line || self.pictures.none_placed() {
+            return self.step(act);
+        }
+        let (region, first) = (self.region(), self.first());
+        let scrolls = self.grid().cursor.point.line.0 + 1 == region.1;
+        self.step(act);
         if scrolls {
             self.scrolled(first, region, 1);
         }
@@ -867,23 +905,24 @@ impl<T: EventListener> Screen<T> {
         if self.pictures.none_placed() {
             return self.step(|term| term.input(c));
         }
-        let (region, first, before) = (self.region(), self.first(), self.grid().cursor.point);
-        self.step(|term| term.input(c));
+        let (cursor, width) = (&self.grid().cursor, c.width().unwrap_or(0));
+        let full = cursor.input_needs_wrap || width == 2 && cursor.point.column.0 + 1 >= self.columns();
+        self.moving(width > 0 && full && self.mode().contains(alacritty_terminal::term::TermMode::LINE_WRAP), |term| term.input(c));
         let cursor = &self.grid().cursor;
-        let (after, full) = (cursor.point, cursor.input_needs_wrap);
-        if after.line == before.line && after.column < before.column && before.line.0 + 1 == region.1 {
-            self.scrolled(first, region, 1);
-        }
-        let end = after.column.0 + usize::from(full);
-        self.written(after.line.0..after.line.0 + 1, end.saturating_sub(c.width().unwrap_or(0))..end);
+        let (at, end) = (cursor.point.line.0, cursor.point.column.0 + usize::from(cursor.input_needs_wrap));
+        self.written(at..at + 1, end.saturating_sub(width)..end);
     }
 
     /// Something is written there, or taken away: that goes for sixels too,
     /// but not for kitty's pictures.
+    #[inline]
     pub fn written(&mut self, lines: Range<i32>, columns: Range<usize>) {
-        if !self.pictures.sixels || columns.is_empty() {
-            return;
+        if self.pictures.sixels && !columns.is_empty() {
+            self.written_over(lines, columns);
         }
+    }
+
+    fn written_over(&mut self, lines: Range<i32>, columns: Range<usize>) {
         let (first, other) = (self.first(), self.alternate());
         let (from, to) = (first + i64::from(lines.start), first + i64::from(lines.end));
         let hit = |p: &Placed| p.sixel && p.line < to && p.line + p.rows as i64 > from && p.column < columns.end && p.column + p.columns > columns.start;
@@ -893,8 +932,8 @@ impl<T: EventListener> Screen<T> {
         }
         for p in std::mem::take(placed) {
             if hit(&p) {
-                placed.extend([i64::MIN / 2..from, to..i64::MAX / 2].into_iter().filter_map(|lines| {
-                    let mut left = p.clone();
+                placed.extend([-END..from, to..END].into_iter().filter_map(|lines| {
+                    let mut left = Placed { key: new_key(), ..p.clone() };
                     left.cut(lines).then_some(left)
                 }));
             } else {
@@ -922,7 +961,8 @@ impl<T: EventListener> Screen<T> {
             (true, b'T') => self.scrolled(first, region, -n(region.0)),
             (true, b'M') if inside => self.scrolled(first, (line, region.1), n(line)),
             (true, b'L') if inside => self.scrolled(first, (line, region.1), -n(line)),
-            (true, b'K' | b'J') => {
+            // All of the screen is for `cleared`.
+            (true, b'K' | b'J') if number(0) < 2 || action == b'K' && number(0) == 2 => {
                 let what = number(0);
                 self.written(line..line + 1, match what {
                     0 => column..columns,
@@ -1320,6 +1360,114 @@ mod tests {
         let mut t = Tab::new(20, 6);
         t.write(&format!("\x1b[2;4r\x1b[4;1H{}", red("a=T")));
         assert_eq!((places(&t), t.cursor()), (vec![(2.0, 2.0)], (3, 3)));
+    }
+
+    /// Pictures are where the text is that they were put on: every row is
+    /// marked, and looked for after each sequence.
+    #[test]
+    fn as_the_text() {
+        use alacritty_terminal::{index::Column, vte::ansi::{Color, Rgb}};
+        for seed in 1..=600u64 {
+            let mut dice = crate::stream::tests::Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let (cols, rows) = (2 + dice.roll(20), 1 + dice.roll(9));
+            let mut t = Tab::new(cols, rows);
+            let (mut marks, mut count, mut log) = (0u32, 0, Vec::new());
+            for _ in 0..60 {
+                if dice.roll(2) == 0 {
+                    count += 1;
+                    let (row, column) = (1 + dice.roll(rows), 1 + dice.roll(cols));
+                    t.write(&format!("\x1b7\x1b[{row};{column}H\x1b_Ga=T,q=2,C=1,c=1,r=1,s=1,v=1,f=32,i={count};AAAAAA==\x1b\\\x1b8"));
+                }
+                let other = t.screen.alternate();
+                let mut on = std::collections::HashMap::new();
+                for line in t.screen.topmost_line().0.max(-40)..rows as i32 {
+                    marks += 1;
+                    on.insert(i64::from(line), marks);
+                    let color = Color::Spec(Rgb { r: (marks >> 16) as u8, g: (marks >> 8) as u8, b: marks as u8 });
+                    t.screen.grid_mut()[Line(line)][Column(0)..Column(cols)].iter_mut().for_each(|c| c.set_underline_color(Some(color)));
+                }
+                let places = |t: &Tab| t.screen.pictures.placed[usize::from(other)].iter().map(|p| (p.id, p.line - t.screen.first())).collect::<Vec<_>>();
+                let before = places(&t);
+                let (a, b) = (1 + dice.roll(rows + 2), 1 + dice.roll(cols + 1));
+                let what = match dice.roll(23) {
+                    0 | 1 => "\n".into(),
+                    2 => "\x1bD".into(),
+                    3 => "\x1bE".into(),
+                    4 | 5 => "\x1bM".into(),
+                    n @ 6..=9 => format!("\x1b[{a}{}", ["S", "T", "L", "M"][n - 6]),
+                    10 => format!("\x1b[{a};{}r", a + dice.roll(5)),
+                    11 => "\x1b[r".into(),
+                    12 => "x".repeat(1 + dice.roll(2 * cols)),
+                    13 => "日".repeat(1 + dice.roll(cols)),
+                    14 => "\t".into(),
+                    15 => ["\x1b[4h", "\x1b[4l", "\x1b[?7l", "\x1b[?7h"][dice.roll(4)].into(),
+                    16 => ["\x1b[?1049h", "\x1b[?1049l"][dice.roll(2)].into(),
+                    17 | 18 => format!("\x1b[{a};{b}H"),
+                    19 => format!("\x1b[{}b", a * 3),
+                    20 => format!("\x1b[{a}{}", b"ABCDEFGdP@XIZK"[dice.roll(14)] as char),
+                    21 => ["\x1b(E", "\x1b(D", "\x1b(B", "\x1b#8", "\x1b[?3l", "\x1b[?6h", "\x1b[?6l", "\x1b[20h"][dice.roll(8)].into(),
+                    _ => "e\u{301}é→".repeat(1 + dice.roll(cols)),
+                };
+                t.write(&what);
+                log.push(what.clone());
+                // One row that all scrolls is the only one DECCOLM leaves as it is.
+                if t.screen.alternate() != other || what.contains("?3l") {
+                    continue;
+                }
+                let mut now = std::collections::HashMap::new();
+                for line in t.screen.topmost_line().0..rows as i32 {
+                    for c in &t.screen.grid()[Line(line)] {
+                        if let Some(Color::Spec(c)) = c.underline_color() {
+                            now.entry(u32::from(c.r) << 16 | u32::from(c.g) << 8 | u32::from(c.b)).or_insert(i64::from(line));
+                        }
+                    }
+                }
+                let after = places(&t);
+                for (id, line) in before {
+                    // Rows that have been emptied may be anywhere.
+                    let Some(there) = on.get(&line).and_then(|mark| now.get(mark)) else { continue };
+                    assert_eq!(after.iter().find(|p| p.0 == id).map(|p| p.1), Some(*there), "{seed}, {cols}x{rows}, {:?}", &log[log.len().saturating_sub(6)..]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn at_the_edges() {
+        let places = |t: &Tab| t.shown().iter().map(|s| (s.0[1], s.0[3])).collect::<Vec<_>>();
+        let sixel = "\x1bPq!30~-!30~-!30~-!30~-!30~-!30~-!30~-!30~-!30~-!30~\x1b\\";
+        // In two parts, and then another size.
+        let mut t = Tab::new(20, 8);
+        t.write(&format!("{sixel}\x1b[2;1Hx\x1b[5;1H$ "));
+        assert_eq!(places(&t), [(0.0, 1.0), (2.0, 1.0)]);
+        t.size.1 = 9;
+        crate::blocks::resize(&mut t.screen, crate::session::Size { cols: 20, rows: 9 });
+        assert_eq!(places(&t), [(0.0, 1.0), (2.0, 1.0)]);
+        // All of it goes into the history.
+        let mut t = Tab::new(20, 8);
+        t.write(&format!("{sixel}\x1b[3J"));
+        assert_eq!(places(&t), [(0.0, 3.0)]);
+        t.write("\r\nprompt\x1b[H\x1b[2J");
+        assert_eq!(t.screen.pictures.placed[0].iter().map(|p| p.rows).collect::<Vec<_>>(), [3]);
+        assert_eq!(places(&t), []);
+        // The other screen gets lower.
+        let mut t = Tab::new(20, 8);
+        t.write(&format!("\x1b[?1049h\x1b[4;1H{}\x1b[8;1H", red("a=T")));
+        t.size.1 = 6;
+        crate::blocks::resize(&mut t.screen, crate::session::Size { cols: 20, rows: 6 });
+        assert_eq!(places(&t), [(1.0, 2.0)]);
+        t.write("\x1b[2;4r\x1b[?3l");
+        assert!(places(&t).is_empty() && t.screen.margins.is_none());
+        // Higher than the lines that scroll.
+        for other in ["", "\x1b[?1049h"] {
+            let mut t = Tab::new(20, 8);
+            t.write(&format!("{other}a\r\nb\x1b[3;5r\x1b[5;1H{}", red("a=T,r=5")));
+            assert_eq!(places(&t), [(2.0, 3.0)]);
+        }
+        t.write("\x1b[?1049l");
+        t.write(&red("a=T"));
+        t.screen.set_options(alacritty_terminal::term::Config { scrolling_history: 0, ..Default::default() }, 0);
+        assert!(places(&t).is_empty());
     }
 
     #[test]

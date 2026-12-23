@@ -21,7 +21,8 @@ use std::{
 use alacritty_terminal::{
     event::EventListener,
     grid::{Dimensions, Scroll},
-    index::{Column, Line},
+    index::{Column, Line, Point},
+    selection::{Selection, SelectionType},
     term::{Config, Term, TermMode, cell::{Cell, Flags}},
     vte::ansi::{Attr, CharsetIndex, ClearMode, Color, Handler, LineClearMode, NamedColor, Processor, Rgb, StandardCharset, Timeout},
 };
@@ -136,6 +137,10 @@ impl<T: EventListener> Screen<T> {
         self.settle();
         self.touched.all = true;
         self.limit = limit;
+        if limit == 0 {
+            // The lines have no numbers any more.
+            self.pictures.clear_main();
+        }
         self.term.set_options(config);
         self.settle();
     }
@@ -148,6 +153,11 @@ impl<T: EventListener> Screen<T> {
         self.settle();
         self.reflows += 1;
         (self.touched.all, self.margins) = (true, None);
+        if self.alternate() {
+            // The text moves up so that the cursor stays.
+            let up = self.term.grid().cursor.point.line.0 + 1 - size.screen_lines() as i32;
+            self.pictures.move_other(up.max(0).into());
+        }
         self.term.resize(size);
         if !self.alternate() {
             self.history = self.term.history_size();
@@ -195,6 +205,11 @@ impl<T: EventListener> Screen<T> {
         if self.limit != 0 && self.term.history_size() + self.term.screen_lines() + STEP >= self.limit + SLACK {
             self.settle();
             if self.history > self.limit {
+                // What is selected must not be among the lines that go.
+                let gone = |s: &Selection| s.to_range(&self.term).is_none_or(|r| r.start.line.0 < -(self.limit as i32));
+                if self.term.selection.as_ref().is_some_and(gone) {
+                    self.term.selection = None;
+                }
                 self.term.grid_mut().update_history(self.limit);
                 self.settle();
                 self.term.grid_mut().update_history(self.limit + SLACK);
@@ -234,6 +249,54 @@ impl<T: EventListener> Screen<T> {
         if self.term.grid().display_offset() > self.term.history_size() {
             self.term.scroll_display(Scroll::Delta(0));
         }
+    }
+
+    /// alacritty_terminal's, but for two mistakes in it: where a wide
+    /// character has gone to the next row, it takes one from the row above
+    /// instead, and it loses rows that begin with half of one.
+    pub fn bounds_to_string(&self, from: Point, to: Point) -> String {
+        let (last, grid) = (self.last_column(), self.grid());
+        let half = |line: Line| grid[line][Column(0)].flags.contains(Flags::WIDE_CHAR_SPACER);
+        let (mut out, mut from) = (String::new(), from);
+        for line in (from.line.0..=to.line.0).map(Line).filter(|l| half(*l)) {
+            if line > from.line {
+                out += &self.term.bounds_to_string(from, Point::new(line - 1i32, last));
+                if !grid[line - 1i32][last].flags.contains(Flags::WRAPLINE) {
+                    out.push('\n');
+                }
+                from = Point::new(line, Column(0));
+            }
+            from.column = from.column.max(Column(1));
+        }
+        if from.line == to.line && from.column > to.column {
+            return out;
+        }
+        if to.column < last || !grid[to].flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+            return out + &self.term.bounds_to_string(from, to);
+        }
+        if from != to {
+            out += &self.term.bounds_to_string(from, Point::new(to.line, last - 1));
+        }
+        if to.line < self.bottommost_line() {
+            out.push(grid[to.line + 1i32][Column(0)].c);
+        }
+        out
+    }
+
+    pub fn selection_to_string(&self) -> Option<String> {
+        let selection = self.term.selection.as_ref()?;
+        let range = selection.to_range(&self.term)?;
+        let (start, end) = (range.start, range.end);
+        Some(match selection.ty {
+            SelectionType::Block => {
+                let rows = (start.line.0..=end.line.0).map(|line| {
+                    self.bounds_to_string(Point::new(Line(line), start.column), Point::new(Line(line), end.column)).trim_end().to_string()
+                });
+                rows.collect::<Vec<_>>().join("\n")
+            }
+            SelectionType::Lines => self.bounds_to_string(start, end) + "\n",
+            _ => self.bounds_to_string(start, end),
+        })
     }
 
     /// Whether the lines have numbers that can be relied upon.
@@ -418,14 +481,19 @@ impl Stream {
                                     screen.pictures.clear();
                                     self.reader = Reader::default();
                                 }
-                                screen.before(sequence[sequence.len() - 1], false, |default| default);
+                                // Not those that choose a character set.
+                                if let [_, action] = sequence {
+                                    screen.before(*action, false, |default| default);
+                                }
                                 self.other(screen, sequence);
                             }
                         }
                     }
                 },
                 b'\t' => {
-                    screen.step(|term| term.put_tab(1));
+                    // After the last column it is a new line.
+                    let wraps = screen.grid().cursor.input_needs_wrap;
+                    screen.moving(wraps && screen.mode().contains(TermMode::LINE_WRAP), |term| term.put_tab(1));
                     at += 1;
                 }
                 0x08 => {
@@ -582,6 +650,14 @@ impl Stream {
             screen.pictures.clear_other();
         }
         self.vte.advance(&mut screen.term, bytes);
+        if let [0x1b, b'[', b'?', modes @ .., b'h' | b'l'] = bytes && modes.split(|b| *b == b';').any(|m| m.iter().skip_while(|b| **b == b'0').eq(b"3")) {
+            // DECCOLM: everything is empty, and all of it scrolls.
+            // (alacritty_terminal leaves a single row as it is.)
+            if screen.screen_lines() > 1 {
+                screen.margins = None;
+            }
+            screen.cleared();
+        }
         if self.vte.sync_timeout().pending_timeout() {
             // Written in some odd way. Synchronized updates are not left to
             // vte: it would keep everything to itself from now on.
@@ -971,7 +1047,7 @@ pub mod tests {
     use super::*;
     use alacritty_terminal::{
         event::VoidListener,
-        index::Point,
+        index::Side,
         term::{self, TermDamage, test::TermSize},
     };
 
@@ -1026,6 +1102,38 @@ pub mod tests {
             3 => b"\x1b[3\x1b[1mx\x1b[\x0a1Cy\x1b[2\x18z\x1b]0;half\x1b[1mk\xc3(\xe2\x82".to_vec(),
             _ => PARTS[if dice.roll(30) == 0 { dice.roll(40) } else { dice.roll(38) }].as_bytes().to_vec(),
         }
+    }
+
+    #[test]
+    fn selected_lines_that_go() {
+        let mut s = screen(10, 3);
+        let mut stream = Stream::new();
+        feed(&mut stream, &mut s, b"one\r\ntwo\r\n");
+        let mut selection = Selection::new(SelectionType::Lines, Point::new(Line(0), Column(0)), Side::Left);
+        selection.update(Point::new(Line(1), Column(5)), Side::Right);
+        s.selection = Some(selection);
+        feed(&mut stream, &mut s, b"x\r\n");
+        assert_eq!(s.selection_to_string().unwrap(), "one\ntwo\n");
+        for _ in 0..5 {
+            feed(&mut stream, &mut s, &b"\n".repeat(500));
+            let _ = s.selection_to_string();
+        }
+        assert!(s.selection.is_none());
+    }
+
+    #[test]
+    fn text_with_wide_characters() {
+        let mut s = screen(5, 4);
+        feed(&mut Stream::new(), &mut s, "x\r\nabcd日e\r\n日fg\r\x1b[P".as_bytes());
+        let text = |s: &Screen<_>, from: (i32, usize), to: (i32, usize)| s.bounds_to_string(Point::new(Line(from.0), Column(from.1)), Point::new(Line(to.0), Column(to.1)));
+        assert_eq!(text(&s, (0, 0), (1, 4)), "x\nabcd日");
+        assert_eq!(text(&s, (1, 4), (1, 4)), "日");
+        assert_eq!(text(&s, (0, 0), (3, 4)), "x\nabcd日e\nfg");
+        assert_eq!(text(&s, (3, 0), (3, 0)), "");
+        let mut selection = Selection::new(SelectionType::Block, Point::new(Line(0), Column(1)), Side::Left);
+        selection.update(Point::new(Line(2), Column(2)), Side::Right);
+        s.selection = Some(selection);
+        assert_eq!(s.selection_to_string().unwrap(), "\nbc\n日e");
     }
 
     #[test]

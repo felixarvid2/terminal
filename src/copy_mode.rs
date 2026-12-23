@@ -6,6 +6,7 @@ use alacritty_terminal::{
     grid::{Dimensions, Scroll},
     index::{Column, Line, Point, Side},
     selection::{Selection, SelectionType},
+    term::cell::Flags,
     vi_mode::{ViModeCursor, ViMotion},
 };
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -31,6 +32,9 @@ pub struct CopyMode {
     anchor: Option<(Place, SelectionType)>,
     /// The end of the text was in sight, and is to be so again.
     at_end: bool,
+    /// How wide the text was, and whether it was the other screen's: the
+    /// places say nothing about another.
+    of: (usize, bool),
 }
 
 #[derive(Debug, PartialEq)]
@@ -48,7 +52,7 @@ impl CopyMode {
         let mut at = screen.grid().cursor.point;
         // Where one looks.
         at.line = at.line.min(Line(screen.screen_lines() as i32 - 1 - offset));
-        Self { at: (screen.id(at.line), at.column.0), anchor: None, at_end: offset == 0 }
+        Self { at: (screen.id(at.line), at.column.0), anchor: None, at_end: offset == 0, of: (screen.columns(), screen.alternate()) }
     }
 
     /// The text may have gone, or have been wrapped in another way.
@@ -72,6 +76,19 @@ impl CopyMode {
         self.select(screen);
     }
 
+    /// Something was printed, or the window has another size. What is
+    /// selected stays so, if it is there.
+    pub fn text_changed<T: EventListener>(&mut self, screen: &mut Screen<T>) {
+        let of = (screen.columns(), screen.alternate());
+        if self.of != of {
+            (self.of, self.anchor) = (of, None);
+            self.at = Self::new(screen).at;
+        } else if self.anchor.is_none() {
+            return;
+        }
+        self.select(screen);
+    }
+
     fn select<T: EventListener>(&self, screen: &mut Screen<T>) {
         screen.selection = self.anchor.map(|(from, kind)| {
             let mut s = Selection::new(kind, Self::point(from, screen), Side::Left);
@@ -83,6 +100,7 @@ impl CopyMode {
 
     fn key<T: EventListener>(&mut self, screen: &mut Screen<T>, key: &Key, mods: ModifiersState) -> Did {
         use ViMotion as M;
+        self.text_changed(screen);
         let ctrl = mods.control_key();
         let page = screen.screen_lines() as i32;
         let from = self.cursor(screen);
@@ -168,7 +186,7 @@ impl CopyMode {
         let to = match (motion, lines) {
             (Some(m), _) => {
                 screen.scroll_to_point(from);
-                ViModeCursor::new(from).motion(screen, m).point
+                moved(screen, from, m)
             }
             (_, Some(i32::MAX)) => Point::new(screen.topmost_line(), Column(0)),
             // Not to the empty rows below the text.
@@ -194,6 +212,37 @@ impl CopyMode {
         self.select(screen);
         Did::Moved
     }
+}
+
+/// alacritty_terminal's motions, which go outside the text and end the program
+/// where the last row says that it goes on in the next, or a line begins with
+/// half of a character.
+fn moved<T: EventListener>(screen: &mut Screen<T>, from: Point, motion: ViMotion) -> Point {
+    const ON: Flags = Flags::WRAPLINE.union(Flags::LEADING_WIDE_CHAR_SPACER);
+    let (top, bottom, last) = (screen.topmost_line(), screen.bottommost_line(), screen.last_column());
+    // The middle of one row is the row above it.
+    let motion = if screen.screen_lines() == 1 && motion == ViMotion::Middle { ViMotion::High } else { motion };
+    let grid = screen.grid_mut();
+    for line in (top.0..=bottom.0).map(Line) {
+        if grid[line][Column(0)].flags.contains(Flags::WIDE_CHAR_SPACER) {
+            // Nothing is lost: the other half is gone.
+            grid[line][Column(0)].flags.remove(Flags::WIDE_CHAR_SPACER);
+        }
+    }
+    let mut on = Vec::new();
+    for column in (0..=last.0).map(Column) {
+        let flags = grid[bottom][column].flags & ON;
+        if !flags.is_empty() {
+            on.push((column, flags));
+            grid[bottom][column].flags.remove(flags);
+        }
+    }
+    let to = ViModeCursor::new(from).motion(screen, motion).point;
+    let grid = screen.grid_mut();
+    for (column, flags) in on {
+        grid[bottom][column].flags.insert(flags);
+    }
+    Point::new(to.line.clamp(top, bottom), to.column.min(last))
 }
 
 impl App {
@@ -325,5 +374,72 @@ mod tests {
         m.key(&mut s, &key("j"), ModifiersState::empty());
         crate::blocks::resize(&mut s, crate::session::Size { cols: 1, rows: 2 });
         m.key(&mut s, &key("l"), ModifiersState::empty());
+    }
+
+    fn keys(m: &mut CopyMode, s: &mut Screen<alacritty_terminal::event::VoidListener>, keys: &str) {
+        for k in keys.chars() {
+            m.key(s, &Key::Character(k.to_string().into()), ModifiersState::empty());
+        }
+    }
+
+    #[test]
+    fn text_that_changes() {
+        let (mut s, mut stream) = (screen(20, 5), Stream::new());
+        feed(&mut stream, &mut s, format!("{}\r\ntwo\r\nthree\r\n 50%", "a".repeat(36)).as_bytes());
+        let mut m = CopyMode::new(&s);
+        keys(&mut m, &mut s, "0vk");
+        feed(&mut stream, &mut s, b"\r\x1b[K 51%");
+        assert_eq!(s.selection_to_string(), None);
+        assert_eq!(m.key(&mut s, &Key::Named(NamedKey::Enter), ModifiersState::empty()), Did::Copy);
+        assert_eq!(s.selection_to_string().unwrap(), "three\n ");
+        // Other text is not selected instead.
+        crate::blocks::resize(&mut s, crate::session::Size { cols: 40, rows: 5 });
+        m.text_changed(&mut s);
+        assert!(m.anchor.is_none() && s.selection.is_none());
+        assert_eq!(m.cursor(&s), s.grid().cursor.point);
+    }
+
+    /// Where alacritty_terminal's motions would go outside the text.
+    #[test]
+    fn the_last_row() {
+        let long = format!("\x1b[4;1H{}\x1b[H\x1bM", "x".repeat(25));
+        let wide = format!("\x1b[4;1H{}日\x1b[H\x1bM", "x".repeat(19));
+        for (text, what) in [(&long[..], "L$$"), (&wide, "L$l"), ("ab cd\r\n日本 ab\r\x1b[P", "lb"), ("ab cd\r\n日本 ab\r\x1b[P", "hh")] {
+            let (mut s, mut stream) = (screen(20, 5), Stream::new());
+            feed(&mut stream, &mut s, text.as_bytes());
+            let flags = |s: &Screen<_>| s.grid()[Line(4)].into_iter().map(|c| c.flags).collect::<Vec<_>>();
+            let (mut m, before) = (CopyMode::new(&s), flags(&s));
+            keys(&mut m, &mut s, what);
+            assert_eq!(flags(&s), before);
+        }
+        let mut s = screen(20, 1);
+        let mut m = CopyMode::new(&s);
+        keys(&mut m, &mut s, "M");
+        assert_eq!(m.at.0, 0);
+    }
+
+    #[test]
+    fn any_keys() {
+        const ROUNDS: usize = 300;
+        let mut dice = crate::stream::tests::Dice(4242);
+        for _ in 0..ROUNDS {
+            let (mut s, mut stream) = (screen(2 + dice.roll(12), 1 + dice.roll(6)), Stream::new());
+            let mut m = CopyMode::new(&s);
+            for _ in 0..150 {
+                match dice.roll(8) {
+                    0 => drop(feed(&mut stream, &mut s, &crate::stream::tests::anything(&mut dice))),
+                    1 if dice.roll(4) == 0 => crate::blocks::resize(&mut s, crate::session::Size { cols: 2 + dice.roll(12), rows: 1 + dice.roll(6) }),
+                    2 if dice.roll(20) == 0 => drop(feed(&mut stream, &mut s, &b"\n".repeat(900))),
+                    _ => {
+                        let all = b"hjklgGvV o0$^HMLbweBWE%{}ud";
+                        let mods = if dice.roll(4) == 0 { ModifiersState::CONTROL } else { ModifiersState::empty() };
+                        m.key(&mut s, &Key::Character((all[dice.roll(all.len())] as char).to_string().into()), mods);
+                    }
+                }
+                let at = m.cursor(&s);
+                assert!(at.line >= s.topmost_line() && at.line <= s.bottommost_line());
+                let _ = (&s.grid()[at], s.selection_to_string());
+            }
+        }
     }
 }
