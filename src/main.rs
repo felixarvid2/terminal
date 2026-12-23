@@ -3,6 +3,9 @@
 
 mod agent;
 mod app;
+#[cfg(test)]
+mod bench;
+mod blocks;
 mod clipboard;
 mod config;
 mod custom_glyphs;
@@ -13,8 +16,10 @@ mod icons;
 mod input;
 mod marks;
 mod panel;
+mod search;
 mod session;
 mod shell;
+mod stream;
 mod text;
 mod theme;
 mod ui;

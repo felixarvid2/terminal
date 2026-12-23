@@ -13,7 +13,7 @@ use alacritty_terminal::{
     grid::{Dimensions, Scroll},
     index::{Point, Side},
     selection::{Selection, SelectionType},
-    term::{TermMode, search::{Match, RegexSearch}, viewport_to_point},
+    term::{TermMode, search::Match, viewport_to_point},
     vte::ansi::Rgb,
 };
 use winit::{
@@ -43,9 +43,10 @@ use crate::{
     gfx::{Drawn, Gpu, Rect, Scene},
     input::{self, KeyPress, MouseKind},
     panel::Panel,
+    search::Index,
     session::{Session, SessionEvent, Size},
     shell::{self, Launch},
-    text::{Cell, POINT, Text},
+    text::{Cell, Fonts, POINT, Text},
     theme::Theme,
     ui::{Action, Hit, MenuKind, Ui},
     view,
@@ -76,6 +77,7 @@ pub struct Tab {
     pub offer: bool,
     running: bool,
     pub bell: bool,
+    pub view: view::View,
 }
 
 impl Tab {
@@ -135,8 +137,10 @@ pub struct Search {
     pub field: Field,
     pub field_at: Rect,
     pub cursor_at: Rect,
-    pub regex: Option<RegexSearch>,
-    pub current: Option<Match>,
+    pub index: Index,
+    /// The text is a regular expression.
+    pub expression: bool,
+    /// There is no such text, or it is no valid expression.
     pub missing: bool,
 }
 
@@ -163,6 +167,8 @@ pub struct App {
     pub win: Option<Win>,
     pub shape: Shape,
     pub gpu_name: String,
+    /// On their way, until there is a window.
+    fonts: Option<std::thread::JoinHandle<Fonts>>,
     pub tabs: Vec<Tab>,
     pub active: usize,
     next_id: u64,
@@ -195,9 +201,15 @@ pub struct App {
     input_at: Instant,
     drawn_at: Instant,
     redraw_at: Option<Instant>,
+    /// Something besides the terminal is to be drawn anew.
+    all: std::cell::Cell<bool>,
+    /// There is history to scroll in.
+    pub scrolls: bool,
     pub started: Instant,
     exit: bool,
     error: Option<String>,
+    /// AI_TERMINAL_TRACE is set: say how long every picture took (tests/speed.py).
+    trace: bool,
 }
 
 const BLINK: Duration = Duration::from_millis(550);
@@ -216,6 +228,10 @@ impl App {
             theme: Theme::new(&config.colors),
             options,
             win: None,
+            fonts: {
+                let font = config.font.clone();
+                std::thread::Builder::new().name("fonts".into()).spawn(move || Fonts::find(&font)).ok()
+            },
             gpu_name: String::new(),
             shape: Shape { w: 1.0, h: 1.0, scale: 1.0, maximized: false, fullscreen: false, cell: Cell::default() },
             tabs: Vec::new(),
@@ -245,9 +261,12 @@ impl App {
             input_at: now,
             drawn_at: now,
             redraw_at: None,
+            all: std::cell::Cell::new(true),
+            scrolls: false,
             started: now,
             exit: false,
             error: None,
+            trace: std::env::var_os("AI_TERMINAL_TRACE").is_some(),
             config,
         }
     }
@@ -273,13 +292,10 @@ impl App {
         }
         let window = Arc::new(events.create_window(attributes).map_err(|e| e.to_string())?);
         window.set_ime_allowed(true);
-        let gpu = Gpu::new(events, window.clone(), &self.config.gpu, true)?;
-        let scale = window.scale_factor() as f32;
-        let text = Text::new(&self.config.font, scale);
-        self.clipboard = Some(Clipboard::new(&events.owned_display_handle()));
-        self.gpu_name = gpu.name.clone();
-        self.win = Some(Win { window, gpu, text, scene: Scene::new() });
-        self.look_at_window();
+        let fonts = self.fonts.take().and_then(|f| f.join().ok()).unwrap_or_else(|| Fonts::find(&self.config.font));
+        let text = Text::new(fonts, &self.config.font, window.scale_factor() as f32);
+        self.look_at(&window, text.cell);
+        // The shell gets going while the graphics driver does.
         let launch = match self.options.command.as_slice() {
             [] => self.shell(),
             argv => Launch::command(argv),
@@ -289,13 +305,25 @@ impl App {
         if self.tabs.is_empty() {
             return Err(self.toast.take().map(|(t, _)| t).unwrap_or_default());
         }
+        let gpu = Gpu::new(events, window.clone(), &self.config.gpu, true)?;
+        self.clipboard = Some(Clipboard::new(&events.owned_display_handle()));
+        self.gpu_name = gpu.name.clone();
+        self.win = Some(Win { window, gpu, text, scene: Scene::new() });
+        self.look_at_window();
+        self.update_title();
+        self.redraw();
         Ok(())
     }
 
     // ---- Where things are
 
     fn look_at_window(&mut self) {
-        let Some(Win { window, text, .. }) = &self.win else { return };
+        if let Some(Win { window, text, .. }) = &self.win {
+            self.look_at(&window.clone(), text.cell);
+        }
+    }
+
+    fn look_at(&mut self, window: &Window, cell: Cell) {
         let size = window.inner_size();
         self.shape = Shape {
             w: size.width as f32,
@@ -303,7 +331,7 @@ impl App {
             scale: window.scale_factor() as f32,
             maximized: window.is_maximized(),
             fullscreen: window.fullscreen().is_some(),
-            cell: text.cell,
+            cell,
         };
     }
 
@@ -370,6 +398,12 @@ impl App {
     }
 
     fn redraw(&self) {
+        self.all.set(true);
+        self.refresh();
+    }
+
+    /// Only the terminal has changed.
+    fn refresh(&self) {
         if let Some(w) = &self.win {
             w.window.request_redraw();
         }
@@ -409,7 +443,7 @@ impl App {
         match Session::start(&self.config.terminal, launch, cwd, self.grid_size(), self.cell(), notify) {
             Ok(session) => {
                 let at = (self.active + 1).min(self.tabs.len());
-                let tab = Tab { id, session, title: None, last: None, offer: false, running: false, bell: false };
+                let tab = Tab { id, session, title: None, last: None, offer: false, running: false, bell: false, view: view::View::new() };
                 self.tabs.insert(at, tab);
                 self.activate(at);
             }
@@ -444,7 +478,9 @@ impl App {
             tab.bell = false;
         }
         if let Some(s) = &mut self.search {
-            s.current = None;
+            // Another terminal, another text.
+            s.index = Index::default();
+            s.index.look_for(&s.field.text(), s.expression);
         }
         self.panel.attach = None;
         self.fit();
@@ -610,8 +646,8 @@ impl App {
                         field: Field::new(false),
                         field_at: Rect::default(),
                         cursor_at: Rect::default(),
-                        regex: None,
-                        current: None,
+                        index: Index::default(),
+                        expression: false,
                         missing: false,
                     });
                 }
@@ -620,6 +656,10 @@ impl App {
             }
             Action::SearchOlder => self.search_step(true),
             Action::SearchNewer => self.search_step(false),
+            Action::SearchExpression => {
+                self.search.iter_mut().for_each(|s| s.expression = !s.expression);
+                self.search_edited();
+            }
             Action::CloseSearch => {
                 self.search = None;
                 self.focus(Focus::Terminal);
@@ -823,23 +863,21 @@ impl App {
             }
         }
         tab.session.write(bytes);
-        self.redraw();
+        self.refresh();
     }
 
     fn scroll(&mut self, scroll: Scroll) {
         if let Some(tab) = self.tab() {
             tab.session.term.lock().scroll_display(scroll);
         }
-        self.redraw();
+        self.refresh();
     }
 
     fn search_edited(&mut self) {
         let (Some(tab), Some(s)) = (self.tabs.get(self.active), &mut self.search) else { return };
         let text = s.field.text();
-        s.regex = (!text.is_empty()).then(|| RegexSearch::new(&regex::escape(&text)).ok()).flatten();
-        s.current = None;
-        s.missing = false;
-        if s.regex.is_some() {
+        s.missing = !s.index.look_for(&text, s.expression);
+        if !text.is_empty() && !s.missing {
             tab.session.term.lock().scroll_display(Scroll::Bottom);
             self.search_step(true);
         }
@@ -848,14 +886,18 @@ impl App {
 
     fn search_step(&mut self, older: bool) {
         let (Some(tab), Some(s)) = (self.tabs.get(self.active), &mut self.search) else { return };
-        let Some(regex) = &mut s.regex else { return };
-        let mut term = tab.session.term.lock();
-        s.current = view::next_match(&term, regex, s.current.as_ref(), older);
-        s.missing = s.current.is_none();
-        if let Some(m) = &s.current {
-            term.scroll_to_point(*m.start());
+        if s.field.text().is_empty() {
+            return;
         }
-        drop(term);
+        let mut screen = tab.session.term.lock();
+        match s.index.step(&screen, older) {
+            Some(m) => {
+                s.missing = false;
+                screen.scroll_to_point(*m.start());
+            }
+            None => s.missing = true,
+        }
+        drop(screen);
         self.redraw();
     }
 
@@ -1234,7 +1276,7 @@ impl App {
                 s.update(p, side);
             }
         }
-        self.redraw();
+        self.refresh();
     }
 
     /// Where the scrollbar's place is, and its thumb.
@@ -1262,7 +1304,7 @@ impl App {
         let delta = wanted - term.grid().display_offset() as i32;
         term.scroll_display(Scroll::Delta(delta));
         drop(term);
-        self.redraw();
+        self.refresh();
     }
 
     fn pressed(&mut self, button: MouseButton) {
@@ -1443,14 +1485,10 @@ impl App {
         let tab = &mut self.tabs[i];
         match event {
             SessionEvent::Wakeup => {
-                if active && let Some(s) = &mut self.search {
-                    // The lines have moved.
-                    s.current = None;
-                }
                 if active || matches!(self.overlay, Overlay::Overview(_)) {
                     let next = self.drawn_at + FRAME;
                     if Instant::now() >= next {
-                        self.redraw();
+                        self.refresh();
                     } else {
                         self.redraw_at.get_or_insert(next);
                     }
@@ -1497,6 +1535,7 @@ impl App {
                 }
                 self.redraw();
             }
+            SessionEvent::Notify { .. } | SessionEvent::Progress(_) => {}
             SessionEvent::Exited { stay } => {
                 tab.session.ended = true;
                 if stay { self.redraw() } else { self.close_tab(id, false) }
@@ -1532,16 +1571,23 @@ impl App {
         if matches!(self.overlay, Overlay::Overview(_)) {
             self.tabs.iter().for_each(|t| t.session.drawing());
         }
+        // The scrollbar comes and goes with the history.
+        let all = self.all.take() || self.scrollbar().is_some() != self.scrolls || matches!(self.overlay, Overlay::Overview(_));
+        let trace = self.trace.then(cpu);
         let radius = if self.filling() { 0.0 } else { self.config.window.corner_radius * self.shape.scale };
         // A second time when the glyphs did not fit in the atlas.
-        for _ in 0..2 {
+        for all in [all, true] {
             // Out of self, so that frame() can use both.
             let Some(mut win) = self.win.take() else { return };
             let mut hits = std::mem::take(&mut self.hits);
-            hits.clear();
-            win.scene.clear();
+            if all {
+                hits.clear();
+                win.scene.clear();
+            } else {
+                win.scene.clear_live();
+            }
             let mut ui = Ui { scene: &mut win.scene, text: &mut win.text, hits: &mut hits, scale: self.shape.scale, mouse: self.mouse };
-            self.frame(&mut ui);
+            if all { self.frame(&mut ui) } else { self.live(&mut ui) }
             self.hits = hits;
             let uploads = win.text.uploads();
             let fitted = uploads.is_some();
@@ -1561,7 +1607,12 @@ impl App {
             self.ime_at = at;
             win.window.set_ime_cursor_area(PhysicalPosition::new(at.x, at.y), PhysicalSize::new(at.w.max(1.0), at.h));
         }
-        match win.gpu.draw(&win.scene, radius) {
+        let built = trace.map(|t| (t, cpu()));
+        let drawn = win.gpu.draw(&mut win.scene, radius);
+        if let Some((start, built)) = built {
+            eprintln!("frame: {} us to build, {} us to send", (built - start).as_micros(), (cpu() - built).as_micros());
+        }
+        match drawn {
             Drawn::Yes | Drawn::Hidden => {}
             Drawn::Again => self.redraw(),
             Drawn::Lost => {
@@ -1617,13 +1668,24 @@ impl App {
     fn time_passed(&mut self) {
         if self.toast.as_ref().is_some_and(|(_, t)| *t <= Instant::now()) {
             self.toast = None;
+            self.redraw();
+        }
+        // The panel and the search field have cursors of their own.
+        if self.focus != Focus::Terminal || self.agent.busy() {
+            self.redraw();
         }
         if self.drag == Drag::Select && let Some((x, y)) = self.mouse && self.outside() != 0 {
             self.scroll(Scroll::Delta(self.outside()));
             self.select_to(x, y);
         }
-        self.redraw();
+        self.refresh();
     }
+}
+
+/// How long this thread has worked.
+fn cpu() -> Duration {
+    let t = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+    Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
 }
 
 fn report_focus(tab: &Tab, focused: bool) {

@@ -1,0 +1,924 @@
+//! From the PTY's bytes to alacritty_terminal's grid.
+//!
+//! alacritty_terminal is fed by the parser in the vte crate, one character at
+//! a time. Most of what programs write is plain text and a handful of simple
+//! sequences (colours, cursor movements), and those are carried out right
+//! here: text is copied into the grid a row at a time. Everything else goes
+//! to vte, one whole sequence at a time, so that vte is always between two
+//! sequences when it is not in use. The test `the_same_as_vte` holds the two
+//! ways against each other.
+//!
+//! On the way past, the sequences that alacritty_terminal does not know are
+//! taken care of: the shell's marks (marks.rs), notifications and progress,
+//! synchronized updates, and a few questions.
+
+use std::{
+    borrow::Cow,
+    ops::{Deref, DerefMut},
+    time::{Duration, Instant},
+};
+
+use alacritty_terminal::{
+    event::EventListener,
+    grid::Dimensions,
+    index::{Column, Line},
+    term::{Term, TermMode, cell::{Cell, Flags}},
+    vte::ansi::{Attr, CharsetIndex, ClearMode, Color, Handler, LineClearMode, NamedColor, Processor, Rgb, StandardCharset},
+};
+
+use unicode_width::UnicodeWidthChar;
+
+use crate::{
+    blocks::Blocks,
+    marks::{self, Mark},
+};
+
+/// Longer sequences than this are not ours (inline images and the like).
+pub const MAX_OSC: usize = 32 * 1024;
+/// A sequence that has not ended by now never will.
+const MAX_CSI: usize = 4096;
+/// A program that began a synchronized update and never ended it.
+const SYNC: Duration = Duration::from_millis(150);
+/// Lines of history beyond what was asked for, so that the history never is
+/// full and every line that leaves the screen can be counted.
+const SLACK: usize = 1000;
+
+/// What comes out besides the text on the screen.
+#[derive(Debug, PartialEq)]
+pub enum Piece<'a> {
+    /// These bytes have been carried out.
+    Bytes(&'a [u8]),
+    Mark(Mark),
+    Notify { title: Option<String>, body: String },
+    Progress(Progress),
+    /// An answer to the program.
+    Reply(Cow<'static, str>),
+    /// The program asked to be told about its size: do so at once.
+    TellSize,
+}
+
+/// OSC 9;4: how far a program has come.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Progress {
+    None,
+    Normal(u8),
+    Error(u8),
+    /// Working, but nobody knows how long.
+    Busy,
+    Paused(u8),
+}
+
+/// The terminal, and how far its text has moved. Every line has a number that
+/// it keeps when it scrolls into the history.
+pub struct Screen<T> {
+    pub term: Term<T>,
+    /// The number of the oldest line in the history.
+    base: u64,
+    /// The size of the history when it was last looked at.
+    history: usize,
+    limit: usize,
+    /// How many times the lines have been cut up anew, for another width.
+    pub reflows: u64,
+    pub blocks: Blocks,
+    /// In the middle of a synchronized update: not to be shown.
+    pub held: bool,
+}
+
+impl<T> Deref for Screen<T> {
+    type Target = Term<T>;
+    fn deref(&self) -> &Term<T> {
+        &self.term
+    }
+}
+
+impl<T> DerefMut for Screen<T> {
+    fn deref_mut(&mut self) -> &mut Term<T> {
+        &mut self.term
+    }
+}
+
+impl<T: EventListener> Screen<T> {
+    /// What to ask alacritty_terminal for, for a history of this many lines.
+    pub fn history_for(limit: usize) -> usize {
+        if limit == 0 { 0 } else { limit + SLACK }
+    }
+
+    pub fn new(term: Term<T>, limit: usize) -> Self {
+        Self { term, base: 0, history: 0, limit, reflows: 0, blocks: Blocks::default(), held: false }
+    }
+
+    pub fn alternate(&self) -> bool {
+        self.term.mode().contains(TermMode::ALT_SCREEN)
+    }
+
+    pub fn resize_to(&mut self, size: impl Dimensions) {
+        self.settle();
+        self.reflows += 1;
+        self.term.resize(size);
+        if !self.alternate() {
+            self.history = self.term.history_size();
+        }
+        self.trim();
+    }
+
+    /// Call before and after anything that may throw lines away.
+    fn settle(&mut self) {
+        if self.alternate() {
+            return;
+        }
+        let now = self.term.history_size();
+        if now < self.history {
+            self.base += (self.history - now) as u64;
+        }
+        self.history = now;
+    }
+
+    /// Room in the history before it is full.
+    fn trim(&mut self) {
+        if self.limit != 0 && self.term.history_size() >= self.limit + SLACK {
+            self.settle();
+            if self.history > self.limit {
+                self.term.grid_mut().update_history(self.limit);
+                self.settle();
+                self.term.grid_mut().update_history(self.limit + SLACK);
+            }
+        }
+    }
+
+    /// The number of a line on the main screen.
+    pub fn id(&self, line: Line) -> u64 {
+        (self.base as i64 + self.term.history_size() as i64 + i64::from(line.0)) as u64
+    }
+
+    /// Where the line with this number is, if it is still there.
+    pub fn line(&self, id: u64) -> Option<Line> {
+        let line = id as i64 - self.base as i64 - self.term.history_size() as i64;
+        (id >= self.base && line < self.term.screen_lines() as i64).then_some(Line(line as i32))
+    }
+}
+
+/// Inside a string sequence, which may be long and come in many parts.
+#[derive(Clone, Copy, PartialEq)]
+enum Text {
+    Osc,
+    /// DCS, SOS, PM and APC. They end with ST only.
+    Other,
+}
+
+pub struct Stream {
+    vte: Processor,
+    /// The beginning of a sequence, or of a character, that was cut off.
+    carry: Vec<u8>,
+    string: Option<Text>,
+    osc: Vec<u8>,
+    /// For REP, which repeats it.
+    last: Option<char>,
+    /// The program is drawing: show nothing until it is done, or until then.
+    pub sync: Option<Instant>,
+    /// It was done just now, and there was more.
+    pub done: bool,
+    /// Modes of ours.
+    pub tell_size: bool,
+    pub tell_theme: bool,
+}
+
+enum End {
+    /// Not in these bytes.
+    Open,
+    /// After this many bytes.
+    At(usize),
+    /// Another ESC begins there: this one is void.
+    Cut(usize),
+}
+
+impl Stream {
+    pub fn new() -> Self {
+        Self {
+            vte: Processor::new(), carry: Vec::new(), string: None, osc: Vec::new(), last: None, sync: None, done: false,
+            tell_size: false, tell_theme: false,
+        }
+    }
+
+    /// Carries out the bytes, up to the end of a synchronized update. Returns
+    /// how many it took.
+    pub fn feed<T: EventListener>(&mut self, screen: &mut Screen<T>, bytes: &[u8], mut on: impl FnMut(&mut Screen<T>, Piece)) -> usize {
+        self.done = false;
+        if self.carry.is_empty() {
+            return self.run(screen, bytes, &mut on);
+        }
+        let kept = std::mem::take(&mut self.carry);
+        let all = [&kept[..], bytes].concat();
+        let used = self.run(screen, &all, &mut on);
+        // All of what was kept is used whenever anything is.
+        used.saturating_sub(kept.len())
+    }
+
+    fn run<T: EventListener>(&mut self, screen: &mut Screen<T>, bytes: &[u8], on: &mut impl FnMut(&mut Screen<T>, Piece)) -> usize {
+        // What has been carried out but not told yet begins at `told`.
+        let (mut at, mut told) = (0, 0);
+        while at < bytes.len() {
+            let rest = &bytes[at..];
+            if self.string.is_some() {
+                let (used, ended) = self.string(screen, rest);
+                at += used;
+                if ended.is_none() {
+                    self.carry.push(0x1b);
+                    break;
+                }
+                if ended == Some(true) && let Some(piece) = self.ours() {
+                    on(screen, Piece::Bytes(&bytes[told..at]));
+                    told = at;
+                    on(screen, piece);
+                }
+                continue;
+            }
+            match rest[0] {
+                0x20..=0x7e => {
+                    let n = plain(rest);
+                    self.last = Some(rest[n - 1] as char);
+                    write(screen, &rest[..n]);
+                    at += n;
+                }
+                b'\n' | 0x0b | 0x0c => {
+                    screen.term.linefeed();
+                    screen.trim();
+                    at += 1;
+                }
+                b'\r' => {
+                    screen.term.carriage_return();
+                    at += 1;
+                }
+                0x1b => match end(rest) {
+                    End::Open => {
+                        if rest.len() > MAX_CSI {
+                            // Not a sequence. CAN takes vte out of it.
+                            self.other(screen, rest);
+                            self.other(screen, b"\x18");
+                            at = bytes.len();
+                            break;
+                        }
+                        self.carry.extend_from_slice(rest);
+                        break;
+                    }
+                    End::Cut(n) => {
+                        // Control characters in it count all the same.
+                        self.other(screen, &rest[..n]);
+                        self.other(screen, b"\x18");
+                        at += n;
+                    }
+                    End::At(n) => {
+                        let sequence = &rest[..n];
+                        at += n;
+                        match sequence[1] {
+                            b']' | b'P' | b'X' | b'^' | b'_' if n == 2 => {
+                                self.string = Some(if sequence[1] == b']' { Text::Osc } else { Text::Other });
+                                self.osc.clear();
+                                self.other(screen, sequence);
+                            }
+                            b'[' => {
+                                if let Some(piece) = self.csi(screen, sequence) {
+                                    on(screen, Piece::Bytes(&bytes[told..at]));
+                                    told = at;
+                                    on(screen, piece);
+                                }
+                                if self.done && at < bytes.len() {
+                                    break;
+                                }
+                            }
+                            _ => {
+                                if sequence == b"\x1bc" {
+                                    (self.sync, self.tell_size, self.tell_theme) = (None, false, false);
+                                }
+                                self.other(screen, sequence);
+                            }
+                        }
+                    }
+                },
+                b'\t' => {
+                    screen.term.put_tab(1);
+                    at += 1;
+                }
+                0x08 => {
+                    screen.term.backspace();
+                    at += 1;
+                }
+                0x07 => {
+                    screen.term.bell();
+                    at += 1;
+                }
+                0x0e | 0x0f => {
+                    screen.term.set_active_charset(if rest[0] == 0x0e { CharsetIndex::G1 } else { CharsetIndex::G0 });
+                    at += 1;
+                }
+                // Other control characters mean nothing.
+                0x00..=0x1f => at += 1,
+                0x7f => {
+                    self.last = Some('\x7f');
+                    at += 1;
+                }
+                0x80.. => match self.characters(screen, rest) {
+                    0 => {
+                        self.carry.extend_from_slice(rest);
+                        break;
+                    }
+                    n => at += n,
+                },
+            }
+        }
+        if told < at {
+            on(screen, Piece::Bytes(&bytes[told..at]));
+        }
+        at + self.carry.len()
+    }
+
+    /// Text with characters beyond ASCII. 0: the only one is not whole yet.
+    fn characters<T: EventListener>(&mut self, screen: &mut Screen<T>, bytes: &[u8]) -> usize {
+        const PART: usize = 256;
+        let part = &bytes[..bytes.len().min(PART)];
+        let n = part.iter().position(|b| *b < 0x20 || *b == 0x7f).unwrap_or(part.len());
+        let (good, bad) = match std::str::from_utf8(&part[..n]) {
+            Ok(text) => (text, None),
+            // SAFETY: from_utf8 has just said that they are valid up to there.
+            Err(e) => (unsafe { std::str::from_utf8_unchecked(&part[..e.valid_up_to()]) }, Some(e.error_len())),
+        };
+        let (mut simple, mut count) = ([' '; PART], 0);
+        for c in good.chars() {
+            if ('\u{80}'..'\u{a0}').contains(&c) {
+                // Control characters, which mean nothing.
+                continue;
+            }
+            self.last = Some(c);
+            if c.width() == Some(1) {
+                simple[count] = c;
+                count += 1;
+            } else {
+                write(screen, &simple[..count]);
+                count = 0;
+                screen.term.input(c);
+            }
+        }
+        write(screen, &simple[..count]);
+        let wrong = match bad {
+            None => 0,
+            // It may go on in the next bytes.
+            Some(None) if n == part.len() => 0,
+            Some(len) => {
+                let len = len.unwrap_or(n - good.len());
+                if len > 1 || part[good.len()] > 0x9f {
+                    self.last = Some('\u{fffd}');
+                    screen.term.input('\u{fffd}');
+                }
+                len
+            }
+        };
+        // Lines leave the screen when the text wraps, too.
+        screen.trim();
+        good.len() + wrong
+    }
+
+    /// A part of a string sequence: how much of it, and whether it ended.
+    /// None: it does so if a backslash comes next.
+    fn string<T: EventListener>(&mut self, screen: &mut Screen<T>, bytes: &[u8]) -> (usize, Option<bool>) {
+        let osc = self.string == Some(Text::Osc);
+        let end = bytes.iter().position(|b| matches!(b, 0x1b | 0x18 | 0x1a) || (osc && *b == 0x07));
+        let inside = &bytes[..end.unwrap_or(bytes.len())];
+        if osc && self.osc.len() < MAX_OSC {
+            self.osc.extend_from_slice(&inside[..inside.len().min(MAX_OSC - self.osc.len())]);
+        }
+        self.other(screen, inside);
+        let Some(end) = end else { return (bytes.len(), Some(false)) };
+        let after = match (bytes[end], bytes.get(end + 1)) {
+            (0x1b, None) => return (end, None),
+            (0x1b, Some(b'\\')) => 2,
+            (0x07, _) => 1,
+            // It ends here all the same, but it is no sequence of ours.
+            (0x1b, _) => {
+                self.osc.clear();
+                0
+            }
+            _ => {
+                self.osc.clear();
+                1
+            }
+        };
+        self.string = None;
+        self.other(screen, if bytes[end] == 0x1b { b"\x1b\\" } else { &bytes[end..=end] });
+        (end + after, Some(true))
+    }
+
+    /// To vte, which is in the same state afterwards as before: between two
+    /// sequences, or inside a string.
+    fn other<T: EventListener>(&mut self, screen: &mut Screen<T>, bytes: &[u8]) {
+        screen.settle();
+        self.vte.advance(&mut screen.term, bytes);
+        screen.settle();
+        screen.trim();
+    }
+
+    /// CSI: colours, movements and the like.
+    fn csi<T: EventListener>(&mut self, screen: &mut Screen<T>, sequence: &[u8]) -> Option<Piece<'static>> {
+        let (action, body) = (sequence[sequence.len() - 1], &sequence[2..sequence.len() - 1]);
+        let Some(numbers) = Numbers::read(body) else { return self.rare(screen, sequence, body, action) };
+        let term = &mut screen.term;
+        let first = numbers.or(0, 1);
+        match action {
+            b'm' => colors(term, numbers.all()),
+            b'H' | b'f' => term.goto(i32::from(first) - 1, usize::from(numbers.or(1, 1)) - 1),
+            b'A' => term.move_up(first.into()),
+            b'B' => term.move_down(first.into()),
+            b'C' => term.move_forward(first.into()),
+            b'D' => term.move_backward(first.into()),
+            b'G' => term.goto_col(usize::from(first) - 1),
+            b'd' => term.goto_line(i32::from(first) - 1),
+            b'K' => match numbers.all()[0] {
+                0 => term.clear_line(LineClearMode::Right),
+                1 => term.clear_line(LineClearMode::Left),
+                2 => term.clear_line(LineClearMode::All),
+                _ => {}
+            },
+            b'J' if numbers.all()[0] == 0 => term.clear_screen(ClearMode::Below),
+            b'X' => term.erase_chars(first.into()),
+            b'P' => term.delete_chars(first.into()),
+            b'@' => term.insert_blank(first.into()),
+            // vte has not seen the character.
+            b'b' => {
+                for _ in 0..if self.last.is_some() { first } else { 0 } {
+                    screen.term.input(self.last.unwrap_or(' '));
+                    screen.trim();
+                }
+            }
+            _ => self.other(screen, sequence),
+        }
+        None
+    }
+
+    fn rare<T: EventListener>(&mut self, screen: &mut Screen<T>, sequence: &[u8], body: &[u8], action: u8) -> Option<Piece<'static>> {
+        match (body, action) {
+            (b">" | b">0", b'q') => {
+                return Some(Piece::Reply(concat!("\x1bP>|ai-terminal ", env!("CARGO_PKG_VERSION"), "\x1b\\").into()));
+            }
+            // This program is dark, whatever the desktop is.
+            (b"?996", b'n') => return Some(Piece::Reply(DARK.into())),
+            ([b'?', numbers @ .., b'$'], b'p') => {
+                let on = match numbers {
+                    b"2026" => self.sync.is_some(),
+                    b"2031" => self.tell_theme,
+                    b"2048" => self.tell_size,
+                    _ => {
+                        self.other(screen, sequence);
+                        return None;
+                    }
+                };
+                let mode = String::from_utf8_lossy(numbers);
+                return Some(Piece::Reply(format!("\x1b[?{mode};{}$y", if on { 1 } else { 2 }).into()));
+            }
+            ([b'?', numbers @ ..], b'h' | b'l') => {
+                let (on, mut out, mut theirs) = (action == b'h', None, Vec::new());
+                for number in numbers.split(|b| *b == b';') {
+                    match number {
+                        b"2026" => {
+                            self.done = !on && self.sync.is_some();
+                            self.sync = on.then(|| Instant::now() + SYNC);
+                        }
+                        b"2031" => self.tell_theme = on,
+                        b"2048" => {
+                            self.tell_size = on;
+                            out = on.then_some(Piece::TellSize);
+                        }
+                        other => theirs.push(other),
+                    }
+                }
+                if !theirs.is_empty() {
+                    let sequence = [b"\x1b[?", &theirs.join(&b';')[..], &[action]].concat();
+                    self.other(screen, &sequence);
+                }
+                return out;
+            }
+            _ => self.other(screen, sequence),
+        }
+        None
+    }
+
+    /// An OSC sequence has ended: what it says, if it is one of ours.
+    fn ours(&mut self) -> Option<Piece<'static>> {
+        let osc = std::mem::take(&mut self.osc);
+        if osc.len() >= MAX_OSC {
+            return None;
+        }
+        let (kind, rest) = osc.split_at(osc.iter().position(|b| *b == b';')?);
+        let rest = &rest[1..];
+        let text = |b: &[u8]| -> String { String::from_utf8_lossy(b).chars().filter(|c| !c.is_control()).take(300).collect() };
+        match kind {
+            b"133" => marks::parse(rest).map(Piece::Mark),
+            b"9" if rest == b"4" || rest.starts_with(b"4;") => progress(rest),
+            // ConEmu's other commands have numbers too.
+            b"9" if rest.len() > 1 && rest[0].is_ascii_digit() && rest.contains(&b';') => None,
+            b"9" => Some(Piece::Notify { title: None, body: text(rest) }),
+            b"777" => {
+                let mut parts = rest.strip_prefix(b"notify;")?.splitn(2, |b| *b == b';');
+                let (title, body) = (text(parts.next()?), text(parts.next().unwrap_or_default()));
+                Some(if body.is_empty() { Piece::Notify { title: None, body: title } } else { Piece::Notify { title: Some(title), body } })
+            }
+            // kitty's: the simple ones, in one part and in the clear.
+            b"99" => {
+                let (about, body) = rest.split_at(rest.iter().position(|b| *b == b';')?);
+                let simple = about.split(|b| *b == b':').all(|p| !matches!(p, b"d=0" | b"e=1") && (!p.starts_with(b"p=") || matches!(p, b"p=title" | b"p=body")));
+                (simple && body.len() > 1).then(|| Piece::Notify { title: None, body: text(&body[1..]) })
+            }
+            _ => None,
+        }
+        .filter(|p| !matches!(p, Piece::Notify { body, .. } if body.trim().is_empty()))
+    }
+}
+
+/// CSI ? 997 ; 1 n: the colours are dark.
+pub const DARK: &str = "\x1b[?997;1n";
+
+fn progress(rest: &[u8]) -> Option<Piece<'static>> {
+    let mut numbers = rest.split(|b| *b == b';').skip(1).map(|n| std::str::from_utf8(n).ok()?.parse::<u8>().ok());
+    let state = numbers.next().flatten()?;
+    let percent = numbers.next().flatten().unwrap_or(0).min(100);
+    Some(Piece::Progress(match state {
+        0 => Progress::None,
+        1 => Progress::Normal(percent),
+        2 => Progress::Error(percent),
+        3 => Progress::Busy,
+        4 => Progress::Paused(percent),
+        _ => return None,
+    }))
+}
+
+/// The numbers in a sequence that has nothing but numbers in it.
+struct Numbers {
+    list: [u16; 16],
+    count: usize,
+}
+
+impl Numbers {
+    fn read(body: &[u8]) -> Option<Self> {
+        let mut out = Self { list: [0; 16], count: 1 };
+        for b in body {
+            match b {
+                b'0'..=b'9' => {
+                    let n = &mut out.list[out.count - 1];
+                    *n = n.saturating_mul(10).saturating_add(u16::from(b - b'0'));
+                }
+                b';' if out.count < out.list.len() => out.count += 1,
+                _ => return None,
+            }
+        }
+        Some(out)
+    }
+
+    fn all(&self) -> &[u16] {
+        &self.list[..self.count]
+    }
+
+    /// 0 is the same as nothing.
+    fn or(&self, i: usize, default: u16) -> u16 {
+        self.all().get(i).copied().filter(|n| *n != 0).unwrap_or(default)
+    }
+}
+
+fn end(bytes: &[u8]) -> End {
+    let from = match bytes.get(1) {
+        None => return End::Open,
+        // Inside a string there are other rules.
+        Some(b']' | b'P' | b'X' | b'^' | b'_') => return End::At(2),
+        Some(b'[') => 2,
+        Some(_) => 1,
+    };
+    let last = if from == 2 { 0x40..=0x7e } else { 0x30..=0x7e };
+    for (i, b) in bytes.iter().enumerate().skip(from) {
+        match b {
+            0x1b => return End::Cut(i),
+            0x18 | 0x1a => return End::At(i + 1),
+            b if last.contains(b) => return End::At(i + 1),
+            _ => {}
+        }
+    }
+    End::Open
+}
+
+/// How many of the bytes are printable ASCII.
+fn plain(bytes: &[u8]) -> usize {
+    let printable = |b: &u8| (0x20..0x7f).contains(b);
+    // Sixteen at a time, without a branch for each: the compiler makes one
+    // instruction of it.
+    let (blocks, _) = bytes.as_chunks::<16>();
+    let whole = 16 * blocks.iter().take_while(|b| b.iter().fold(true, |all, b| all & (b.wrapping_sub(0x20) < 0x5f))).count();
+    whole + bytes[whole..].iter().take_while(|b| printable(b)).count()
+}
+
+/// Characters that take one cell each, at the cursor, as `Term::input` would
+/// write them.
+fn write<T: EventListener, C: Copy + Into<char>>(screen: &mut Screen<T>, mut text: &[C]) {
+    const WIDE: Flags = Flags::WIDE_CHAR.union(Flags::WIDE_CHAR_SPACER);
+    let mode = *screen.term.mode();
+    let cursor = &screen.term.grid().cursor;
+    let sets = &cursor.charsets;
+    let simple = !mode.contains(TermMode::INSERT)
+        && mode.contains(TermMode::LINE_WRAP)
+        && cursor.template.extra.is_none()
+        && [CharsetIndex::G0, CharsetIndex::G1, CharsetIndex::G2, CharsetIndex::G3].into_iter().all(|i| sets[i] == StandardCharset::Ascii);
+    if !simple {
+        for c in text {
+            screen.term.input((*c).into());
+        }
+        return screen.trim();
+    }
+    while !text.is_empty() {
+        let grid = screen.term.grid_mut();
+        let (point, columns) = (grid.cursor.point, grid.columns());
+        let n = text.len().min(columns - point.column.0);
+        let (fg, bg, flags) = (grid.cursor.template.fg, grid.cursor.template.bg, grid.cursor.template.flags);
+        let wraps = grid.cursor.input_needs_wrap;
+        let cells = &mut grid[point.line][point.column..point.column + n];
+        // Nothing in them that must be let go of, and no halves of wide ones.
+        let (mut wide, mut more) = (false, false);
+        for c in &*cells {
+            wide |= c.flags.intersects(WIDE);
+            more |= c.extra.is_some();
+        }
+        if wraps || wide {
+            // The first one: to the next line, or over half of a wide one.
+            screen.term.input(text[0].into());
+            text = &text[1..];
+            screen.trim();
+            continue;
+        }
+        if more {
+            cells.iter_mut().for_each(|c| c.extra = None);
+        }
+        for (cell, c) in cells.iter_mut().zip(text) {
+            // SAFETY: a valid place, and what is overwritten without being
+            // dropped has nothing to drop: `extra` is None.
+            unsafe { std::ptr::write(cell, Cell { c: (*c).into(), fg, bg, flags, extra: None }) };
+        }
+        if point.column + n < columns {
+            grid.cursor.point.column += n;
+        } else {
+            grid.cursor.point.column = Column(columns - 1);
+            grid.cursor.input_needs_wrap = true;
+        }
+        text = &text[n..];
+    }
+}
+
+/// SGR.
+fn colors<T: EventListener>(term: &mut Term<T>, numbers: &[u16]) {
+    use NamedColor as N;
+    const PALE: [N; 8] = [N::Black, N::Red, N::Green, N::Yellow, N::Blue, N::Magenta, N::Cyan, N::White];
+    const BRIGHT: [N; 8] = [
+        N::BrightBlack, N::BrightRed, N::BrightGreen, N::BrightYellow, N::BrightBlue, N::BrightMagenta, N::BrightCyan, N::BrightWhite,
+    ];
+    let mut numbers = numbers.iter().copied();
+    while let Some(n) = numbers.next() {
+        let digit = usize::from(n % 10);
+        let attribute = match n {
+            0 => Attr::Reset,
+            1 => Attr::Bold,
+            2 => Attr::Dim,
+            3 => Attr::Italic,
+            4 => Attr::Underline,
+            7 => Attr::Reverse,
+            8 => Attr::Hidden,
+            9 => Attr::Strike,
+            21 => Attr::CancelBold,
+            22 => Attr::CancelBoldDim,
+            23 => Attr::CancelItalic,
+            24 => Attr::CancelUnderline,
+            27 => Attr::CancelReverse,
+            28 => Attr::CancelHidden,
+            29 => Attr::CancelStrike,
+            30..=37 => Attr::Foreground(Color::Named(PALE[digit])),
+            39 => Attr::Foreground(Color::Named(N::Foreground)),
+            40..=47 => Attr::Background(Color::Named(PALE[digit])),
+            49 => Attr::Background(Color::Named(N::Background)),
+            90..=97 => Attr::Foreground(Color::Named(BRIGHT[digit])),
+            100..=107 => Attr::Background(Color::Named(BRIGHT[digit])),
+            59 => Attr::UnderlineColor(None),
+            38 | 48 | 58 => {
+                let Some(color) = color(&mut numbers) else { continue };
+                match n {
+                    38 => Attr::Foreground(color),
+                    48 => Attr::Background(color),
+                    _ => Attr::UnderlineColor(Some(color)),
+                }
+            }
+            _ => continue,
+        };
+        term.terminal_attribute(attribute);
+    }
+}
+
+fn color(numbers: &mut impl Iterator<Item = u16>) -> Option<Color> {
+    let mut byte = || u8::try_from(numbers.next()?).ok();
+    match byte()? {
+        2 => Some(Color::Spec(Rgb { r: byte()?, g: byte()?, b: byte()? })),
+        5 => Some(Color::Indexed(byte()?)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alacritty_terminal::{
+        event::VoidListener,
+        index::Point,
+        term::{self, TermDamage, test::TermSize},
+    };
+
+    const LIMIT: usize = 50;
+
+    fn screen(cols: usize, rows: usize) -> Screen<VoidListener> {
+        let config = term::Config { scrolling_history: Screen::<VoidListener>::history_for(LIMIT), kitty_keyboard: true, ..Default::default() };
+        Screen::new(Term::new(config, &TermSize::new(cols, rows), VoidListener), LIMIT)
+    }
+
+    fn feed(stream: &mut Stream, screen: &mut Screen<VoidListener>, mut bytes: &[u8]) -> Vec<String> {
+        let mut out = Vec::new();
+        while !bytes.is_empty() {
+            let n = stream.feed(screen, bytes, |_, p| out.push(match p {
+                Piece::Bytes(b) => String::from_utf8_lossy(b).into_owned(),
+                p => format!("{p:?}"),
+            }));
+            bytes = &bytes[n..];
+        }
+        out
+    }
+
+    struct Dice(u64);
+
+    impl Dice {
+        fn roll(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
+    }
+
+    /// Whatever a program can think of.
+    fn anything(dice: &mut Dice) -> Vec<u8> {
+        const PARTS: [&str; 40] = [
+            "hej", "a longer piece of text that may wrap around", "\r\n", "\n", "\r", "\t", "\x08", "\x1b[31m", "\x1b[0m", "\x1b[1;38;5;200m",
+            "\x1b[48;2;1;2;3m", "\x1b[4:3m", "\x1b[58:2::1:2:3m", "\x1b[K", "\x1b[1K", "\x1b[2J", "\x1b[H", "日本語", "e\u{301}", "👍🏽",
+            "\x1b(0qqq\x1b(B", "\x0eabc\x0f", "\x1b[4h", "\x1b[4l", "\x1b[?7l", "\x1b[?7h", "\x1b[?1049h", "\x1b[?1049l", "\x1b]0;title\x07",
+            "\x1b]8;id=x;http://a.b\x1b\\", "\x1b]8;;\x1b\\", "\x1bM", "\x1b7", "\x1b8", "\x1b[5b", "\u{85}\u{a0}", "\x1bP+q544e\x1b\\", "\x1b_Gi=1;AAAA\x1b\\",
+            "\x1b[3J", "\x1bc",
+        ];
+        match dice.roll(10) {
+            0 => {
+                let (a, b) = (dice.roll(12), dice.roll(30));
+                let last = b"HfABCDGdJKXP@LMrSTEFsuIZgh`ae"[dice.roll(29)] as char;
+                format!("\x1b[{a};{b}{last}").into_bytes()
+            }
+            1 => vec![dice.roll(256) as u8],
+            2 => format!("\x1b[{}m", dice.roll(110)).into_bytes(),
+            3 => b"\x1b[3\x1b[1mx\x1b[\x0a1Cy\x1b[2\x18z\x1b]0;half\x1b[1mk\xc3(\xe2\x82".to_vec(),
+            _ => PARTS[if dice.roll(30) == 0 { dice.roll(40) } else { dice.roll(38) }].as_bytes().to_vec(),
+        }
+    }
+
+    #[test]
+    fn the_same_as_vte() {
+        for seed in 1..=400u64 {
+            let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let (cols, rows) = (2 + dice.roll(30), 1 + dice.roll(12));
+            let (mut ours, mut theirs) = (screen(cols, rows), screen(cols, rows));
+            let (mut stream, mut vte) = (Stream::new(), Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new());
+            let bytes: Vec<u8> = (0..300).flat_map(|_| anything(&mut dice)).collect();
+            let mut rest = &bytes[..];
+            let mut before = 0;
+            while !rest.is_empty() {
+                let (now, later) = rest.split_at((1 + dice.roll(60)).min(rest.len()));
+                feed(&mut stream, &mut ours, now);
+                rest = later;
+                // vte 0.15 loses the character after one that is cut in two:
+                // it gets everything whole.
+                if !stream.carry.is_empty() {
+                    continue;
+                }
+                let done = bytes.len() - rest.len();
+                vte.advance(&mut theirs.term, &bytes[before..done]);
+                let shown = || format!("seed {seed}, {cols}x{rows}, {}", bytes[before..done].escape_ascii());
+                assert_eq!(ours.mode(), theirs.mode(), "{}", shown());
+                assert_eq!(ours.grid().cursor, theirs.grid().cursor, "{}", shown());
+                let lines = ours.history_size().min(theirs.history_size()) as i32;
+                assert!(ours.history_size() >= LIMIT.min(theirs.history_size()), "{}", shown());
+                for line in -lines..rows as i32 {
+                    assert_eq!(ours.grid()[Line(line)], theirs.grid()[Line(line)], "line {line}, {}", shown());
+                }
+                let damage = |s: &mut Screen<VoidListener>| {
+                    let out = match s.term.damage() {
+                        TermDamage::Full => None,
+                        TermDamage::Partial(lines) => Some(lines.collect::<Vec<_>>()),
+                    };
+                    s.term.reset_damage();
+                    out
+                };
+                assert_eq!(damage(&mut ours), damage(&mut theirs), "{}", shown());
+                before = done;
+            }
+        }
+    }
+
+    #[test]
+    fn lines_keep_their_numbers() {
+        let (mut screen, mut stream) = (screen(20, 5), Stream::new());
+        feed(&mut stream, &mut screen, b"one\r\ntwo\r\n");
+        let id = screen.id(Line(1));
+        assert_eq!(id, 1);
+        for i in 0..40 {
+            feed(&mut stream, &mut screen, format!("line {i}\r\n").as_bytes());
+        }
+        let line = screen.line(id).unwrap();
+        assert_eq!(screen.bounds_to_string(Point::new(line, Column(0)), Point::new(line, Column(19))), "two");
+        // Far more than the history holds, in one go.
+        feed(&mut stream, &mut screen, &b"x\r\n".repeat(5000));
+        assert_eq!(screen.line(id), None);
+        assert_eq!(screen.id(Line(4)), 5042);
+        assert!((LIMIT..=LIMIT + SLACK).contains(&screen.history_size()));
+        // Emptied.
+        feed(&mut stream, &mut screen, b"\x1b[3Jhere");
+        assert_eq!(screen.history_size(), 0);
+        assert_eq!(screen.id(Line(4)), 5042);
+        // On the other screen nothing happens to them.
+        feed(&mut stream, &mut screen, b"\x1b[?1049hfull\r\n\n\n\n\n\n\n\x1b[?1049l");
+        assert_eq!(screen.id(Line(4)), 5042);
+        feed(&mut stream, &mut screen, b"\x1b[?1049h\x1bc");
+        assert_eq!(screen.id(Line(4)), 5042);
+    }
+
+    #[test]
+    fn synchronized_updates_end_a_turn() {
+        let (mut screen, mut stream) = (screen(20, 5), Stream::new());
+        let bytes = b"\x1b[?2026hab\x1b[?2026lcd";
+        let n = stream.feed(&mut screen, bytes, |_, _| {});
+        assert_eq!(&bytes[n..], b"cd");
+        assert!(stream.done && stream.sync.is_none());
+        let n = stream.feed(&mut screen, b"\x1b[?25;2026lx", |_, _| {});
+        assert_eq!(n, 12);
+        assert!(!screen.mode().contains(TermMode::SHOW_CURSOR));
+    }
+
+    #[test]
+    fn sequences_of_our_own() {
+        let said = |bytes: &[u8]| {
+            let mut all = Vec::new();
+            // Cut everywhere, and whole.
+            for cut in 0..bytes.len() {
+                let (mut screen, mut stream) = (screen(20, 5), Stream::new());
+                let mut out = Vec::new();
+                for part in [&bytes[..cut], &bytes[cut..]] {
+                    stream.feed(&mut screen, part, |_, p| if !matches!(p, Piece::Bytes(_)) { out.push(format!("{p:?}")) });
+                }
+                all.push(out);
+            }
+            all.dedup();
+            assert_eq!(all.len(), 1, "{all:?}");
+            all.remove(0).join(" ")
+        };
+        assert_eq!(said(b"\x1b]9;4;1;40\x07"), "Progress(Normal(40))");
+        assert_eq!(said(b"\x1b]9;4;3\x1b\\"), "Progress(Busy)");
+        assert_eq!(said(b"\x1b]9;4;0;\x1b\\"), "Progress(None)");
+        assert_eq!(said(b"\x1b]9;Klar\x07"), r#"Notify { title: None, body: "Klar" }"#);
+        assert_eq!(said(b"\x1b]9;2;x\x07"), "");
+        assert_eq!(said(b"\x1b]777;notify;Bygget;Klart; nu\x1b\\"), r#"Notify { title: Some("Bygget"), body: "Klart; nu" }"#);
+        assert_eq!(said(b"\x1b]99;i=1:d=1;Hej\x1b\\"), r#"Notify { title: None, body: "Hej" }"#);
+        assert_eq!(said(b"\x1b]99;i=1:p=close;\x1b\\"), "");
+        assert_eq!(said(b"\x1b[?2048h"), "TellSize");
+        assert_eq!(said(b"\x1b[?2026$p"), r#"Reply("\u{1b}[?2026;2$y")"#);
+        assert_eq!(said(b"\x1b[?996n"), r#"Reply("\u{1b}[?997;1n")"#);
+        assert!(said(b"\x1b[>q").contains("ai-terminal"));
+        assert_eq!(said(b"\x1b]133;A\x07$ \x1b]133;D;2\x07"), "Mark(PromptStart) Mark(CommandEnd { status: Some(2) })");
+        // Cancelled, or cut by another sequence.
+        assert_eq!(said(b"\x1b]9;Klar\x18\x1b]9;x\x1b[m"), "");
+    }
+
+    #[test]
+    fn every_byte_is_told_once() {
+        let input = b"\x1b]133;C\x07out \xc3\xa5\x1b[1m!\x1b]133;D;0\x1b\\\r\n";
+        for cut in 0..input.len() {
+            let (mut screen, mut stream) = (screen(20, 5), Stream::new());
+            let mut out = Vec::new();
+            for part in [&input[..cut], &input[cut..]] {
+                stream.feed(&mut screen, part, |_, p| if let Piece::Bytes(b) = p { out.extend_from_slice(b) });
+            }
+            assert_eq!(out, input, "cut at {cut}");
+        }
+    }
+
+    #[test]
+    fn plain_text_is_measured_right() {
+        for n in 0..40 {
+            let mut text = vec![b'~'; n];
+            assert_eq!(plain(&text), n);
+            text.push(0x7f);
+            text.extend([b' '; 20]);
+            assert_eq!(plain(&text), n);
+        }
+    }
+}

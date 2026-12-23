@@ -1,5 +1,6 @@
 // Everything in the window is a rectangle: a filled shape, a glyph from one
-// of the two atlases, a shadow or a wave. One draw call, back to front.
+// of the two atlases, a shadow or a wave. The terminals' cells have shaders
+// of their own further down.
 
 struct Screen { size: vec2<f32>, srgb: f32, pad: f32 };
 
@@ -114,8 +115,98 @@ fn fs(in: Out) -> @location(0) vec4<f32> {
     let c = paint(in);
     // Colours are blended as they are, like every other program does. A
     // surface that only comes as sRGB converts back what this undoes.
-    if screen.srgb > 0.5 && c.a > 0.0 && in.kind != 5u {
+    if in.kind == 5u {
+        return c;
+    }
+    return shown(c);
+}
+
+fn shown(c: vec4<f32>) -> vec4<f32> {
+    if screen.srgb > 0.5 && c.a > 0.0 {
         return vec4<f32>(to_linear(c.rgb / c.a) * c.a, c.a);
     }
     return c;
+}
+
+// A terminal: where it is, how large its cells are, and its scale.
+struct Place { origin: vec2<f32>, cell: vec2<f32>, scale: f32 };
+
+@group(1) @binding(0) var<uniform> place: Place;
+
+struct Cell {
+    @builtin(vertex_index) i: u32,
+    @location(0) at: vec2<u32>,
+    @location(1) uv: vec4<u32>,
+    @location(2) offset: vec2<i32>,
+    @location(3) fg: vec4<f32>,
+    @location(4) bg: vec4<f32>,
+    @location(5) kind: u32,
+};
+
+struct CellOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) color: vec4<f32>,
+    @location(2) @interpolate(flat) kind: u32,
+};
+
+fn on_screen(p: vec2<f32>) -> vec4<f32> {
+    let pixel = place.origin + p * place.scale;
+    return vec4<f32>(pixel.x / screen.size.x * 2.0 - 1.0, 1.0 - pixel.y / screen.size.y * 2.0, 0.0, 1.0);
+}
+
+@vertex
+fn cell_back(in: Cell) -> CellOut {
+    let corner = vec2<f32>(f32(in.i & 1u), f32(in.i >> 1u));
+    var out: CellOut;
+    // Nothing to see: no size.
+    let size = select(vec2<f32>(0.0), place.cell, in.bg.a > 0.0);
+    out.position = on_screen(vec2<f32>(in.at) * place.cell + corner * size);
+    out.color = vec4<f32>(in.bg.rgb * in.bg.a, in.bg.a);
+    return out;
+}
+
+@fragment
+fn fs_back(in: CellOut) -> @location(0) vec4<f32> {
+    return shown(in.color);
+}
+
+@vertex
+fn cell_glyph(in: Cell) -> CellOut {
+    let corner = vec2<f32>(f32(in.i & 1u), f32(in.i >> 1u));
+    let size = select(vec2<f32>(0.0), vec2<f32>(in.uv.zw), in.kind != 0u);
+    var out: CellOut;
+    out.position = on_screen(vec2<f32>(in.at) * place.cell + vec2<f32>(in.offset) + corner * size);
+    out.uv = vec2<f32>(in.uv.xy) + corner * size;
+    out.color = vec4<f32>(in.fg.rgb * in.fg.a, in.fg.a);
+    out.kind = in.kind;
+    return out;
+}
+
+@fragment
+fn fs_glyph(in: CellOut) -> @location(0) vec4<f32> {
+    if in.kind == 2u {
+        let size = vec2<f32>(textureDimensions(color_atlas));
+        return shown(textureSampleLevel(color_atlas, linear, in.uv / size, 0.0) * in.color.a);
+    }
+    let size = vec2<f32>(textureDimensions(mask_atlas));
+    return shown(in.color * textureSampleLevel(mask_atlas, linear, in.uv / size, 0.0).r);
+}
+
+// The whole window, in one triangle.
+@vertex
+fn vs_all(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs_nothing() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
+}
+
+@group(1) @binding(0) var picture: texture_2d<f32>;
+
+@fragment
+fn fs_copy(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    return textureLoad(picture, vec2<i32>(at.xy), 0);
 }

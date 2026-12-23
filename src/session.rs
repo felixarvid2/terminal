@@ -1,6 +1,6 @@
 //! A terminal tab: a program on a PTY, and alacritty_terminal's emulation of
 //! the screen it draws on. A thread per tab reads the PTY, passes the bytes
-//! through marks.rs and tells the window what happened.
+//! through stream.rs and tells the window what happened.
 
 use std::{
     borrow::Cow,
@@ -9,7 +9,7 @@ use std::{
     io::{self, ErrorKind, Read, Write},
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -20,22 +20,27 @@ use alacritty_terminal::{
     grid::Dimensions,
     index::{Column, Line, Point},
     sync::FairMutex,
-    term::{self, ClipboardType, Osc52, Term, TermMode, cell::Flags},
+    term::{self, ClipboardType, Osc52, Term, cell::Flags},
     tty::{self, ChildEvent, EventedPty, EventedReadWrite},
-    vte::ansi::{CursorShape as VteShape, CursorStyle, Processor, Rgb},
+    vte::ansi::{CursorShape as VteShape, CursorStyle, Rgb},
 };
 use polling::{Event as PollEvent, Events, PollMode, Poller};
 
 use crate::{
     agent::question::Finished,
+    blocks,
     config::{self, CursorShape},
-    marks::{Capture, Mark, Piece, Scanner},
+    marks::{Capture, Mark},
+    stream::{Piece, Progress, Screen, Stream},
     shell::{self, Launch},
     words::tr,
 };
 
 /// How much is read before the window gets a chance to draw.
-const READ: usize = 64 * 1024;
+pub(crate) const READ: usize = 256 * 1024;
+/// A program that draws one synchronized update after the other waits for the
+/// window this often, so that every now and then one is seen.
+const SEEN: Duration = Duration::from_millis(30);
 
 pub enum SessionEvent {
     /// Something new to draw.
@@ -46,6 +51,8 @@ pub enum SessionEvent {
     ColorRequest(usize, Arc<dyn Fn(Rgb) -> String + Send + Sync>),
     CommandStarted,
     CommandEnded(Finished),
+    Notify { title: Option<String>, body: String },
+    Progress(Progress),
     /// The program ended. `stay`: with an error worth reading.
     Exited { stay: bool },
 }
@@ -64,9 +71,63 @@ struct Shared {
     size: Mutex<WindowSize>,
     /// A Wakeup is on its way that the window has not drawn yet.
     awake: AtomicBool,
+    /// When the window last drew it.
+    drawn: Mutex<Instant>,
+    just_drawn: Condvar,
+    /// The program asked to be told whenever the size changes.
+    tell_size: AtomicBool,
+}
+
+/// What the program has written and the screen does not show yet. One thread
+/// reads while the other one carries out, so that neither waits for long.
+#[derive(Default)]
+struct Pipe {
+    /// The bytes, and whether there will be no more.
+    waiting: Mutex<(Vec<u8>, bool)>,
+    changed: Condvar,
+}
+
+impl Pipe {
+    /// Waits when there is a lot already: the program must not get ahead.
+    fn put(&self, bytes: &[u8]) {
+        let mut waiting = self.changed.wait_while(self.waiting.lock().unwrap(), |w| w.0.len() >= READ).unwrap();
+        waiting.0.extend_from_slice(bytes);
+        self.changed.notify_all();
+    }
+
+    fn close(&self) {
+        self.waiting.lock().unwrap().1 = true;
+        self.changed.notify_all();
+    }
+
+    /// All there is, into an empty buffer. Nothing: it took too long. False:
+    /// that was all.
+    fn take(&self, into: &mut Vec<u8>, timeout: Option<Duration>) -> bool {
+        let nothing = |w: &mut (Vec<u8>, bool)| w.0.is_empty() && !w.1;
+        let waiting = self.waiting.lock().unwrap();
+        let mut waiting = match timeout {
+            Some(t) => self.changed.wait_timeout_while(waiting, t, nothing).unwrap().0,
+            None => self.changed.wait_while(waiting, nothing).unwrap(),
+        };
+        std::mem::swap(&mut waiting.0, into);
+        self.changed.notify_all();
+        !(into.is_empty() && waiting.1)
+    }
 }
 
 impl Shared {
+    fn new(size: WindowSize) -> io::Result<Self> {
+        Ok(Self {
+            queue: Mutex::default(),
+            poller: Arc::new(Poller::new()?),
+            size: Mutex::new(size),
+            awake: AtomicBool::new(false),
+            drawn: Mutex::new(Instant::now()),
+            just_drawn: Condvar::new(),
+            tell_size: AtomicBool::new(false),
+        })
+    }
+
     fn send(&self, msg: Msg) {
         self.queue.lock().unwrap().push(msg);
         let _ = self.poller.notify();
@@ -126,7 +187,7 @@ fn window_size(size: Size, cell: (u32, u32)) -> WindowSize {
 }
 
 pub struct Session {
-    pub term: Arc<FairMutex<Term<Proxy>>>,
+    pub term: Arc<FairMutex<Screen<Proxy>>>,
     pub size: Size,
     cell: (u32, u32),
     shared: Arc<Shared>,
@@ -153,7 +214,7 @@ impl Session {
             CursorShape::Underline => VteShape::Underline,
         };
         let term_config = term::Config {
-            scrolling_history: config.scrollback,
+            scrolling_history: Screen::<Proxy>::history_for(config.scrollback),
             default_cursor_style: CursorStyle { shape, blinking: config.cursor_blink },
             kitty_keyboard: true,
             osc52: if config.clipboard_write { Osc52::OnlyCopy } else { Osc52::Disabled },
@@ -171,15 +232,10 @@ impl Session {
         };
         let window = window_size(size, cell);
         let pty = tty::new(&options, window, 0)?;
-        let shared = Arc::new(Shared {
-            queue: Mutex::default(),
-            poller: Arc::new(Poller::new()?),
-            size: Mutex::new(window),
-            awake: AtomicBool::new(false),
-        });
+        let shared = Arc::new(Shared::new(window)?);
         let notify: Notify = Arc::new(notify);
         let proxy = Proxy { shared: shared.clone(), notify: notify.clone() };
-        let term = Arc::new(FairMutex::new(Term::new(term_config, &size, proxy)));
+        let term = Arc::new(FairMutex::new(Screen::new(Term::new(term_config, &size, proxy), config.scrollback)));
         let session = Self {
             term: term.clone(),
             size,
@@ -196,8 +252,7 @@ impl Session {
             notify,
             child: session.child,
             shell: launch.shell,
-            parser: Processor::new(),
-            scanner: Scanner::default(),
+            stream: Stream::new(),
             prompt_end: None,
             running: None,
         };
@@ -219,13 +274,24 @@ impl Session {
         (self.size, self.cell) = (size, cell);
         let window = window_size(size, cell);
         *self.shared.size.lock().unwrap() = window;
-        self.term.lock().resize(size);
+        {
+            let mut screen = self.term.lock();
+            let mut commands = std::mem::take(&mut screen.blocks);
+            blocks::resize(&mut screen, &mut commands, size);
+            screen.blocks = commands;
+        }
         self.shared.send(Msg::Resize(window));
     }
 
     /// The window is about to draw: anything newer needs a new Wakeup.
     pub fn drawing(&self) {
         self.shared.awake.store(false, Ordering::Release);
+    }
+
+    /// What was new has been drawn.
+    pub fn drawn(&self) {
+        *self.shared.drawn.lock().unwrap() = Instant::now();
+        self.shared.just_drawn.notify_all();
     }
 
     /// The process group that has the terminal.
@@ -268,52 +334,82 @@ struct Running {
     capture: Capture,
 }
 
-struct Worker {
-    term: Arc<FairMutex<Term<Proxy>>>,
+pub(crate) struct Worker {
+    pub(crate) term: Arc<FairMutex<Screen<Proxy>>>,
     shared: Arc<Shared>,
     notify: Notify,
     child: i32,
     shell: bool,
-    parser: Processor,
-    scanner: Scanner,
+    stream: Stream,
     /// The column where the command line starts.
     prompt_end: Option<Column>,
     running: Option<Running>,
 }
 
 impl Worker {
-    fn run(mut self, mut pty: tty::Pty) {
+    /// Carries out what comes through the pipe until it is closed.
+    fn carry_out(mut self, pipe: &Pipe) -> Self {
+        let mut bytes = Vec::with_capacity(READ);
+        loop {
+            bytes.clear();
+            let sync = self.stream.sync;
+            let more = pipe.take(&mut bytes, sync.map(|t| t.saturating_duration_since(Instant::now())));
+            // A program that started a synchronized update and did not end it.
+            if sync.is_some_and(|t| t <= Instant::now()) {
+                self.stream.sync = None;
+                self.term.lock().held = false;
+                self.wake();
+            }
+            self.process(&bytes);
+            if !more {
+                return self;
+            }
+        }
+    }
+
+    fn run(self, mut pty: tty::Pty) {
         let started = Instant::now();
+        let (shared, notify, shell) = (self.shared.clone(), self.notify.clone(), self.shell);
+        let pipe = Arc::new(Pipe::default());
+        let other_end = pipe.clone();
+        let screen = std::thread::Builder::new().name("screen".into()).spawn(move || self.carry_out(&other_end));
+        let Ok(screen) = screen else { return notify(SessionEvent::Exited { stay: false }) };
+        let finish = |text: Option<String>| {
+            pipe.close();
+            // Its panic has been printed already.
+            let Ok(mut worker) = screen.join() else { return };
+            if let Some(text) = text {
+                worker.say(&text);
+            }
+        };
         let mut unwritten: VecDeque<u8> = VecDeque::new();
         let mut writable = false;
         let mut buf = vec![0; READ];
         let mut events = Events::new();
         // SAFETY: the PTY is deregistered below, before it is dropped.
-        if let Err(e) = unsafe { pty.register(&self.shared.poller, PollEvent::readable(0), PollMode::Level) } {
-            self.say(&format!("poll: {e}"));
-            return (self.notify)(SessionEvent::Exited { stay: true });
+        if let Err(e) = unsafe { pty.register(&shared.poller, PollEvent::readable(0), PollMode::Level) } {
+            finish(Some(format!("poll: {e}")));
+            return notify(SessionEvent::Exited { stay: true });
         }
         let status = 'run: loop {
             events.clear();
-            let sync = self.parser.sync_timeout().sync_timeout();
-            let timeout = sync.map(|t| t.saturating_duration_since(Instant::now()));
-            match self.shared.poller.wait(&mut events, timeout) {
+            match shared.poller.wait(&mut events, None) {
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 Err(_) => break None,
                 Ok(_) => {}
             }
-            // A program that started a synchronized update and did not end it.
-            if sync.is_some_and(|t| t <= Instant::now()) {
-                self.parser.stop_sync(&mut *self.term.lock());
-                self.wake();
-            }
-            for msg in std::mem::take(&mut *self.shared.queue.lock().unwrap()) {
+            for msg in std::mem::take(&mut *shared.queue.lock().unwrap()) {
                 match msg {
                     Msg::Write(bytes) => unwritten.extend(bytes.iter()),
-                    Msg::Resize(size) => pty.on_resize(size),
+                    Msg::Resize(size) => {
+                        pty.on_resize(size);
+                        if shared.tell_size.load(Ordering::Relaxed) {
+                            unwritten.extend(size_report(size).bytes());
+                        }
+                    }
                     Msg::Quit => {
-                        let _ = pty.deregister(&self.shared.poller);
-                        return;
+                        let _ = pty.deregister(&shared.poller);
+                        return pipe.close();
                     }
                 }
             }
@@ -329,52 +425,63 @@ impl Worker {
             }
             if writable == unwritten.is_empty() {
                 writable = !writable;
-                let _ = pty.reregister(&self.shared.poller, PollEvent::new(0, true, writable), PollMode::Level);
+                let _ = pty.reregister(&shared.poller, PollEvent::new(0, true, writable), PollMode::Level);
             }
             // Before reading: what the program wrote last comes along below.
             let exited = pty.next_child_event().map(|ChildEvent::Exited(status)| status);
+            let mut gone = false;
             loop {
-                match pty.reader().read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        self.process(&buf[..n]);
-                        // After the exit: everything that is left. Otherwise
-                        // take turns with what the user types.
-                        if exited.is_none() {
-                            break;
+                // As much as there is, up to a buffer full: a read gives no
+                // more than 4 KiB at a time.
+                let mut n = 0;
+                let more = loop {
+                    match pty.reader().read(&mut buf[n..]) {
+                        Ok(0) => break false,
+                        Ok(k) => {
+                            n += k;
+                            if n == buf.len() {
+                                break true;
+                            }
+                        }
+                        Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                        Err(e) => {
+                            // Nobody has the terminal open any more (EIO).
+                            gone = e.kind() != ErrorKind::WouldBlock;
+                            break false;
                         }
                     }
-                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                    Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                    // Nobody has the terminal open any more (EIO). The exit
-                    // comes soon; until then poll would return at once.
-                    Err(_) => {
-                        if exited.is_none() {
-                            std::thread::sleep(Duration::from_millis(5));
-                        }
-                        break;
-                    }
+                };
+                pipe.put(&buf[..n]);
+                // After the exit: everything that is left. Otherwise take
+                // turns with what the user types.
+                if exited.is_none() || !more {
+                    break;
                 }
+            }
+            if gone && exited.is_none() {
+                // The exit comes soon; until then poll would return at once.
+                std::thread::sleep(Duration::from_millis(5));
             }
             if let Some(status) = exited {
                 break 'run status;
             }
         };
-        let _ = pty.deregister(&self.shared.poller);
+        let _ = pty.deregister(&shared.poller);
         let failed = status.is_none_or(|s| !s.success());
-        let stay = failed && (!self.shell || started.elapsed() < Duration::from_secs(1));
-        if stay {
+        let stay = failed && (!shell || started.elapsed() < Duration::from_secs(1));
+        finish(stay.then(|| {
             let how = status.map(|s| s.to_string()).unwrap_or_default();
-            self.say(&format!("\r\n\x1b[0;2m[{} ({how}). {}]\x1b[0m\x1b[?25l",
-                              tr("Programmet avslutades", "The program ended"),
-                              tr("Tryck Enter för att stänga", "Press Enter to close")));
-        }
-        (self.notify)(SessionEvent::Exited { stay });
+            format!("\r\n\x1b[0;2m[{} ({how}). {}]\x1b[0m\x1b[?25l",
+                    tr("Programmet avslutades", "The program ended"),
+                    tr("Tryck Enter för att stänga", "Press Enter to close"))
+        }));
+        notify(SessionEvent::Exited { stay });
     }
 
     fn say(&mut self, text: &str) {
-        self.parser.advance(&mut *self.term.lock(), text.as_bytes());
-        self.wake();
+        // Out of whatever the program was in the middle of.
+        self.process(b"\x18\x1b[?2026l");
+        self.process(text.as_bytes());
     }
 
     fn wake(&self) {
@@ -383,48 +490,124 @@ impl Worker {
         }
     }
 
-    fn process(&mut self, bytes: &[u8]) {
-        let mut term = self.term.lock();
-        let (parser, running, prompt_end) = (&mut self.parser, &mut self.running, &mut self.prompt_end);
-        self.scanner.feed(bytes, |piece| match piece {
+    /// Without a PTY, for the measurements in bench.rs.
+    #[cfg(test)]
+    pub(crate) fn alone(size: Size) -> Self {
+        let shared = Arc::new(Shared::new(window_size(size, (10, 22))).unwrap());
+        let notify: Notify = Arc::new(|_| {});
+        let config = term::Config { scrolling_history: Screen::<Proxy>::history_for(10_000), ..Default::default() };
+        let proxy = Proxy { shared: shared.clone(), notify: notify.clone() };
+        Self {
+            term: Arc::new(FairMutex::new(Screen::new(Term::new(config, &size, proxy), 10_000))),
+            shared,
+            notify,
+            child: 0,
+            shell: true,
+            stream: Stream::new(),
+            prompt_end: None,
+            running: None,
+        }
+    }
+
+    pub(crate) fn process(&mut self, bytes: &[u8]) {
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let n = self.turn(rest);
+            rest = &rest[n..];
+            if self.stream.sync.is_none() {
+                self.wake();
+            }
+            if self.stream.done && self.shared.awake.load(Ordering::Acquire) {
+                let drawn = self.shared.drawn.lock().unwrap();
+                let since = drawn.elapsed();
+                // Not for a tab that nobody sees.
+                if since > SEEN && since < Duration::from_secs(1) {
+                    drop(self.shared.just_drawn.wait_timeout(drawn, Duration::from_millis(10)));
+                }
+            }
+        }
+    }
+
+    fn turn(&mut self, bytes: &[u8]) -> usize {
+        let mut screen = self.term.lock();
+        let (running, prompt_end) = (&mut self.running, &mut self.prompt_end);
+        let used = self.stream.feed(&mut screen, bytes, |screen, piece| match piece {
             Piece::Bytes(b) => {
-                parser.advance(&mut *term, b);
                 if let Some(r) = running {
                     r.capture.push(b);
-                    r.full_screen |= term.mode().contains(TermMode::ALT_SCREEN);
+                    r.full_screen |= screen.alternate();
                 }
             }
-            Piece::Mark(Mark::PromptStart) => {}
-            Piece::Mark(Mark::PromptEnd) => *prompt_end = Some(term.grid().cursor.point.column),
-            Piece::Mark(Mark::CommandStart { command, unsure }) => {
-                if running.is_none() {
-                    let (command, private) = match (command, unsure) {
-                        (Some(c), true) => again_or_private(c, typed(&term, prompt_end.take())),
-                        (c, _) => {
-                            let private = c.as_ref().is_some_and(|c| c.starts_with(' '));
-                            (c.filter(|_| !private), private)
+            Piece::Mark(mark) => {
+                let cursor = screen.grid().cursor.point;
+                let line = screen.id(cursor.line);
+                // Marks on the other screen say nothing about this one.
+                let here = !screen.alternate();
+                match mark {
+                    Mark::PromptStart if here => {
+                        let oldest = screen.id(screen.topmost_line());
+                        screen.blocks.prompt_starts(line, oldest);
+                    }
+                    Mark::PromptEnd => {
+                        *prompt_end = Some(cursor.column);
+                        if here {
+                            screen.blocks.input_starts(line, cursor.column.0);
                         }
-                    };
-                    *running = Some(Running { command, private, full_screen: false, capture: Capture::default() });
-                    (self.notify)(SessionEvent::CommandStarted);
+                    }
+                    Mark::CommandStart { command, unsure } if running.is_none() => {
+                        let (command, private) = match (command, unsure) {
+                            (Some(c), true) => again_or_private(c, typed(&screen.term, prompt_end.take())),
+                            (c, _) => {
+                                let private = c.as_ref().is_some_and(|c| c.starts_with(' '));
+                                (c.filter(|_| !private), private)
+                            }
+                        };
+                        if here {
+                            screen.blocks.output_starts(line);
+                        }
+                        *running = Some(Running { command, private, full_screen: false, capture: Capture::default() });
+                        (self.notify)(SessionEvent::CommandStarted);
+                    }
+                    Mark::CommandEnd { status } => {
+                        if let Some(r) = running.take() {
+                            if here {
+                                // A last line without an end is output too.
+                                screen.blocks.ends(line + u64::from(cursor.column > 0), status);
+                            }
+                            (self.notify)(SessionEvent::CommandEnded(Finished {
+                                command: r.command,
+                                status,
+                                output: r.capture.text(),
+                                cwd: cwd(self.child).map(|d| shell::tilde(&d)),
+                                full_screen: r.full_screen,
+                                private: r.private,
+                            }));
+                        }
+                    }
+                    Mark::PromptStart | Mark::CommandStart { .. } => {}
                 }
             }
-            Piece::Mark(Mark::CommandEnd { status }) => {
-                if let Some(r) = running.take() {
-                    (self.notify)(SessionEvent::CommandEnded(Finished {
-                        command: r.command,
-                        status,
-                        output: r.capture.text(),
-                        cwd: cwd(self.child).map(|d| shell::tilde(&d)),
-                        full_screen: r.full_screen,
-                        private: r.private,
-                    }));
-                }
+            Piece::Notify { title, body } => (self.notify)(SessionEvent::Notify { title, body }),
+            Piece::Progress(p) => (self.notify)(SessionEvent::Progress(p)),
+            Piece::Reply(text) => self.shared.send(Msg::Write(match text {
+                Cow::Borrowed(t) => t.as_bytes().into(),
+                Cow::Owned(t) => t.into_bytes().into(),
+            })),
+            Piece::TellSize => {
+                let size = *self.shared.size.lock().unwrap();
+                self.shared.send(Msg::Write(size_report(size).into_bytes().into()));
             }
         });
-        drop(term);
-        self.wake();
+        screen.held = self.stream.sync.is_some();
+        self.shared.tell_size.store(self.stream.tell_size, Ordering::Relaxed);
+        used
     }
+}
+
+/// Mode 2048: the size, in rows and columns and in pixels.
+fn size_report(s: WindowSize) -> String {
+    let (h, w) = (u32::from(s.num_lines) * u32::from(s.cell_height), u32::from(s.num_cols) * u32::from(s.cell_width));
+    format!("\x1b[48;{};{};{h};{w}t", s.num_lines, s.num_cols)
 }
 
 /// The command line as it stands on the screen, when Enter has just been

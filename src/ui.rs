@@ -54,6 +54,7 @@ pub enum Action {
     SearchField,
     SearchOlder,
     SearchNewer,
+    SearchExpression,
     CloseSearch,
     // Menus and dialogs
     Menu(MenuKind),
