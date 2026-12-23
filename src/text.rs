@@ -213,6 +213,10 @@ pub struct Text {
     family: String,
     /// The characters in the font of the window, of the terminal, and of symbols.
     known: [HashSet<char>; 3],
+    /// Only the fonts in the program are there so far.
+    partial: bool,
+    /// Something was drawn that they do not have.
+    lacking: bool,
     size: f32,
     pub cell: Cell,
 }
@@ -223,10 +227,21 @@ pub struct Fonts {
     system: FontSystem,
     family: String,
     known: [HashSet<char>; 3],
+    partial: bool,
 }
 
 impl Fonts {
+    /// Those in the program, which are there at once. Enough to begin with,
+    /// unless the terminal is to have another font.
+    pub fn own(font: &config::Font) -> Option<Self> {
+        (font.family == config::Font::default().family).then(|| Self::with(font, true))
+    }
+
     pub fn find(font: &config::Font) -> Self {
+        Self::with(font, false)
+    }
+
+    fn with(font: &config::Font, partial: bool) -> Self {
         let mut db = fontdb::Database::new();
         for data in [
             &include_bytes!("../assets/fonts/UbuntuSans.ttf")[..],
@@ -237,14 +252,22 @@ impl Fonts {
         ] {
             db.load_font_source(fontdb::Source::Binary(std::sync::Arc::new(data)));
         }
-        db.load_system_fonts();
+        if !partial {
+            let own = db.len();
+            db.load_system_fonts();
+            // Not another version of the same, or the text might change when
+            // the system's fonts have been found.
+            let ours = |f: &fontdb::FaceInfo| f.families.iter().any(|(n, _)| *n == UI || *n == config::Font::default().family);
+            let others: Vec<_> = db.faces().skip(own).filter(|f| ours(f)).map(|f| f.id).collect();
+            others.into_iter().for_each(|id| db.remove_face(id));
+        }
         let locale = std::env::var("LANG").unwrap_or_default();
         let locale = locale.split('.').next().unwrap_or("").replace('_', "-");
         let locale = if locale.len() < 2 { "en-US".to_string() } else { locale };
         let installed = db.faces().any(|f| f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(&font.family)));
         let family = if installed { font.family.clone() } else { config::Font::default().family };
         let known = [UI, &family, SYMBOLS].map(|name| characters(&db, name));
-        Self { system: FontSystem::new_with_locale_and_db_and_fallback(locale, db, Fallbacks), family, known }
+        Self { system: FontSystem::new_with_locale_and_db_and_fallback(locale, db, Fallbacks), family, known, partial }
     }
 }
 
@@ -264,11 +287,27 @@ impl Text {
             frame: 0,
             family: fonts.family,
             known: fonts.known,
+            partial: fonts.partial,
+            lacking: false,
             size: 0.0,
             cell: Cell::default(),
         };
         text.set_size(font.size * POINT * scale, font.line_height);
         text
+    }
+
+    /// The system's fonts have been found. True: something has to be drawn
+    /// again. The fonts in the program keep their numbers, and their glyphs.
+    pub fn complete(&mut self, fonts: Fonts) -> bool {
+        if !self.partial || fonts.family != self.family {
+            return false;
+        }
+        (self.fonts, self.known, self.partial) = (fonts.system, fonts.known, false);
+        if self.lacking {
+            self.forget_cells();
+            self.layouts.clear();
+        }
+        std::mem::take(&mut self.lacking)
     }
 
     /// The terminal's font size, in pixels.
@@ -348,6 +387,7 @@ impl Text {
         b.set_wrap(Wrap::None);
         let own = Attrs::new().family(Family::Name(family)).weight(Weight(weight)).style(if italic { Style::Italic } else { Style::Normal });
         let parts = if family == EMOJI { vec![(text, Pick::Own)] } else { split(text, &self.known[1], &self.known[2]) };
+        self.lacking |= self.partial && (family == EMOJI || parts.iter().any(|(_, p)| lacks(*p)));
         b.set_rich_text(parts.into_iter().map(|(t, pick)| (t, attributes(&own, pick))), &own, Shaping::Advanced, None);
         b.shape_until_scroll(&mut self.fonts, false);
         b
@@ -531,6 +571,7 @@ impl Text {
                 split(&s.text, &self.known[usize::from(s.mono)], &self.known[2]).into_iter().map(move |(t, pick)| (t, attributes(&own, pick)))
             })
             .collect();
+        self.lacking |= self.partial && spans.iter().any(|s| split(&s.text, &self.known[usize::from(s.mono)], &self.known[2]).iter().any(|(_, p)| lacks(*p)));
         b.set_rich_text(all, &Attrs::new().family(Family::Name(UI)), Shaping::Advanced, None);
         b.shape_until_scroll(&mut self.fonts, false);
         b
@@ -640,6 +681,11 @@ fn split<'a>(text: &'a str, own: &HashSet<char>, symbols: &HashSet<char>) -> Vec
     parts.into_iter().zip(ends).map(|((from, pick), to)| (&text[from..to], pick)).collect()
 }
 
+/// The program has no font for it.
+fn lacks(pick: Pick) -> bool {
+    matches!(pick, Pick::Emoji | Pick::Any)
+}
+
 fn attributes<'a>(own: &Attrs<'a>, pick: Pick) -> Attrs<'a> {
     let other = |own: &Attrs<'a>| own.clone().weight(Weight::NORMAL).style(Style::Normal);
     match pick {
@@ -657,6 +703,30 @@ mod tests {
     fn text(scale: f32) -> Text {
         let font = config::Font::default();
         Text::new(Fonts::find(&font), &font, scale)
+    }
+
+    #[test]
+    fn the_system_s_fonts_later() {
+        let font = config::Font::default();
+        let mut t = Text::new(Fonts::own(&font).unwrap(), &font, 1.25);
+        let mut all = text(1.25);
+        assert_eq!(t.cell.w, all.cell.w);
+        // The same glyphs from the same fonts, before and after.
+        let shapes = |t: &mut Text, s: &str| {
+            let b = t.shape(s, &font.family, 700, false, 18.0);
+            b.layout_runs().flat_map(|r| r.glyphs.iter().map(|g| (g.font_id, g.glyph_id, g.x.to_bits())).collect::<Vec<_>>()).collect::<Vec<_>>()
+        };
+        let known = "abc åäö ─ ● → ✓";
+        assert_eq!(shapes(&mut t, known), shapes(&mut all, known));
+        assert!(!t.lacking);
+        assert!(!t.complete(Fonts::find(&font)));
+        let mut t = Text::new(Fonts::own(&font).unwrap(), &font, 1.25);
+        t.cell_glyph('日', &[], WIDE);
+        let before = t.generation;
+        assert!(t.complete(Fonts::find(&font)));
+        assert!(t.generation > before);
+        assert_eq!(shapes(&mut t, "日本"), shapes(&mut all, "日本"));
+        assert!(Fonts::own(&config::Font { family: "Liberation Mono".into(), ..font.clone() }).is_none());
     }
 
     #[test]

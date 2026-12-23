@@ -111,8 +111,9 @@ fn wrong(arg: &str) -> ! {
 
 fn main() {
     let options = options();
+    let early = app::Early::new();
     let result = EventLoop::<UserEvent>::with_user_event().build().map_err(|e| e.to_string()).and_then(|events| {
-        let mut app = App::new(events.create_proxy(), options);
+        let mut app = App::new(events.create_proxy(), options, early);
         events.run_app(&mut app).map_err(|e| e.to_string())?;
         app.error().map_or(Ok(()), |e| Err(e.to_string()))
     });

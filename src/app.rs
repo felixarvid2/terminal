@@ -6,6 +6,7 @@ use std::{
     path::PathBuf,
     process::Stdio,
     sync::Arc,
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -40,10 +41,10 @@ use crate::{
     blocks,
     clipboard::Clipboard,
     config::{self, Config},
-    field::{Did, Field},
-    gfx::{Drawn, Gpu, Rect, Scene},
-    hints::Hints,
     copy_mode::CopyMode,
+    field::{Did, Field},
+    gfx::{self, Drawn, Gpu, Rect, Scene},
+    hints::Hints,
     input::{self, KeyPress, MouseKind},
     keys::{Keys, Need},
     layout::{Divider, Way},
@@ -71,6 +72,8 @@ pub enum UserEvent {
     Session(u64, SessionEvent),
     Agent(acp::Event),
     Containers(Vec<String>),
+    /// All the system's.
+    Fonts(Box<Fonts>),
     /// config.toml has been written.
     Config,
 }
@@ -160,7 +163,9 @@ pub struct App {
     pub shape: Shape,
     pub gpu_name: String,
     /// On their way, until there is a window.
-    fonts: Option<std::thread::JoinHandle<Fonts>>,
+    fonts: Option<JoinHandle<Fonts>>,
+    /// Until the first window is open.
+    gpu: Option<gfx::Early>,
     pub tabs: Vec<Tab>,
     pub active: usize,
     pub closed: Vec<Closed>,
@@ -226,9 +231,28 @@ const TOAST: Duration = Duration::from_secs(5);
 const FRAME: Duration = Duration::from_millis(6);
 const AUTOSCROLL: Duration = Duration::from_millis(40);
 
-impl App {
-    pub fn new(proxy: EventLoopProxy<UserEvent>, options: Options) -> Self {
+/// What can be done while the program connects to the screen.
+pub struct Early {
+    config: Config,
+    problem: Option<String>,
+    fonts: Option<JoinHandle<Fonts>>,
+    gpu: gfx::Early,
+}
+
+impl Early {
+    /// To be called before there are other threads.
+    pub fn new() -> Self {
         let (config, problem) = config::load();
+        let gpu = gfx::Early::new(&config.gpu);
+        let font = config.font.clone();
+        let fonts = std::thread::Builder::new().name("fonts".into()).spawn(move || Fonts::find(&font)).ok();
+        Self { config, problem, fonts, gpu }
+    }
+}
+
+impl App {
+    pub fn new(proxy: EventLoopProxy<UserEvent>, options: Options, early: Early) -> Self {
+        let Early { config, problem, fonts, gpu } = early;
         let now = Instant::now();
         Self {
             proxy,
@@ -236,10 +260,8 @@ impl App {
             watching: false,
             options,
             win: None,
-            fonts: {
-                let font = config.font.clone();
-                std::thread::Builder::new().name("fonts".into()).spawn(move || Fonts::find(&font)).ok()
-            },
+            fonts,
+            gpu: Some(gpu),
             gpu_name: String::new(),
             shape: Shape { w: 1.0, h: 1.0, scale: 1.0, maximized: false, fullscreen: false, cell: Cell::default() },
             tabs: Vec::new(),
@@ -308,9 +330,16 @@ impl App {
         }
         let window = Arc::new(events.create_window(attributes).map_err(|e| e.to_string())?);
         window.set_ime_allowed(true);
-        let fonts = self.fonts.take().and_then(|f| f.join().ok()).unwrap_or_else(|| Fonts::find(&self.config.font));
+        let mut system = self.fonts.take();
+        let own = Fonts::own(&self.config.font);
+        let fonts = own.or_else(|| system.take()?.join().ok()).unwrap_or_else(|| Fonts::find(&self.config.font));
+        if let Some(system) = system {
+            let proxy = self.proxy.clone();
+            std::thread::spawn(move || system.join().map(|f| drop(proxy.send_event(UserEvent::Fonts(Box::new(f))))));
+        }
         let text = Text::new(fonts, &self.config.font, window.scale_factor() as f32);
         self.look_at(&window, text.cell);
+        self.gpu.iter_mut().for_each(gfx::Early::clean);
         // The shell gets going while the graphics driver does.
         let launch = match self.options.command.as_slice() {
             [] => self.shell(),
@@ -327,7 +356,7 @@ impl App {
         if self.tabs.is_empty() {
             return Err(self.toast.take().map(|(t, _)| t).unwrap_or_default());
         }
-        let gpu = Gpu::new(events, window.clone(), &self.config.gpu, true)?;
+        let gpu = Gpu::new(events, window.clone(), &self.config.gpu, self.gpu.take())?;
         self.watch_config();
         self.clipboard = Some(Clipboard::new(&events.owned_display_handle()));
         self.gpu_name = gpu.name.clone();
@@ -1723,7 +1752,7 @@ impl App {
             Drawn::Again => self.redraw(),
             Drawn::Lost => {
                 win.text.reset();
-                match Gpu::new(events, win.window.clone(), &self.config.gpu, false) {
+                match Gpu::new(events, win.window.clone(), &self.config.gpu, None) {
                     Ok(gpu) => {
                         win.gpu = gpu;
                         self.redraw();
@@ -1829,6 +1858,11 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Session(id, e) => self.session_event(id, e),
             UserEvent::Agent(e) => self.agent_event(e),
             UserEvent::Config => self.reload(),
+            UserEvent::Fonts(fonts) => {
+                if self.win.as_mut().is_some_and(|w| w.text.complete(*fonts)) {
+                    self.redraw();
+                }
+            }
             UserEvent::Containers(names) => {
                 self.containers = names;
                 self.redraw();

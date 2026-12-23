@@ -18,6 +18,7 @@ use std::{
         Arc, Weak,
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
+    thread::JoinHandle,
 };
 
 use bytemuck::{Pod, Zeroable};
@@ -552,12 +553,8 @@ pub enum Drawn {
 }
 
 impl Gpu {
-    pub fn new(events: &ActiveEventLoop, window: Arc<Window>, wanted: &config::Gpu, first: bool) -> Result<Self, String> {
-        // Later there are other threads that may read the environment.
-        let asleep = first.then(|| LetNvidiaSleep::if_unused(&wanted.card));
-        let found = Self::find(events, &window, wanted);
-        drop(asleep);
-        let (instance, surface, adapter) = found?;
+    pub fn new(events: &ActiveEventLoop, window: Arc<Window>, wanted: &config::Gpu, early: Option<Early>) -> Result<Self, String> {
+        let (instance, surface, adapter) = Self::find(events, &window, wanted, early)?;
         let info = adapter.get_info();
         let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor {
             label: None,
@@ -749,18 +746,24 @@ impl Gpu {
 
     /// A card that can draw in the window: hardware before software, Vulkan
     /// before OpenGL.
-    fn find(events: &ActiveEventLoop, window: &Arc<Window>, wanted: &config::Gpu) -> Result<(Instance, Surface<'static>, Adapter), String> {
+    fn find(events: &ActiveEventLoop, window: &Arc<Window>, wanted: &config::Gpu, early: Option<Early>) -> Result<(Instance, Surface<'static>, Adapter), String> {
         let apis: &[Backends] = match wanted.api.as_str() {
             "vulkan" => &[Backends::VULKAN],
             "gl" => &[Backends::GL],
             _ => &[Backends::VULKAN, Backends::GL],
         };
+        // Later there are other threads that may read the environment.
+        let first = early.is_some();
+        let mut early = early.and_then(|mut e| e.wait());
         let mut software = None;
         let mut problem = "no Vulkan or OpenGL driver".to_string();
         for &backends in apis {
-            let instance = Instance::new(InstanceDescriptor {
-                backends,
-                ..InstanceDescriptor::new_with_display_handle(Box::new(events.owned_display_handle()))
+            let instance = early.take().filter(|_| backends == Backends::VULKAN).unwrap_or_else(|| {
+                let _asleep = first.then(|| LetNvidiaSleep::if_unused(&wanted.card));
+                Instance::new(InstanceDescriptor {
+                    backends,
+                    ..InstanceDescriptor::new_with_display_handle(Box::new(events.owned_display_handle()))
+                })
             });
             let surface = match instance.create_surface(window.clone()) {
                 Ok(s) => s,
@@ -1126,6 +1129,45 @@ fn quad_buffer(device: &Device, count: u64) -> Buffer {
         usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
+}
+
+/// Vulkan, which can load its drivers while the window is opened.
+pub struct Early {
+    thread: Option<JoinHandle<Instance>>,
+    instance: Option<Instance>,
+    asleep: Option<LetNvidiaSleep>,
+}
+
+impl Early {
+    /// To be called before there are other threads.
+    pub fn new(wanted: &config::Gpu) -> Self {
+        if wanted.api == "gl" {
+            return Self { thread: None, instance: None, asleep: None };
+        }
+        let asleep = Some(LetNvidiaSleep::if_unused(&wanted.card)).filter(|a| !a.0.is_empty());
+        let make = || {
+            let instance = Instance::new(InstanceDescriptor { backends: Backends::VULKAN, ..InstanceDescriptor::new_without_display_handle() });
+            // The drivers look for their cards the first time they are asked.
+            pollster::block_on(instance.enumerate_adapters(Backends::VULKAN));
+            instance
+        };
+        Self { thread: std::thread::Builder::new().name("vulkan".into()).spawn(make).ok(), instance: None, asleep }
+    }
+
+    /// Makes the environment what it was, for the programs in the terminal.
+    pub fn clean(&mut self) {
+        if self.asleep.is_some() {
+            self.instance = self.wait();
+        }
+    }
+
+    fn wait(&mut self) -> Option<Instance> {
+        if let Some(t) = self.thread.take() {
+            self.instance = t.join().ok();
+        }
+        self.asleep = None;
+        self.instance.take()
+    }
 }
 
 /// In a laptop with two cards, NVIDIA's driver wakes its card as soon as
