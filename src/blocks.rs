@@ -3,7 +3,7 @@
 //! the text scrolls.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     time::{Duration, Instant},
 };
 
@@ -113,7 +113,8 @@ type Place = (usize, usize);
 pub struct Places {
     /// The prompt, the command line, the output and its last row.
     blocks: Vec<[Option<Place>; 4]>,
-    pictures: Vec<Option<Place>>,
+    /// Which it is, its place, and how far below the cursor that is.
+    pictures: Vec<(u64, Option<Place>, i32)>,
 }
 
 fn wraps<T>(term: &Term<T>, line: i32) -> bool {
@@ -156,7 +157,9 @@ pub fn places<T: EventListener>(screen: &Screen<T>) -> Places {
         let last = b.end.and_then(|e| place(e.checked_sub(1)?, columns - 1));
         [place(b.prompt, 0), b.input.and_then(|(l, c)| place(l, c)), b.output.and_then(|l| place(l, 0)), last]
     };
-    Places { blocks: screen.blocks.0.iter().map(of).collect(), pictures: screen.pictures.starts().map(|l| place(l, 0)).collect() }
+    let cursor = screen.id(screen.grid().cursor.point.line);
+    let pictures = screen.pictures.starts().map(|(key, l)| (key, place(l, 0), l.saturating_sub(cursor) as i32)).collect();
+    Places { blocks: screen.blocks.0.iter().map(of).collect(), pictures }
 }
 
 /// The blocks and the pictures to their places.
@@ -174,7 +177,8 @@ pub fn put<T: EventListener>(screen: &mut Screen<T>, places: Places) {
         Some((screen.id(Line(row)), offset % columns))
     };
     // What has left the history: before everything.
-    let lines: Vec<_> = places.pictures.into_iter().map(|p| find(p).map_or(i64::MIN / 2, |(line, _)| line as i64)).collect();
+    let lines: HashMap<_, _> =
+        places.pictures.into_iter().map(|(key, p, below)| (key, find(p).map_or(i64::MIN / 2, |(line, _)| line as i64 + i64::from(below)))).collect();
     let found: Vec<_> = places.blocks.into_iter().map(|p| p.map(|p| find(p).unwrap_or((0, 0)))).collect();
     for (b, [prompt, input, output, last]) in screen.blocks.0.iter_mut().zip(found) {
         b.prompt = prompt.0;
@@ -182,7 +186,7 @@ pub fn put<T: EventListener>(screen: &mut Screen<T>, places: Places) {
         b.output = b.output.map(|_| output.0);
         b.end = b.end.map(|_| last.0 + 1);
     }
-    screen.pictures.lines().zip(lines).for_each(|(l, new)| *l = new);
+    screen.pictures.lines().for_each(|(key, l)| *l = lines.get(&key).copied().unwrap_or(*l));
     let oldest = screen.id(screen.topmost_line());
     screen.blocks.0.retain(|b| b.prompt >= oldest);
     screen.pictures.forget_before(oldest);

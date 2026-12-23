@@ -215,6 +215,8 @@ pub struct App {
     /// The tabs for the next time, if that is wanted. They are written when
     /// the window closes, and now and then before that: it may not get to it.
     pub store: Option<saved::Store>,
+    /// The window was not opened for something in particular.
+    plain: bool,
     pub to_save: bool,
     pub saved_at: Instant,
     /// config.toml is watched.
@@ -301,6 +303,7 @@ impl App {
             started: now,
             exit: false,
             store: None,
+            plain: false,
             to_save: false,
             saved_at: now,
             error: None,
@@ -346,7 +349,10 @@ impl App {
             argv => Launch::command(argv),
         };
         // A window for something else has nothing to do with the saved tabs.
-        if self.config.window.restore_tabs && self.options.command.is_empty() && self.options.cwd.is_none() {
+        self.plain = self.options.command.is_empty() && self.options.cwd.is_none();
+        if !self.config.window.restore_tabs {
+            saved::forget();
+        } else if self.plain {
             self.store = saved::Store::open();
         }
         if !self.restore() {
@@ -536,10 +542,11 @@ impl App {
             self.panel.open = false;
             self.focus(Focus::Terminal);
         }
-        match (self.config.window.restore_tabs, &self.store) {
-            (true, None) if self.options.command.is_empty() => self.store = saved::Store::open(),
-            (false, Some(store)) => {
-                let _ = store.write(None);
+        match (self.config.window.restore_tabs, old.window.restore_tabs) {
+            // Later, the tabs in the file may be those of another window.
+            (true, false) if self.plain => self.store = saved::Store::open(),
+            (false, true) => {
+                saved::forget();
                 self.store = None;
             }
             _ => {}

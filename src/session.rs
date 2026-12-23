@@ -60,6 +60,9 @@ pub enum SessionEvent {
 /// Bytes to carry out before the window may have a look.
 const TURN: usize = 32 * 1024;
 
+/// How long pictures may take of what is read at once (256 KiB).
+const PATIENCE: Duration = Duration::from_secs(1);
+
 type Notify = Arc<dyn Fn(SessionEvent) + Send + Sync>;
 
 enum Msg {
@@ -79,6 +82,8 @@ struct Shared {
     just_drawn: Condvar,
     /// The program asked to be told whenever the size changes.
     tell_size: AtomicBool,
+    /// Nobody will see what is left.
+    closing: AtomicBool,
 }
 
 /// What the program has written and the screen does not show yet. One thread
@@ -128,6 +133,7 @@ impl Shared {
             drawn: Mutex::new(Instant::now()),
             just_drawn: Condvar::new(),
             tell_size: AtomicBool::new(false),
+            closing: AtomicBool::new(false),
         })
     }
 
@@ -325,6 +331,7 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        self.shared.closing.store(true, Ordering::Relaxed);
         self.shared.send(Msg::Quit);
     }
 }
@@ -517,12 +524,16 @@ impl Worker {
 
     pub(crate) fn process(&mut self, bytes: &[u8]) {
         let mut rest = bytes;
-        while !rest.is_empty() {
+        let mut patience = PATIENCE;
+        while !rest.is_empty() && !self.shared.closing.load(Ordering::Relaxed) {
             // The window waits for as long as this takes.
             let n = self.turn(&rest[..rest.len().min(TURN)]);
             if let Some(request) = self.stream.picture.take() {
-                // The window goes on while this is unpacked.
-                let ready = request.unpack();
+                // The window goes on while this is unpacked. Small files
+                // can hold large pictures, and many: not all of those.
+                let started = Instant::now();
+                let ready = if patience.is_zero() { request.refuse() } else { request.unpack() };
+                patience = patience.saturating_sub(started.elapsed());
                 let size = *self.shared.size.lock().unwrap();
                 let answer = self.term.lock().picture(ready, (size.cell_width, size.cell_height));
                 answer.into_iter().for_each(|a| self.shared.send(Msg::Write(a.into_bytes().into())));

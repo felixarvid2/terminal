@@ -261,9 +261,12 @@ impl App {
     pub fn save(&mut self) {
         self.to_save = false;
         self.saved_at = Instant::now();
-        if let Some(store) = &self.store {
+        let saved = self.saved();
+        // A shell that does not start leaves its message in the window, and
+        // the tabs from the last time in the file.
+        if let Some(store) = self.store.as_ref().filter(|_| saved.is_some() || self.tabs.is_empty()) {
             // Nothing to do about it if it cannot be done.
-            let _ = store.write(self.saved().as_ref());
+            let _ = store.write(saved.as_ref());
         }
     }
 

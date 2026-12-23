@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 /// More than this is a mistake.
 const MOST: usize = 100;
+const FILE: &str = "tabs.json";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Window {
@@ -45,6 +46,20 @@ impl Place {
     }
 }
 
+fn dir() -> Option<PathBuf> {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state")))?;
+    Some(state.join("ai-terminal"))
+}
+
+/// Nobody wants them back.
+pub fn forget() {
+    // There may be none.
+    let _ = dir().map(|d| fs::remove_file(d.join(FILE)));
+}
+
 /// The file, for as long as this window is the one that uses it.
 pub struct Store {
     path: PathBuf,
@@ -54,18 +69,14 @@ pub struct Store {
 
 impl Store {
     pub fn open() -> Option<Self> {
-        let dir = std::env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state")))?;
-        Self::open_in(&dir.join("ai-terminal"))
+        Self::open_in(&dir()?)
     }
 
     fn open_in(dir: &Path) -> Option<Self> {
         fs::create_dir_all(dir).ok()?;
         let lock = OpenOptions::new().create(true).append(true).mode(0o600).open(dir.join("lock")).ok()?;
         flock(&lock, FlockOperation::NonBlockingLockExclusive).ok()?;
-        Some(Self { path: dir.join("tabs.json"), _lock: lock })
+        Some(Self { path: dir.join(FILE), _lock: lock })
     }
 
     pub fn read(&self) -> Option<Window> {

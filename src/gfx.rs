@@ -473,7 +473,8 @@ impl Scene {
 
 /// A picture that the card has.
 struct OnCard {
-    group: BindGroup,
+    /// None: there was no room for it.
+    group: Option<BindGroup>,
     drawn: u64,
     picture: Weak<Picture>,
 }
@@ -564,6 +565,9 @@ impl Gpu {
             ..Default::default()
         }))
         .map_err(|e| format!("{}: {e}", info.name))?;
+        // The default is to end the program. What could not be done is not
+        // seen, and that is all.
+        device.on_uncaptured_error(Arc::new(|e: Error| eprintln!("ai-terminal: {e}")));
         let lost = Arc::new(AtomicBool::new(false));
         device.set_device_lost_callback({
             let (lost, window) = (lost.clone(), window.clone());
@@ -974,9 +978,9 @@ impl Gpu {
             // or on top.
             let pictures = |pass: &mut RenderPass, level: usize| {
                 for (i, (p, _)) in (first..).zip(&g.pictures).filter(|(_, (p, _))| pictures::level(p.z) == level) {
-                    let Some(card) = self.pictures.get(&p.picture.key) else { continue };
+                    let Some(group) = self.pictures.get(&p.picture.key).and_then(|c| c.group.as_ref()) else { continue };
                     pass.set_pipeline(&self.picture);
-                    pass.set_bind_group(1, &card.group, &[]);
+                    pass.set_bind_group(1, group, &[]);
                     pass.set_vertex_buffer(0, self.picture_quads.slice(..));
                     pass.draw(0..4, i..i + 1);
                 }
@@ -1060,6 +1064,7 @@ impl Gpu {
             let skip = p.picture.levels.iter().take_while(|l| l.w.max(l.h) > most).count();
             let levels = &p.picture.levels[skip..];
             let Some(first) = levels.first() else { continue };
+            let room = self.device.push_error_scope(ErrorFilter::OutOfMemory);
             let texture = self.device.create_texture(&TextureDescriptor {
                 label: Some("picture"),
                 size: Extent3d { width: first.w, height: first.h, depth_or_array_layers: 1 },
@@ -1084,6 +1089,7 @@ impl Gpu {
                 layout: &self.copy_layout,
                 entries: &[BindGroupEntry { binding: 0, resource: BindingResource::TextureView(&texture.create_view(&TextureViewDescriptor::default())) }],
             });
+            let group = pollster::block_on(room.pop()).is_none().then_some(group);
             self.pictures.insert(p.picture.key, OnCard { group, drawn: self.drawn, picture: Arc::downgrade(&p.picture) });
         }
         let many = self.pictures.len() > MANY;

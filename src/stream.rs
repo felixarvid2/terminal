@@ -91,7 +91,8 @@ pub struct Screen<T> {
     pub held: bool,
     pub touched: Touched,
     /// Only some of the lines scroll (DECSTBM), or so it may be.
-    margins: bool,
+    /// Then which: the first, and the one after the last.
+    pub margins: Option<(i32, i32)>,
     pub pictures: Pictures,
     /// While a program has the other screen: where the blocks were, and
     /// whether the size has changed since.
@@ -128,7 +129,7 @@ impl<T: EventListener> Screen<T> {
     }
 
     pub fn new(term: Term<T>, limit: usize) -> Self {
-        Self { term, base: 0, history: 0, limit, reflows: 0, blocks: Blocks::default(), held: false, touched: Touched::default(), margins: false, pictures: Pictures::default(), under: None }
+        Self { term, base: 0, history: 0, limit, reflows: 0, blocks: Blocks::default(), held: false, touched: Touched::default(), margins: None, pictures: Pictures::default(), under: None }
     }
 
     pub fn set_options(&mut self, config: Config, limit: usize) {
@@ -146,7 +147,7 @@ impl<T: EventListener> Screen<T> {
     pub fn resize_to(&mut self, size: impl Dimensions) {
         self.settle();
         self.reflows += 1;
-        (self.touched.all, self.margins) = (true, false);
+        (self.touched.all, self.margins) = (true, None);
         self.term.resize(size);
         if !self.alternate() {
             self.history = self.term.history_size();
@@ -180,6 +181,8 @@ impl<T: EventListener> Screen<T> {
         if all {
             self.term.clear_screen(ClearMode::All);
             self.term.goto(0, 0);
+            self.settle();
+            self.cleared();
         }
         self.settle();
         self.term.clear_screen(ClearMode::Saved);
@@ -219,7 +222,7 @@ impl<T: EventListener> Screen<T> {
         act(&mut self.term);
         self.touch();
         // Where lines disappear when they scroll, their numbers say nothing.
-        if (self.margins || self.limit == 0 || self.alternate()) && self.term.grid().cursor.point.line <= before {
+        if (self.margins.is_some() || self.limit == 0 || self.alternate()) && self.term.grid().cursor.point.line <= before {
             self.touched.all = true;
             self.keep_view();
         }
@@ -351,7 +354,7 @@ impl Stream {
                     at += n;
                 }
                 b'\n' | 0x0b | 0x0c => {
-                    screen.step(|term| term.linefeed());
+                    screen.line_feed();
                     screen.trim();
                     at += 1;
                 }
@@ -410,10 +413,12 @@ impl Stream {
                             _ => {
                                 if sequence == b"\x1bc" {
                                     (self.sync, self.tell_size, self.tell_theme) = (None, false, false);
-                                    screen.margins = false;
+                                    screen.margins = None;
                                     screen.blocks.clear();
                                     screen.pictures.clear();
+                                    self.reader = Reader::default();
                                 }
+                                screen.before(sequence[sequence.len() - 1], false, |default| default);
                                 self.other(screen, sequence);
                             }
                         }
@@ -479,7 +484,7 @@ impl Stream {
             } else {
                 write(screen, &simple[..count]);
                 count = 0;
-                screen.step(|term| term.input(c));
+                screen.input(c);
             }
         }
         write(screen, &simple[..count]);
@@ -491,7 +496,7 @@ impl Stream {
                 let len = len.unwrap_or(n - good.len());
                 if len > 1 || part[good.len()] > 0x9f {
                     self.last = Some('\u{fffd}');
-                    screen.step(|term| term.input('\u{fffd}'));
+                    screen.input('\u{fffd}');
                 }
                 len
             }
@@ -558,7 +563,17 @@ impl Stream {
     fn other<T: EventListener>(&mut self, screen: &mut Screen<T>, bytes: &[u8]) {
         screen.settle();
         if bytes.starts_with(b"\x1b[") && bytes.ends_with(b"r") {
-            screen.margins = bytes != b"\x1b[r";
+            let rows = screen.screen_lines() as i32;
+            if let Some(n) = Numbers::read(&bytes[2..bytes.len() - 1]) {
+                let (top, bottom) = (i32::from(n.or(0, 1)), if n.or(1, 0) == 0 { rows } else { n.or(1, 0).into() });
+                if top < bottom {
+                    let region = ((top - 1).min(rows), bottom.min(rows));
+                    screen.margins = (region != (0, rows)).then_some(region);
+                }
+            } else if bytes[2] != b'?' {
+                // Written in some odd way: it may be anything.
+                screen.margins = Some((0, rows));
+            }
         }
         screen.touched.all |= self.string.is_none() && !harmless(bytes);
         let away = screen.alternate();
@@ -589,6 +604,7 @@ impl Stream {
         if matches!(action, b'K' | b'J' | b'X' | b'P' | b'@') {
             screen.touch();
         }
+        screen.before(action, true, |default| numbers.or(0, default));
         let term = &mut screen.term;
         match action {
             b'm' => colors(term, numbers.all()),
@@ -625,7 +641,7 @@ impl Stream {
                 // More than fills the screen makes no difference.
                 let most = (screen.columns() * screen.screen_lines()).max(1000);
                 for _ in 0..if self.last.is_some() { usize::from(first).min(most) } else { 0 } {
-                    screen.step(|term| term.input(self.last.unwrap_or(' ')));
+                    screen.input(self.last.unwrap_or(' '));
                     screen.trim();
                 }
             }
@@ -847,7 +863,7 @@ fn write<T: EventListener, C: Copy + Into<char>>(screen: &mut Screen<T>, mut tex
         && [CharsetIndex::G0, CharsetIndex::G1, CharsetIndex::G2, CharsetIndex::G3].into_iter().all(|i| sets[i] == StandardCharset::Ascii);
     if !simple {
         for c in text {
-            screen.step(|term| term.input((*c).into()));
+            screen.input((*c).into());
             screen.trim();
         }
         return;
@@ -870,7 +886,7 @@ fn write<T: EventListener, C: Copy + Into<char>>(screen: &mut Screen<T>, mut tex
         }
         if wraps || wide {
             // The first one: to the next line, or over half of a wide one.
-            screen.step(|term| term.input(text[0].into()));
+            screen.input(text[0].into());
             text = &text[1..];
             screen.trim();
             continue;
@@ -889,6 +905,7 @@ fn write<T: EventListener, C: Copy + Into<char>>(screen: &mut Screen<T>, mut tex
             grid.cursor.point.column = Column(columns - 1);
             grid.cursor.input_needs_wrap = true;
         }
+        screen.written(point.line.0..point.line.0 + 1, point.column.0..point.column.0 + n);
         text = &text[n..];
     }
 }

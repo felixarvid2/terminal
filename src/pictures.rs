@@ -8,6 +8,7 @@
 
 use std::{
     collections::HashSet,
+    ops::Range,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -25,11 +26,14 @@ use base64::{
     engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig},
 };
 
+use unicode_width::UnicodeWidthChar;
+
 use crate::stream::Screen;
 
-/// The longest side of a picture, in pixels, and the bytes of all pictures in
-/// a terminal. The oldest ones go first.
+/// The longest side of a picture, in pixels, the bytes of one, and those of
+/// all pictures in a terminal. The oldest ones go first.
 const LONGEST: u32 = 10_000;
+const LARGEST: usize = 100 << 20;
 const MOST_BYTES: usize = 256 << 20;
 const MOST: usize = 1024;
 
@@ -62,6 +66,8 @@ pub struct Picture {
     /// The picture, and then each half as large as the one before: for when
     /// it is shown smaller than it is.
     pub levels: Vec<Level>,
+    /// Nothing can be seen through it.
+    solid: bool,
 }
 
 pub struct Level {
@@ -74,12 +80,13 @@ pub struct Level {
 impl Picture {
     fn new(w: u32, h: u32, pixels: Vec<u8>) -> Self {
         static MADE: AtomicU64 = AtomicU64::new(0);
+        let solid = pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
         let mut levels = vec![Level { w, h, pixels }];
         while let Some(l) = levels.last().filter(|l| l.w > 1 || l.h > 1) {
             let half = half(l);
             levels.push(half);
         }
-        Self { key: MADE.fetch_add(1, Ordering::Relaxed), levels }
+        Self { key: MADE.fetch_add(1, Ordering::Relaxed), levels, solid }
     }
 
     fn size(&self) -> (f32, f32) {
@@ -176,12 +183,20 @@ impl Reader {
             }
             return Some(Request { keys, data: Ok(Vec::new()), sixel: false });
         }
+        // Later parts say nothing about the picture. One that does is another,
+        // and whoever sent the first was interrupted. (Those of animations
+        // say what they are every time.)
+        let says = |k: u8| keys.0.iter().any(|(key, _)| *key == k);
+        let goes_on = self.0.as_ref().is_some_and(|r| r.keys.get(b'a') == keys.get(b'a') && keys.get(b'a') == i64::from(b'f'));
+        if b"afsvt".iter().any(|k| says(*k)) && !goes_on {
+            self.0 = None;
+        }
         let more = keys.get(b'm') == 1;
         let request = self.0.get_or_insert_with(|| Request { keys, data: Ok(Vec::new()), sixel: false });
         if let Ok(all) = &mut request.data {
             if BASE64.decode_vec(data.get(1..).unwrap_or_default(), all).is_err() {
                 request.data = Err("EINVAL:the data is not base64");
-            } else if all.len() > MOST_BYTES {
+            } else if all.len() > LARGEST {
                 request.data = Err("EFBIG:too much data");
             }
         }
@@ -196,7 +211,8 @@ impl Reader {
 
 /// Whether the beginning of a DCS sequence can be that of a sixel picture.
 pub fn is_sixel(text: &[u8]) -> bool {
-    text.iter().find(|b| !matches!(b, b'0'..=b'9' | b';')).is_none_or(|b| *b == b'q')
+    const NUMBERS: usize = 64;
+    text.iter().take(NUMBERS).find(|b| !matches!(b, b'0'..=b'9' | b';')).map_or(text.len() < NUMBERS, |b| *b == b'q')
 }
 
 /// A request whose picture has been unpacked, which takes time.
@@ -207,6 +223,10 @@ pub struct Ready {
 }
 
 impl Request {
+    pub fn refuse(self) -> Ready {
+        Ready { keys: self.keys, picture: Err("EBUSY:too many pictures at once"), sixel: self.sixel }
+    }
+
     pub fn unpack(self) -> Ready {
         let keys = self.keys;
         let picture = match self.data {
@@ -226,14 +246,14 @@ fn unpack(keys: &Keys, data: Vec<u8>) -> Result<Picture, Error> {
     }
     let data = match keys.letter(b'o', b' ') {
         b' ' => data,
-        b'z' => miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&data, MOST_BYTES).map_err(|_| "EINVAL:the compressed data is broken")?,
+        b'z' => miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&data, LARGEST).map_err(|_| "EINVAL:the compressed data is broken")?,
         _ => return Err("EINVAL:unknown compression"),
     };
     let (w, h) = (keys.id(b's'), keys.id(b'v'));
     let (w, h, pixels) = match keys.get(b'f') {
         100 => png(&data)?,
         f @ (0 | 24 | 32) => {
-            if w == 0 || h == 0 || w > LONGEST || h > LONGEST {
+            if !fits(w as usize, h as usize) {
                 return Err("EINVAL:a picture cannot have that size");
             }
             let (count, size) = (w as usize * h as usize, if f == 24 { 3 } else { 4 });
@@ -245,6 +265,10 @@ fn unpack(keys: &Keys, data: Vec<u8>) -> Result<Picture, Error> {
         _ => return Err("EINVAL:unknown format"),
     };
     Ok(Picture::new(w, h, pixels))
+}
+
+fn fits(w: usize, h: usize) -> bool {
+    w > 0 && h > 0 && w.max(h) <= LONGEST as usize && 4 * w * h <= LARGEST
 }
 
 /// From pixels of grey, grey and alpha, RGB or RGBA.
@@ -266,14 +290,14 @@ fn rgba(data: &[u8], size: usize) -> Vec<u8> {
 
 fn png(data: &[u8]) -> Result<(u32, u32, Vec<u8>), Error> {
     const BROKEN: Error = "EBADPNG:the PNG data is broken";
-    let mut decoder = png::Decoder::new_with_limits(std::io::Cursor::new(data), png::Limits { bytes: MOST_BYTES });
+    let mut decoder = png::Decoder::new_with_limits(std::io::Cursor::new(data), png::Limits { bytes: LARGEST });
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().map_err(|_| BROKEN)?;
     let (w, h) = (reader.info().width, reader.info().height);
-    if w > LONGEST || h > LONGEST {
+    if !fits(w as usize, h as usize) {
         return Err("EINVAL:a picture cannot have that size");
     }
-    let mut pixels = vec![0; reader.output_buffer_size().filter(|n| *n <= MOST_BYTES).ok_or("EFBIG:too much data")?];
+    let mut pixels = vec![0; reader.output_buffer_size().filter(|n| *n <= LARGEST).ok_or("EFBIG:too much data")?];
     let info = reader.next_frame(&mut pixels).map_err(|_| BROKEN)?;
     Ok((w, h, rgba(&pixels[..info.buffer_size()], info.color_type.samples())))
 }
@@ -313,6 +337,8 @@ fn sixel(text: &[u8]) -> Result<Picture, Error> {
     // Rows of six pixels each, as wide as what has been painted in them.
     let mut bands: Vec<Vec<[[u8; 4]; 6]>> = vec![Vec::new()];
     let (mut x, mut color, mut wanted, mut pixels) = (0, 0, (0, 0), 0);
+    // Painting the same again and again is no picture.
+    let mut left = LARGEST / 4;
     while let [b, after @ ..] = rest {
         rest = after;
         let (repeat, b) = match b {
@@ -331,11 +357,12 @@ fn sixel(text: &[u8]) -> Result<Picture, Error> {
                 if bits != 0 && let Some(band) = bands.last_mut() {
                     if band.len() < to {
                         pixels += 6 * (to - band.len());
-                        if 4 * pixels > MOST_BYTES {
+                        if 4 * pixels > LARGEST {
                             return Err("EFBIG:too much data");
                         }
                         band.resize(to, [[0; 4]; 6]);
                     }
+                    left = left.checked_sub(repeat).ok_or("EFBIG:too much data")?;
                     for column in band.get_mut(x..to).unwrap_or_default() {
                         (0..6).filter(|i| bits >> i & 1 == 1).for_each(|i| column[i] = colors[color]);
                     }
@@ -371,6 +398,10 @@ fn sixel(text: &[u8]) -> Result<Picture, Error> {
     while bands.last().is_some_and(Vec::is_empty) {
         bands.pop();
     }
+    if wanted.0 * wanted.1 > 64 * pixels {
+        // Hardly anything of it is painted.
+        wanted = (0, 0);
+    }
     let w = bands.iter().map(Vec::len).max().unwrap_or(0).max(wanted.0);
     // The last row of characters may be higher than the picture.
     let painted = 6 * bands.len();
@@ -378,7 +409,7 @@ fn sixel(text: &[u8]) -> Result<Picture, Error> {
     if w == 0 || h == 0 {
         return Err("EINVAL:nothing in the picture");
     }
-    if 4 * w * h > MOST_BYTES {
+    if 4 * w * h > LARGEST {
         return Err("EFBIG:too much data");
     }
     // What is not painted shows what is below. The numbers at the beginning
@@ -412,7 +443,10 @@ struct Held {
 }
 
 /// A picture in its place.
+#[derive(Clone)]
 struct Placed {
+    /// Its own number.
+    key: u64,
     picture: Arc<Picture>,
     id: u32,
     placement: u32,
@@ -427,6 +461,30 @@ struct Placed {
     part: [f32; 4],
     z: i32,
     sixel: bool,
+}
+
+impl Placed {
+    /// Only what is on these lines. False: nothing is.
+    fn cut(&mut self, lines: Range<i64>) -> bool {
+        let above = (lines.start - self.line).max(0);
+        let below = (self.line.saturating_add(self.rows as i64) - lines.end).max(0);
+        if above + below >= self.rows as i64 {
+            return false;
+        }
+        self.line += above;
+        self.rows -= (above + below) as usize;
+        let [_, y, _, h] = &mut self.inside;
+        *y -= above as f32;
+        let (over, under) = ((-*y).max(0.0), if below > 0 { (*y + *h - self.rows as f32).max(0.0) } else { 0.0 });
+        let left = *h - over - under;
+        if left <= 0.0 {
+            return false;
+        }
+        self.part[1] += self.part[3] * over / *h;
+        self.part[3] *= left / *h;
+        (*y, *h) = (y.max(0.0), left);
+        true
+    }
 }
 
 /// Shown wherever the program writes `HOLDER`.
@@ -467,6 +525,8 @@ pub struct Pictures {
     chosen: u32,
     /// How wide a cell is for its height.
     cell_shape: f32,
+    /// There are some that go away when something is written on them.
+    sixels: bool,
 }
 
 impl Pictures {
@@ -490,12 +550,16 @@ impl Pictures {
 
     /// The first lines of those on the main screen, which move when the
     /// lines are wrapped in other places.
-    pub fn lines(&mut self) -> impl Iterator<Item = &mut i64> {
-        self.placed[0].iter_mut().map(|p| &mut p.line)
+    pub fn lines(&mut self) -> impl Iterator<Item = (u64, &mut i64)> {
+        self.placed[0].iter_mut().map(|p| (p.key, &mut p.line))
     }
 
-    pub fn starts(&self) -> impl Iterator<Item = u64> {
-        self.placed[0].iter().map(|p| p.line.max(0) as u64)
+    pub fn starts(&self) -> impl Iterator<Item = (u64, u64)> {
+        self.placed[0].iter().map(|p| (p.key, p.line.max(0) as u64))
+    }
+
+    pub fn none_placed(&self) -> bool {
+        self.placed.iter().all(Vec::is_empty)
     }
 
     /// Those that are somewhere, if only in the history, by their keys. And
@@ -523,6 +587,7 @@ impl Pictures {
             bytes -= gone.picture.bytes();
             self.placed.iter_mut().for_each(|p| p.retain(|p| p.picture.key != gone.picture.key));
         }
+        self.sixels = self.placed.iter().flatten().any(|p| p.sixel);
     }
 
     fn find(&self, keys: &Keys) -> Option<&Held> {
@@ -631,7 +696,9 @@ impl<T: EventListener> Screen<T> {
                 _ if sixel => {
                     let picture = Arc::new(picture?);
                     self.pictures.hold(&keys, picture.clone());
-                    self.place(&picture, 0, &keys, cell, true)
+                    let placed = self.place(&picture, 0, &keys, cell, true);
+                    self.pictures.tidy();
+                    placed
                 }
                 b'q' if keys.get(b'e') != 0 => {
                     more = features(&keys);
@@ -687,14 +754,16 @@ impl<T: EventListener> Screen<T> {
         let shape = w / h / self.pictures.cell_shape;
         let most = LONGEST as f32;
         let (c, r) = (keys.size(b'c').min(most), keys.size(b'r').min(most));
+        // Not one more for what the sums lack in exactness.
+        let up = |cells: f32| (cells - 0.001).ceil();
         let (inside, columns, rows) = match (c > 0.0, r > 0.0) {
             (true, true) => {
                 let [x, y, w, h] = fit(shape, c, r);
                 ([x + left, y + top, w, h], c, r)
             }
-            (true, false) => ([left, top, c, c / shape], c, (c / shape + top).ceil()),
-            (false, true) => ([left, top, r * shape, r], (r * shape + left).ceil(), r),
-            (false, false) => ([left, top, w / cell.0, h / cell.1], (w / cell.0 + left).ceil(), (h / cell.1 + top).ceil()),
+            (true, false) => ([left, top, c, c / shape], c, up(c / shape + top)),
+            (false, true) => ([left, top, r * shape, r], up(r * shape + left), r),
+            (false, false) => ([left, top, w / cell.0, h / cell.1], up(w / cell.0 + left), up(h / cell.1 + top)),
         };
         let (columns, rows) = (columns.clamp(1.0, most) as usize, rows.clamp(1.0, most) as usize);
         let placement = if id == 0 { 0 } else { keys.id(b'p') };
@@ -709,38 +778,167 @@ impl<T: EventListener> Screen<T> {
             return Err("ENOTSUP:pictures need a history");
         }
         let point = self.grid().cursor.point;
-        let (line, column) = (if other { i64::from(point.line.0) } else { self.id(point.line) as i64 }, point.column.0);
+        let (mut line, column) = (if other { i64::from(point.line.0) } else { self.id(point.line) as i64 }, point.column.0);
+        let z = keys.get(b'z').clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
         let placed = &mut self.pictures.placed[usize::from(other)];
         placed.retain(|p| {
             let same = placement != 0 && (p.id, p.placement) == (id, placement);
-            // Films in sixel are pictures on top of each other.
-            let below = sixel && p.sixel && (p.line, p.column) == (line, column) && p.rows <= rows && p.columns <= columns;
+            // Films are pictures on top of each other.
+            let film = p.sixel == sixel && (sixel || id == 0 && p.id == 0 && picture.solid && p.z == z);
+            let below = film && (p.line, p.column) == (line, column) && p.rows <= rows && p.columns <= columns;
             !same && !below
         });
-        placed.push(Placed {
-            picture: picture.clone(), id, placement, line, column, columns, rows, inside, sixel,
-            part: [x / all_w, y / all_h, w / all_w, h / all_h],
-            z: keys.get(b'z').clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
-        });
-        self.pictures.tidy();
-        if keys.get(b'C') == 1 {
-            return Ok(());
-        }
         // The cursor goes to the last row, and past it for kitty's.
         let columns_after = column + columns;
         let wraps = !sixel && columns_after >= self.columns();
-        let down = rows - 1 + usize::from(wraps);
-        for _ in 0..down {
-            self.step(|term| term.linefeed());
-            self.trim();
+        let (top, bottom) = self.region();
+        if keys.get(b'C') != 1 {
+            for _ in 0..rows - 1 + usize::from(wraps) {
+                // The text moves up, but not into the history.
+                line -= i64::from(self.grid().cursor.point.line.0 + 1 == bottom && (other || top > 0));
+                self.line_feed();
+                self.trim();
+            }
+            self.goto_col(if sixel { column } else if wraps { 0 } else { columns_after });
         }
-        if other {
-            let went = i64::from(self.grid().cursor.point.line.0 - point.line.0);
-            // Everything has moved up.
-            self.pictures.placed[1].iter_mut().for_each(|p| p.line -= down as i64 - went);
+        static PLACED: AtomicU64 = AtomicU64::new(0);
+        let mut new = Placed {
+            key: PLACED.fetch_add(1, Ordering::Relaxed),
+            picture: picture.clone(), id, placement, line, column, columns, rows, inside, sixel, z,
+            part: [x / all_w, y / all_h, w / all_w, h / all_h],
+        };
+        if !other || new.cut(0..i64::MAX / 2) {
+            self.pictures.placed[usize::from(other)].push(new);
         }
-        self.goto_col(if sixel { column } else if wraps { 0 } else { columns_after });
+        self.pictures.tidy();
         Ok(())
+    }
+
+    /// The first line that scrolls, and the one after the last.
+    fn region(&self) -> (i32, i32) {
+        self.margins.unwrap_or((0, self.screen_lines() as i32))
+    }
+
+    /// The number of the first line in the window, or 0 on the other screen,
+    /// as the pictures count.
+    pub fn first(&self) -> i64 {
+        if self.alternate() { 0 } else { self.id(Line(0)) as i64 }
+    }
+
+    /// The pictures go with the text when it moves inside the window. `first`:
+    /// as it was before. `up`: less than 0 is down.
+    fn scrolled(&mut self, first: i64, (top, bottom): (i32, i32), up: i64) {
+        let other = self.alternate();
+        let placed = &mut self.pictures.placed[usize::from(other)];
+        let count = placed.len();
+        let (from, to) = (first + i64::from(top), first + i64::from(bottom));
+        if !other && top == 0 && up > 0 {
+            // Into the history, where the lines keep their numbers. Those
+            // below do not move, and so get others.
+            placed.iter_mut().filter(|p| p.line >= to).for_each(|p| p.line += up);
+            return;
+        }
+        placed.retain_mut(|p| {
+            // Those that are only partly among these lines stay.
+            if p.line < from || p.line + p.rows as i64 > to && !(other && top == 0) {
+                return true;
+            }
+            p.line -= up;
+            p.cut(from..to)
+        });
+        if placed.len() < count {
+            self.pictures.tidy();
+        }
+    }
+
+    /// To the next line, which may move the others.
+    pub fn line_feed(&mut self) {
+        let region = self.region();
+        let scrolls = !self.pictures.none_placed() && self.grid().cursor.point.line.0 + 1 == region.1;
+        let first = self.first();
+        self.step(|term| term.linefeed());
+        if scrolls {
+            self.scrolled(first, region, 1);
+        }
+    }
+
+    /// A character, which may do the same if there is no room for it.
+    pub fn input(&mut self, c: char) {
+        if self.pictures.none_placed() {
+            return self.step(|term| term.input(c));
+        }
+        let (region, first, before) = (self.region(), self.first(), self.grid().cursor.point);
+        self.step(|term| term.input(c));
+        let cursor = &self.grid().cursor;
+        let (after, full) = (cursor.point, cursor.input_needs_wrap);
+        if after.line == before.line && after.column < before.column && before.line.0 + 1 == region.1 {
+            self.scrolled(first, region, 1);
+        }
+        let end = after.column.0 + usize::from(full);
+        self.written(after.line.0..after.line.0 + 1, end.saturating_sub(c.width().unwrap_or(0))..end);
+    }
+
+    /// Something is written there, or taken away: that goes for sixels too,
+    /// but not for kitty's pictures.
+    pub fn written(&mut self, lines: Range<i32>, columns: Range<usize>) {
+        if !self.pictures.sixels || columns.is_empty() {
+            return;
+        }
+        let (first, other) = (self.first(), self.alternate());
+        let (from, to) = (first + i64::from(lines.start), first + i64::from(lines.end));
+        let hit = |p: &Placed| p.sixel && p.line < to && p.line + p.rows as i64 > from && p.column < columns.end && p.column + p.columns > columns.start;
+        let placed = &mut self.pictures.placed[usize::from(other)];
+        if !placed.iter().any(hit) {
+            return;
+        }
+        for p in std::mem::take(placed) {
+            if hit(&p) {
+                placed.extend([i64::MIN / 2..from, to..i64::MAX / 2].into_iter().filter_map(|lines| {
+                    let mut left = p.clone();
+                    left.cut(lines).then_some(left)
+                }));
+            } else {
+                placed.push(p);
+            }
+        }
+        self.pictures.tidy();
+    }
+
+    /// Sequences that move lines or take text away. To be called before they
+    /// are carried out; `numbers`: those of a CSI sequence.
+    pub fn before(&mut self, action: u8, csi: bool, number: impl Fn(u16) -> u16) {
+        if self.pictures.none_placed() {
+            return;
+        }
+        let (region, first, cursor) = (self.region(), self.first(), self.grid().cursor.point);
+        let (line, column) = (cursor.line.0, cursor.column.0);
+        let (columns, rows) = (self.columns(), self.screen_lines() as i32);
+        let inside = (region.0..region.1).contains(&line);
+        let n = |from: i32| i64::from(number(1)).min(i64::from(region.1 - from));
+        match (csi, action) {
+            (false, b'D' | b'E') if line + 1 == region.1 => self.scrolled(first, region, 1),
+            (false, b'M') if line == region.0 => self.scrolled(first, region, -1),
+            (true, b'S') => self.scrolled(first, region, n(region.0)),
+            (true, b'T') => self.scrolled(first, region, -n(region.0)),
+            (true, b'M') if inside => self.scrolled(first, (line, region.1), n(line)),
+            (true, b'L') if inside => self.scrolled(first, (line, region.1), -n(line)),
+            (true, b'K' | b'J') => {
+                let what = number(0);
+                self.written(line..line + 1, match what {
+                    0 => column..columns,
+                    1 => 0..column + 1,
+                    _ => 0..columns,
+                });
+                match (action, what) {
+                    (b'J', 0) => self.written(line + 1..rows, 0..columns),
+                    (b'J', 1) => self.written(0..line, 0..columns),
+                    _ => {}
+                }
+            }
+            (true, b'X') => self.written(line..line + 1, column..(column + usize::from(number(1))).min(columns)),
+            (true, b'P' | b'@') => self.written(line..line + 1, column..columns),
+            _ => {}
+        }
     }
 
     fn delete(&mut self, keys: &Keys) {
@@ -1085,18 +1283,121 @@ mod tests {
         assert_eq!((w, h, &all[..4]), (1, 12, &red[..]));
         assert!(pixels("q").is_err() && pixels("q!99999999~!99999999~-").is_ok());
         let mut t = Tab::new(20, 5);
-        t.write("ab\x1bP0;1q#1;2;0;100;0!15~-!15~-!15~-!15~\x1b\\c");
-        assert_eq!((t.shown()[0].0, t.cursor()), ([2.0, 0.0, 1.5, 1.2], (1, 3)));
+        t.write("ab\x1bP0;1q#1;2;0;100;0!15~-!15~-!15~-!15~\x1b\\");
+        assert_eq!((t.shown()[0].0, t.cursor()), ([2.0, 0.0, 1.5, 1.2], (1, 2)));
         // A film.
         t.write("\x1b[H\x1b[1;3H\x1bPq!15~-!15~-!15~-!15~\x1b\\");
         assert_eq!(t.shown().len(), 1);
+    }
+
+    /// What a review found.
+    #[test]
+    fn with_the_text() {
+        let places = |t: &Tab| t.shown().iter().map(|s| (s.0[1], s.0[3])).collect::<Vec<_>>();
+        // The other screen has no history.
+        let mut t = Tab::new(20, 5);
+        t.write(&format!("\x1b[?1049h\x1b[3;1H{}\x1b[5;1H\n", red("a=T")));
+        assert_eq!(places(&t), [(1.0, 2.0)]);
+        t.write("\n\n");
+        assert_eq!(t.shown(), [([0.0, 0.0, 3.0, 1.0], [0.0, 0.5, 1.0, 0.5])]);
+        t.write("\x1bM\x1b[H\x1bM\x1bM");
+        assert_eq!(places(&t), [(2.0, 1.0)]);
+        t.write("\x1b[2;4r\x1b[S");
+        assert_eq!(places(&t), [(1.0, 1.0)]);
+        t.write("\x1b[2;1H\x1b[L\x1b[5;1H\n\n");
+        assert_eq!(places(&t), [(2.0, 1.0)]);
+        t.write("\x1b[3;1H\x1b[M");
+        assert_eq!(places(&t), []);
+        // Lines that do not go into the history, and those that do.
+        let mut t = Tab::new(20, 6);
+        t.write(&format!("\x1b[5;1H{}\x1b[H\x1bM", red("a=T,C=1")));
+        assert_eq!(places(&t), [(5.0, 1.0)]);
+        t.write(&format!("\x1b[2;1H{}\x1b[1;3r\x1b[3;1H\n", red("a=T,C=1,i=1")));
+        assert_eq!(places(&t), [(5.0, 1.0), (0.0, 2.0)]);
+        t.write(&format!("\x1b[2;4r\x1b[3;1H{}\x1b[4;20Hab", red("a=T,C=1,i=2")));
+        assert_eq!(places(&t), [(5.0, 1.0), (0.0, 2.0), (1.0, 2.0)]);
+        // No room: the text has to move up.
+        let mut t = Tab::new(20, 6);
+        t.write(&format!("\x1b[2;4r\x1b[4;1H{}", red("a=T")));
+        assert_eq!((places(&t), t.cursor()), (vec![(2.0, 2.0)], (3, 3)));
+    }
+
+    #[test]
+    fn films() {
+        let mut t = Tab::new(20, 5);
+        for _ in 0..5 {
+            t.write(&("\x1b[H".to_string() + &red("a=T,C=1,q=2")));
+        }
+        assert_eq!((t.shown().len(), t.screen.pictures.held.len()), (1, 1));
+        // Interrupted, and then another.
+        t.write("\x1b_Ga=T,f=100,i=5,m=1;AAAA\x1b\\");
+        assert_eq!(t.write("\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\"), "\x1b_Gi=31;OK\x1b\\");
+        t.write("\x1b_Ga=T,f=100,i=5,m=1;AAAA\x1b\\\x1bc");
+        assert!(t.write("\x1b_Gm=0;AAAA\x1b\\").is_empty());
+    }
+
+    #[test]
+    fn written_over() {
+        let sixel = "\x1bPq!30~-!30~-!30~-!30~-!30~-!30~-!30~-!30~-!30~-!30~\x1b\\";
+        let after = |text: &str| {
+            let mut t = Tab::new(20, 6);
+            t.write(&format!("\x1b[2;3H{sixel}{text}"));
+            t.shown().iter().map(|s| (s.0[1], s.0[3])).collect::<Vec<_>>()
+        };
+        assert_eq!(after(""), [(1.0, 3.0)]);
+        assert_eq!(after("\x1b[3;1Hab\x1b[3;6Hcd\x1b[2;6H\x1b[K"), [(1.0, 3.0)]);
+        assert_eq!(after("\x1b[3;3Ha"), [(1.0, 1.0), (3.0, 1.0)]);
+        assert_eq!(after("\x1b[3;1H日本"), [(1.0, 1.0), (3.0, 1.0)]);
+        assert_eq!(after("\x1b[3;1H\x1b[J"), [(1.0, 1.0)]);
+        assert_eq!(after("\x1b[3;5H\x1b[1J"), [(3.0, 1.0)]);
+        assert_eq!(after("\x1b[H\x1b[J"), []);
+        // kitty's stay.
+        let mut t = Tab::new(20, 6);
+        t.write(&format!("{}\x1b[H\x1b[J   ", red("a=T")));
+        assert_eq!(t.shown().len(), 1);
+    }
+
+    #[test]
+    fn large_ones_from_little() {
+        let mut t = Tab::new(20, 5);
+        t.write("\x1bPq\"1;1;8000;8000\x1b\\");
+        assert!(t.shown().is_empty());
+        assert!(sixel(b"q\"1;1;8000;8000~").is_ok_and(|p| p.size() == (1.0, 6.0)));
+        assert!(sixel("q".chars().chain("!10000~$".chars().cycle().take(80_000)).collect::<String>().as_bytes()).is_err());
+        assert!(is_sixel(b"0;1;8q") && is_sixel(b"") && !is_sixel(&[b'1'; 100]) && !is_sixel(b"$q"));
+        // Exactly 7 by 23 cells of 6 by 12 pixels.
+        let keys = Keys::read(b"c=7").unwrap();
+        let picture = Arc::new(Picture::new(42, 276, vec![255; 4 * 42 * 276]));
+        t.screen.pictures.cell_shape = 0.5;
+        t.screen.place(&picture, 0, &keys, (6.0, 12.0), false).unwrap();
+        assert_eq!(t.screen.pictures.placed[0][0].rows, 23);
+        // Without a history there is no place for it.
+        let config = alacritty_terminal::term::Config { scrolling_history: 0, ..Default::default() };
+        let mut screen = Screen::new(alacritty_terminal::Term::new(config, &alacritty_terminal::term::test::TermSize::new(9, 9), VoidListener), 0);
+        screen.picture(Reader::sixel(b"q~".to_vec()).unwrap().unpack(), CELL);
+        assert!(screen.pictures.held.is_empty());
+    }
+
+    #[test]
+    fn under_the_other_screen() {
+        let mut t = Tab::new(20, 12);
+        t.write(&format!("{}\r\n{}\r\n{}\x1b[2;1H", red("a=T,i=1"), red("a=T,i=2"), red("a=T,i=3")));
+        // Below the cursor.
+        crate::blocks::resize(&mut t.screen, crate::session::Size { cols: 15, rows: 12 });
+        assert_eq!(t.shown().iter().map(|s| s.0[1]).collect::<Vec<_>>(), [0.0, 2.0, 4.0]);
+        t.write(&format!("\x1b[?1049h{}", red("a=T,i=1")));
+        crate::blocks::resize(&mut t.screen, crate::session::Size { cols: 20, rows: 12 });
+        t.write("\x1b[?1049l");
+        assert_eq!(t.shown().iter().map(|s| s.0[1]).collect::<Vec<_>>(), [2.0, 4.0]);
+        t.screen.clear(true);
+        assert!(t.shown().is_empty());
     }
 
     #[test]
     fn not_too_many() {
         let mut t = Tab::new(20, 5);
         for _ in 0..MOST + 10 {
-            t.write("\x1b_Ga=T,C=1,s=1,v=1,f=24;AAAA\x1b\\");
+            t.write("\x1b_Ga=T,C=1,s=1,v=1,f=32;AAAAAA==\x1b\\");
         }
         assert_eq!((t.shown().len(), t.screen.pictures.held.len()), (MOST, MOST));
         // Lines that are forgotten take their pictures with them.
@@ -1109,7 +1410,8 @@ mod tests {
     fn anything() {
         let mut dice = crate::stream::tests::Dice(7);
         for _ in 0..300 {
-            let mut t = Tab::new(1 + dice.roll(30), 1 + dice.roll(8));
+            // One column is less than alacritty_terminal can do with.
+            let mut t = Tab::new(2 + dice.roll(30), 1 + dice.roll(8));
             for _ in 0..40 {
                 let mut keys: Vec<String> = Vec::new();
                 for _ in 0..dice.roll(9) {
@@ -1126,9 +1428,9 @@ mod tests {
                 let keys = keys.join(",");
                 match dice.roll(8) {
                     0 => drop(t.write("\n\n\n")),
-                    1 => drop(t.write(["\x1b[?1049h", "\x1b[?1049l", "\x1b[2J", "\x1b[3J", "\x1b[2;3r", "\x1b[r"][dice.roll(6)])),
+                    1 => drop(t.write(["\x1b[?1049h", "\x1b[?1049l", "\x1b[2J", "\x1b[3J", "\x1b[2;3r", "\x1b[r", "\x1bM", "\x1b[2S", "\x1b[3T", "\x1b[L", "\x1b[2M", "\x1b[J", "日本 text", "\x1b[2;2H"][dice.roll(14)])),
                     2 => {
-                        t.size = (1 + dice.roll(30), 1 + dice.roll(8));
+                        t.size = (2 + dice.roll(30), 1 + dice.roll(8));
                         crate::blocks::resize(&mut t.screen, crate::session::Size { cols: t.size.0, rows: t.size.1 });
                     }
                     3 => drop(t.write(&format!("\x1b_G{keys}\x1b\\"))),
