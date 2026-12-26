@@ -181,7 +181,8 @@ class Desk:
 
     def give(self, text, primary=False):
         """Another program copies something."""
-        argv = ["wl-copy", *["-p"] * primary] if self.wayland else ["xclip", "-selection", "primary" if primary else "clipboard"]
+        # Otherwise wl-copy asks xdg-mime, for which control characters are no text.
+        argv = ["wl-copy", "-t", "text/plain", *["-p"] * primary] if self.wayland else ["xclip", "-selection", "primary" if primary else "clipboard"]
         subprocess.run(argv, env=self.env, input=text, text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=True)
         self.expect(text, primary)
 
