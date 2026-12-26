@@ -17,7 +17,7 @@ pub struct Finished {
     pub command: Option<String>,
     pub status: Option<i32>,
     pub output: String,
-    pub cwd: Option<String>,
+    pub place: Place,
     /// It took over the whole screen (vim, less): what it printed is no text.
     pub full_screen: bool,
     /// Typed with a leading space, to keep it out of the history. Never
@@ -54,21 +54,27 @@ pub struct Question {
 }
 
 /// Where the question is asked.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Place {
+    /// Empty when it is not known, as in most shells on servers.
     pub shell: String,
     pub cwd: Option<String>,
+    pub server: Option<String>,
 }
 
 impl Place {
-    fn line(&self, cwd: Option<&String>) -> String {
-        let cwd = cwd.or(self.cwd.as_ref());
-        let mut line = fill("Shell: {shell}.", &[("shell", &self.shell)]);
-        if let Some(d) = cwd {
-            line.push(' ');
-            line += &fill("Directory: {directory}.", &[("directory", d)]);
+    fn line(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(s) = &self.server {
+            parts.push(fill("I am logged in on {server} over SSH, and the commands are for that computer.", &[("server", s)]));
         }
-        line + "\n"
+        if !self.shell.is_empty() {
+            parts.push(fill("Shell: {shell}.", &[("shell", &self.shell)]));
+        }
+        if let Some(d) = &self.cwd {
+            parts.push(fill("Directory: {directory}.", &[("directory", d)]));
+        }
+        parts.join(" ") + "\n"
     }
 }
 
@@ -97,12 +103,12 @@ fn unpredictable() -> u32 {
     std::hash::RandomState::new().build_hasher().finish() as u32
 }
 
-pub fn explain(f: &Finished, place: &Place) -> Question {
+pub fn explain(f: &Finished) -> Question {
     let status = f.status.map(|s| s.to_string()).unwrap_or_else(|| "?".into());
     let title = f.title();
     let shown = fill("Explain the error from {name} (exit {status})", &[("name", &title), ("status", &status)]);
     let ask = tr("The command below failed. Explain what went wrong and why, and suggest how I fix it.");
-    Question { shown, sent: format!("{ask}\n{}{}{}", rules(), place.line(f.cwd.as_ref()), fenced(&command_text(f, MAX_CHARS))) }
+    Question { shown, sent: format!("{ask}\n{}{}{}", rules(), f.place.line(), fenced(&command_text(f, MAX_CHARS))) }
 }
 
 fn command_text(f: &Finished, most: usize) -> String {
@@ -123,14 +129,14 @@ pub fn explain_text(text: &str, marked: bool, place: &Place) -> Question {
     } else {
         (tr("Explain what the terminal shows").into(), tr("Explain what my terminal shows. If something is wrong, suggest how I fix it."))
     };
-    Question { shown, sent: format!("{ask}\n{}{}{}", rules(), place.line(None), fenced(&shorten(text, MAX_CHARS))) }
+    Question { shown, sent: format!("{ask}\n{}{}{}", rules(), place.line(), fenced(&shorten(text, MAX_CHARS))) }
 }
 
 /// A question in the user's own words, with the commands they want, the
 /// oldest first.
 pub fn own(question: &str, attached: &[&Finished], place: &Place) -> Question {
     let question = question.trim();
-    let mut sent = format!("{question}\n\n{}{}", rules(), place.line(attached.last().and_then(|f| f.cwd.as_ref())));
+    let mut sent = format!("{question}\n\n{}{}", rules(), attached.last().map_or(place, |f| &f.place).line());
     if !attached.is_empty() {
         let texts: Vec<_> = attached.iter().map(|f| command_text(f, MAX_CHARS / attached.len())).collect();
         sent.push_str(&fence(&texts));
@@ -198,8 +204,8 @@ mod tests {
 
     #[test]
     fn the_error_and_where_it_happened_are_sent() {
-        let f = Finished { cwd: Some("~/kod".into()), ..failed(2, "main.c:1: error") };
-        let q = explain(&f, &Place { shell: "bash".into(), cwd: Some("~".into()) });
+        let f = Finished { place: Place { shell: "bash".into(), cwd: Some("~/kod".into()), server: None }, ..failed(2, "main.c:1: error") };
+        let q = explain(&f);
         assert!(q.shown.contains("make") && q.shown.contains('2'));
         for part in ["make", "main.c:1: error", "~/kod", "bash"] {
             assert!(q.sent.contains(part), "{part}: {}", q.sent);

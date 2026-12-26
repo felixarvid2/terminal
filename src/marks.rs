@@ -5,6 +5,7 @@
 //!   OSC 133;B   the prompt ends, the command line starts
 //!   OSC 133;C   the command runs (cmdline=… is what was typed)
 //!   OSC 133;D;N the command ended with exit status N
+//!   OSC 133;ait-server, ait-dir and ait-home   where the shell is (ssh.rs)
 //!
 //! stream.rs finds them among the bytes from the PTY.
 
@@ -22,6 +23,12 @@ pub enum Mark {
     /// a leading space to keep it out of the history.
     CommandStart { command: Option<String>, unsure: bool },
     CommandEnd { status: Option<i32> },
+    /// Ours (ssh.rs): from now on it is the shell on a server that says so.
+    Server { server: String, shell: String },
+    /// The directory on the server.
+    Directory(String),
+    /// ssh has ended.
+    Home,
 }
 
 /// What follows "133;".
@@ -43,6 +50,12 @@ pub fn parse(osc: &[u8]) -> Option<Mark> {
             }
             Some(Mark::CommandStart { command, unsure })
         }
+        "ait-server" => {
+            let mut get = |key: &str| Some(decode(parts.next()?.strip_prefix(key)?.strip_prefix('=')?));
+            Some(Mark::Server { server: get("server")?, shell: get("shell")? })
+        }
+        "ait-dir" => Some(Mark::Directory(decode(parts.next()?))),
+        "ait-home" => Some(Mark::Home),
         "D" => Some(Mark::CommandEnd { status: parts.next().and_then(|s| s.parse().ok()) }),
         _ => None,
     }

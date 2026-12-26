@@ -499,6 +499,68 @@ def pasting(d):
     until("the middle button did not paste", lambda: d.written().endswith("\nthe middle button\n"), 5)
 
 
+FAKE_SSH = r"""#!/bin/bash
+# In the place of ssh: "the server" is a bash here with a home of its own.
+if [[ $1 == -G ]]; then echo "sessiontype default"; exit; fi
+echo "$PWD ${@:1:$#-1} dir=$AIT_SSH_DIRECTORY" >> "$OUT.ssh"
+exec -a ssh python3 -c '
+import os, pty, sys
+home = os.environ["HOME"] + "/server"
+os.makedirs(home, exist_ok=True)
+[os.environ.pop(k) for k in list(os.environ) if k.startswith("AIT_")]
+os.environ |= {"HOME": home, "SHELL": "/bin/bash"}
+sys.exit(os.waitstatus_to_exitcode(pty.spawn(["sh", "-c", sys.argv[-1]])))' "$@"
+"""
+
+
+def over_ssh(d):
+    """A shell on a server, and one more on the same."""
+    d.configure(terminal='ssh_integration = true\nshell = ["/bin/bash"]')
+    out = pathlib.Path(d.env["OUT"])
+    calls = pathlib.Path(f"{out}.ssh")
+    for p in (out, calls):
+        p.unlink(missing_ok=True)
+    (d.dir / "bin").mkdir(exist_ok=True)
+    (d.dir / "bin/ssh").write_text(FAKE_SSH)
+    (d.dir / "bin/ssh").chmod(0o755)
+    (d.dir / ".bashrc").write_text("PS1='here> '\n")
+    path = d.env["PATH"]
+    d.env["PATH"] = f"{d.dir}/bin:{path}"
+    try:
+        d.app = d.start([d.exe])
+    finally:
+        d.env["PATH"] = path
+    if not d.wayland:
+        w = until("no window", lambda: d.x("search", "--onlyvisible", "--classname", "ai-terminal").split())[-1]
+        d.x("windowfocus", "--sync", w)
+    d.settled()
+
+    def says(command, text):
+        out.unlink(missing_ok=True)
+        d.x("type", "--delay", 8, command + ' > "$OUT"')
+        d.x("key", "Return")
+        until(f"{command}: {d.written()!r}, not {text!r}", lambda: d.written() == text + "\n", 8)
+
+    d.x("type", "--delay", 8, "ssh -p 22 me@web1")
+    d.x("key", "Return")
+    until("ssh was not started", calls.exists, 8)
+    d.settled()
+    says("cd /usr; echo ~", str(d.dir / "server"))
+    # What is copied is the output there: the marks work.
+    d.x("type", "--delay", 8, "echo over there")
+    d.x("key", "Return")
+    d.settled()
+    d.x("key", "ctrl+shift+alt+c")
+    d.expect("over there")
+    d.x("key", "ctrl+shift+p")
+    d.x("type", "--delay", 8, "same server tab")
+    time.sleep(0.3)
+    d.x("key", "Return")
+    until("no other tab came", lambda: calls.read_text().count("-p 22 -- me@web1 dir=\n") == 2, 8)
+    d.settled()
+    says("echo $PWD ~", f"/usr {d.dir}/server")
+
+
 def typing(d):
     d.open()
     d.x("type", "--delay", 30, "echo Hello_World 123 | cat -n")
@@ -529,7 +591,7 @@ def crashes(d):
         raise Failed("the user was not told of the crash")
 
 
-TESTS = [looks, follows_the_desktop, settings, buttons, screen_reader, the_agent, ligatures, marking_copies, marking_need_not_copy, pasting, typing, crashes]
+TESTS = [looks, follows_the_desktop, settings, buttons, screen_reader, the_agent, ligatures, marking_copies, marking_need_not_copy, pasting, over_ssh, typing, crashes]
 
 
 def main():

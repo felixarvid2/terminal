@@ -5,11 +5,14 @@ use std::{
     env, fs, io,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU32, Ordering},
 };
 
-const BASH: &str = include_str!("../shell/bash.sh");
-const ZSH: &str = include_str!("../shell/zshenv.zsh");
-const FISH: &str = include_str!("../shell/fish.fish");
+use crate::ssh::{self, Call};
+
+pub const BASH: &str = include_str!("../shell/bash.sh");
+pub const ZSH: &str = include_str!("../shell/zshenv.zsh");
+pub const FISH: &str = include_str!("../shell/fish.fish");
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Launch {
@@ -51,7 +54,32 @@ impl Launch {
     }
 
     pub fn name(&self) -> &str {
+        if self.args.first().is_some_and(|a| a == "--ssh") {
+            return "ssh";
+        }
         self.program.rsplit('/').next().unwrap_or(&self.program)
+    }
+
+    /// Lets the shell's `ssh` start the shells on servers in the same way.
+    pub fn with_ssh(mut self) -> Self {
+        if let Ok(exe) = env::current_exe() {
+            self.env.push(("AIT_SSH".into(), exe.to_string_lossy().into_owned()));
+        }
+        self
+    }
+
+    /// Another shell on the server of a pane.
+    pub fn on_server(call: &Call, directory: Option<String>, integrate: bool) -> Self {
+        let plain = Self { program: "ssh".into(), args: call.again(), ..Default::default() };
+        match env::current_exe() {
+            Ok(exe) if integrate => Self {
+                program: exe.to_string_lossy().into_owned(),
+                args: ["--ssh".into()].into_iter().chain(plain.args).collect(),
+                env: directory.map(|d| (ssh::DIRECTORY.into(), d)).into_iter().collect(),
+                shell: false,
+            },
+            _ => plain,
+        }
     }
 
     fn integrated(mut self, dir: &Path, zdotdir: Option<String>) -> Self {
@@ -93,7 +121,8 @@ fn write_scripts_in(dir: &Path) -> io::Result<()> {
             continue;
         }
         // A shell that starts at the same time must not read half a file.
-        let new = path.with_extension(format!("new{}", std::process::id()));
+        static NTH: AtomicU32 = AtomicU32::new(0);
+        let new = path.with_extension(format!("new{}-{}", std::process::id(), NTH.fetch_add(1, Ordering::Relaxed)));
         fs::write(&new, text)?;
         fs::rename(&new, &path)?;
     }

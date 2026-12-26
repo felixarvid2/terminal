@@ -535,7 +535,9 @@ impl App {
     }
 
     pub fn shell(&self) -> Launch {
-        Launch::shell(&self.config.terminal.shell, self.config.terminal.shell_integration)
+        let c = &self.config.terminal;
+        let launch = Launch::shell(&c.shell, c.shell_integration);
+        if c.shell_integration && c.ssh_integration { launch.with_ssh() } else { launch }
     }
 
     pub fn cell(&self) -> (u32, u32) {
@@ -728,6 +730,7 @@ impl App {
                 }
             }
             Action::Split(beside) => self.split(beside),
+            Action::OnServer(split) => self.on_server(split),
             Action::ToPane(way) => self.step_pane(way),
             Action::Grow(way) => self.grow_pane(way),
             Action::ZoomPane => {
@@ -933,8 +936,7 @@ impl App {
     }
 
     fn place(&self) -> Place {
-        let Some(tab) = self.pane() else { return Place::default() };
-        Place { shell: tab.session.launch.name().to_string(), cwd: tab.session.cwd().map(|c| shell::tilde(&c)) }
+        self.pane().map_or_else(Place::default, |p| p.session.place())
     }
 
     /// What is marked, else the last failure, else what the window shows.
@@ -944,7 +946,7 @@ impl App {
         let marked = tab.session.term.lock().selection_to_string().filter(|t| !t.trim().is_empty());
         let question = match (marked, tab.ran.back().filter(|f| f.failed())) {
             (Some(text), _) if !screen => question::explain_text(&text, true, &place),
-            (_, Some(f)) if !screen => question::explain(f, &place),
+            (_, Some(f)) if !screen => question::explain(f),
             _ => question::explain_text(&view::screen_text(&*tab.session.term.lock()), false, &place),
         };
         if self.config.agent.review {
@@ -1851,6 +1853,11 @@ impl App {
                 tab.offer = false;
                 self.redraw();
             }
+            SessionEvent::Moved => {
+                // The title was that of the other computer.
+                (tab.running, tab.offer, tab.title) = (None, false, None);
+                self.redraw();
+            }
             SessionEvent::CommandEnded(mut finished) => {
                 let took = tab.running.take().map_or(Duration::ZERO, |t| t.elapsed());
                 (tab.took, tab.progress) = (took, None);
@@ -2231,6 +2238,10 @@ impl App {
                 out.push(line());
                 out.push(item(tr("New pane to the right"), "split-right", Action::Split(true)));
                 out.push(item(tr("New pane below"), "split-down", Action::Split(false)));
+                if self.pane().is_some_and(|p| p.session.server().is_some()) {
+                    out.push(item(tr("Same server: new tab"), "server-tab", Action::OnServer(None)));
+                    out.push(item(tr("Same server: new pane to the right"), "server-right", Action::OnServer(Some(true))));
+                }
                 if self.tab().is_some_and(|t| t.panes.len() > 1) {
                     out.push(item(tr("Close the pane"), "close", Action::Close));
                 }

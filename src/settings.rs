@@ -108,6 +108,7 @@ pub fn rows() -> Vec<Row> {
             says: |v| if v == 0.0 { tr("Never").into() } else { format!("{v} s") },
         }),
         row("terminal", "command_on_top", tr("Show the command on top of long output"), Switch(|c| c.terminal.command_on_top)),
+        row("terminal", "ssh_integration", tr("See commands on servers over SSH too"), Switch(|c| c.terminal.ssh_integration)),
         row("terminal", "scrollback", tr("Lines to scroll back"), Number { now: |c| c.terminal.scrollback as f32, step: 5000.0, least: 0.0, most: 1_000_000.0, whole: true, says: |v| v.to_string() }),
         row("window", "restore_tabs", tr("Begin with the tabs from the last time"), Switch(|c| c.window.restore_tabs)),
         first(tr("The agent"), row("agent", "enabled", tr("Use the agent"), Switch(|c| c.agent.enabled))),

@@ -47,10 +47,15 @@ pub struct Pane {
 }
 
 impl Pane {
+    /// With the server first, if it does not say that itself.
     pub fn title(&self) -> String {
-        match &self.title {
-            Some(t) if !t.trim().is_empty() => t.trim().to_string(),
-            _ => self.session.launch.name().to_string(),
+        let title = self.title.as_deref().map(str::trim).filter(|t| !t.is_empty());
+        let Some(server) = self.session.server() else { return title.unwrap_or(self.session.launch.name()).to_string() };
+        let name = server.name();
+        match title {
+            Some(t) if t.contains(name.rsplit('@').next().unwrap_or(name)) => t.to_string(),
+            Some(t) => format!("{name}: {t}"),
+            None => name.to_string(),
         }
     }
 
@@ -66,7 +71,7 @@ impl Pane {
 
     /// The shell waits for a command.
     pub fn at_prompt(&self) -> bool {
-        self.session.launch.shell && self.running.is_none() && !self.session.ended && self.session.busy().is_none()
+        self.running.is_none() && !self.session.ended && (self.session.launch.shell && self.session.busy().is_none() || self.session.away())
     }
 }
 
@@ -330,10 +335,29 @@ impl App {
     /// Another pane beside or below the one in use, in the same place.
     pub fn split(&mut self, beside: bool) {
         let Some(pane) = self.pane() else { return };
-        let (id, r) = (pane.id, self.place_of(pane.id));
         // In the same container, if it is one.
         let launch = &pane.session.launch;
         let launch = if launch.program == "distrobox" { launch.clone() } else { self.shell() };
+        self.split_with(beside, launch);
+    }
+
+    /// One more shell on the server that the pane in use shows: in a new
+    /// tab, or in a pane beside it or below it.
+    pub fn on_server(&mut self, split: Option<bool>) {
+        let Some(pane) = self.pane() else { return };
+        let Some(call) = pane.session.server() else {
+            return self.say(tr("This pane does not show a server over SSH."));
+        };
+        let launch = Launch::on_server(&call, pane.session.place().cwd, self.config.terminal.ssh_integration);
+        match split {
+            Some(beside) => self.split_with(beside, launch),
+            None => self.open_tab(launch, self.cwd(), None),
+        }
+    }
+
+    fn split_with(&mut self, beside: bool, launch: Launch) {
+        let Some(pane) = self.pane() else { return };
+        let (id, r) = (pane.id, self.place_of(pane.id));
         if (if beside { r.w } else { r.h }) < self.px(if beside { 160.0 } else { 90.0 }) {
             return self.say(tr("The pane is too small to be split."));
         }

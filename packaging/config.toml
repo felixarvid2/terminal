@@ -21,6 +21,9 @@
 # Märker ut var kommandon börjar och slutar i bash, zsh och fish. Behövs för att
 # terminalen ska se att ett kommando misslyckades.
 #shell_integration = true
+# Detsamma på servrar när du skriver "ssh server" i ett sådant skal. Inget sparas på
+# servern. "command ssh server" gör som vanligt, till exempel för en router.
+#ssh_integration = false
 # Fråga innan en flik där ett program körs stängs.
 #confirm_close = true
 # Program får lägga text i urklipp (OSC 52). De får aldrig läsa det.

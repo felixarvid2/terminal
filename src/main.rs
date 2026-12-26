@@ -34,6 +34,7 @@ mod search;
 mod session;
 mod settings;
 mod shell;
+mod ssh;
 mod stream;
 mod tabs;
 mod text;
@@ -76,6 +77,8 @@ fn options() -> Options {
                 Some(d) => out.cwd = Some(PathBuf::from(d)),
                 None => wrong(&arg),
             },
+            // For the shells' own `ssh`: see ssh.rs.
+            "--ssh" => ssh::run(&args.collect::<Vec<_>>()),
             "--check" => exit(agent::acp::check(args.next())),
             "--keys" => {
                 let (config, problem) = config::load();

@@ -17,3 +17,22 @@ if status is-interactive; and not set -q __ait_loaded; and string match -qr '^3\
         printf '\e]133;A\a'
     end
 end
+
+if status is-interactive; and set -q __ait_away
+    function __ait_directory --on-event fish_prompt
+        printf '\e]133;ait-dir;%s\a' (string replace -a '%' '%25' -- $PWD | string replace -a ';' '%3B')
+    end
+end
+
+# With ssh_integration = true: see src/ssh.rs. Your own ssh goes before.
+if status is-interactive; and set -q AIT_SSH; and test -x "$AIT_SSH"; and not functions -q ssh
+    function ssh --wraps ssh
+        if isatty stdin; and isatty stdout; and test -x "$AIT_SSH"
+            "$AIT_SSH" --ssh $argv
+            set -l code $status
+            printf '\e]133;ait-home\a'
+            return $code
+        end
+        command ssh $argv
+    end
+end

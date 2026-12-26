@@ -96,6 +96,7 @@ Alla tangenter kan bytas under `[keys]` i inställningarna. `ai-terminal --keys`
 - **Bilder** från till exempel `chafa`, `timg`, `kitten icat` och `yazi` visas, med [kittys protokoll](https://sw.kovidgoyal.net/kitty/graphics-protocol/) eller sixel. Rörliga bilder står stilla. Program får inte be terminalen att öppna filer; de skickar bilden i stället.
 - **Ljust eller mörkt**: `theme = "light"`, eller `"system"` för att följa skrivbordet. Du kan också [göra egna teman](docs/themes.md).
 - **Ligaturer**, så att `=>` och `!=` ritas som ett tecken, slås på med `ligatures = true`. De följer inte med typsnittet som är valt från början; Fira Code och JetBrains Mono har dem.
+- **Över SSH** visar titeln vilken server du är på, och du kan öppna en ny flik på samma server. Med `ssh_integration = true` fungerar *Förklara* och kommandomärkena där också, [utan att något sparas på servern](docs/handbook.md#över-ssh).
 - **Allt nås med tangentbordet.** Från panelen och sökrutan räcker Tab. En ram visar var du är. Prova det tillsammans med en skärmläsare som Orca: den får läsa det som skrivs ut, panelen, menyerna och inställningarna.
 - **Språket** följer systemets: svenska eller engelska. Du kan [lägga till ett eget](docs/languages.md).
 - **Om terminalen kraschar** sparas en rapport i `~/.local/state/ai-terminal/`, och nästa gång du öppnar den får du veta var. Rapporten skickas aldrig någonstans.
@@ -108,7 +109,7 @@ Alla tangenter kan bytas under `[keys]` i inställningarna. `ai-terminal --keys`
 
 | Fil | Innehåll |
 | --- | --- |
-| `src/session.rs`, `shell.rs` | Skalet, dess PTY och trådarna som läser den |
+| `src/session.rs`, `shell.rs`, `ssh.rs` | Skalet, dess PTY och trådarna som läser den, och skal på servrar |
 | `src/stream.rs` | Den snabba vägen förbi tolken för vanlig text |
 | `src/marks.rs`, `blocks.rs`, `commands.rs` | Var kommandon börjar och slutar, och vad som går att göra med dem |
 | `src/search.rs`, `hints.rs` | Sökningen, och valet av länkar och sökvägar |
@@ -141,7 +142,7 @@ Agenten kan provas utan goose. `tests/fake_goose.py` behöver Pythonpaketet `web
 tests/agent.sh target/debug/ai-terminal
 ```
 
-Fönstret provas i X11 med Vulkan och OpenGL och i Wayland, på egna osynliga skärmar: utseendet, markering, urklipp, tangenter, inställningar, skärmläsare, agenten och kraschrapporten. Vad som behövs står överst i filen:
+Fönstret provas i X11 med Vulkan och OpenGL och i Wayland, på egna osynliga skärmar: utseendet, markering, urklipp, tangenter, inställningar, skärmläsare, SSH, agenten och kraschrapporten. Vad som behövs står överst i filen:
 
 ```bash
 python3 tests/window.py target/debug/ai-terminal

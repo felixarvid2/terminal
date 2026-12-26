@@ -216,9 +216,15 @@ impl App {
     pub fn live(&mut self, ui: &mut Ui) {
         ui.scene.on(Layer::Live);
         let in_use = self.pane().map(|p| p.id);
-        for (id, r) in self.places().0 {
+        let places = self.places().0;
+        // The title says it when there is only one.
+        let several = places.len() > 1;
+        for (id, r) in places {
             ui.scene.push_clip(r);
             self.live_pane(ui, id, r, in_use == Some(id));
+            if several && let Some(server) = self.find(id).and_then(|p| p.session.server()) {
+                self.server_label(ui, r, server.name());
+            }
             ui.scene.pop_clip();
         }
     }
@@ -286,6 +292,16 @@ impl App {
         if let Some(uri) = target {
             self.link_target(ui, r, &uri);
         }
+    }
+
+    /// Which computer the pane is on, in its corner.
+    fn server_label(&self, ui: &mut Ui, r: Rect, name: &str) {
+        let (pad, h) = (ui.s(8.0), ui.s(20.0));
+        let span = Span::new(name, theme::now().on_color).weight(600);
+        let w = (ui.width(SMALL, span.clone()) + 2.0 * pad).min(r.w / 2.0).ceil();
+        let label = Rect::new(r.right() - w - ui.s(10.0), r.y + ui.s(4.0), w, h).round();
+        ui.scene.rounded(label, h / 2.0, theme::now().blue);
+        ui.label(Rect::new(label.x + pad, label.y, w - 2.0 * pad + 1.0, h), 0.0, SMALL, span);
     }
 
     /// At the bottom of the pane, or at the top if the mouse is down there.

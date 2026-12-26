@@ -49,6 +49,7 @@ pub struct Terminal {
     pub cursor: CursorShape,
     pub cursor_blink: bool,
     pub shell_integration: bool,
+    pub ssh_integration: bool,
     /// Ask before closing a tab where a program is running.
     pub confirm_close: bool,
     /// Programs may put text on the clipboard (OSC 52). They can never read it.
@@ -159,6 +160,7 @@ impl Default for Terminal {
             cursor: CursorShape::Block,
             cursor_blink: false,
             shell_integration: true,
+            ssh_integration: false,
             confirm_close: true,
             clipboard_write: true,
             copy_on_select: true,

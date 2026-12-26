@@ -28,6 +28,12 @@ Det som visas i en terminal kan komma från vem som helst: en server, en fil du 
 - Aviseringar visas som ren text och kortas av.
 - Terminalen svarar på en del frågor från program, till exempel om färger och storlek. Svaren innehåller ingen text som programmet har valt.
 
+## SSH
+
+- Med `ssh_integration = true` skickas skript till servern, för att märka ut kommandon där. De körs som du, läser dina vanliga skalfiler och sparar inget. I processlistan på servern syns de som ett långt kommando medan du loggar in.
+- Servern får inget veta om den egna datorn.
+- Servernamnet i titeln läses ur argumenten till `ssh` på den egna datorn, så att en server inte kan ge sig ut för att vara en annan.
+
 ## Agenten
 
 - Inget skickas förrän du ber om det och då bara till `goose serve`. Goose skickar i sin tur frågan till modellen du har valt där.

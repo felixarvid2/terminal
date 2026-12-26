@@ -7,6 +7,7 @@
 - [Kopiera och klistra in](#kopiera-och-klistra-in)
 - [Söka och hitta](#söka-och-hitta)
 - [Agenten](#agenten)
+- [Över SSH](#över-ssh)
 - [Inställningar](#inställningar)
 - [Om något inte fungerar](#om-något-inte-fungerar)
 - [Det du kan lita på](#det-du-kan-lita-på)
@@ -56,6 +57,28 @@ Agenten är `goose serve` på den egna datorn, installerad enligt [lfs](https://
 Vad som skickas och vad agenten får göra står i [Säkerhet](security.md).
 
 Agenten läser `/etc/ai/agent.toml` och hemligheten i `/etc/ai/client/goose-secret`. `AI_AGENT_CONFIG` och `AI_ACP_SECRET` i miljön går före.
+
+## Över SSH
+
+Kör rutan `ssh` står servern i titeln. Har fliken flera rutor står den även i rutans hörn. *Samma server: ny flik* och *Samma server: ny ruta till höger* finns bland kommandona och i högerklicksmenyn. De ansluter en gång till med samma argument.
+
+Med `ssh_integration = true` under `[terminal]` märks kommandona ut på servern också. *Förklara*, kopiering av utskrifter och hopp mellan kommandon fungerar då likadant där, och agenten får veta vilken server det gäller. En ny flik på samma server börjar i samma katalog.
+
+Så här går det till:
+
+- Det gäller när du skriver `ssh server` i ett skal här och servern har bash 4.4, zsh eller fish. Alla andra anrop av `ssh` går igenom orörda, liksom `git`, `scp` och `rsync`.
+- Det som behövs skickas i själva kommandot till servern. Inga filer blir kvar där.
+- En router eller annan utrustning utan vanligt skal förstår inte kommandot. Skriv `command ssh router` för dem.
+- Startar du `tmux` eller ett annat skal på servern märks inte kommandona i det.
+
+Slipp skriva lösenordet igen för varje ny flik genom att låta dem dela anslutning, i `~/.ssh/config`:
+
+```
+Host *
+    ControlMaster auto
+    ControlPath ~/.ssh/%C
+    ControlPersist 10m
+```
 
 ## Inställningar
 
@@ -133,6 +156,9 @@ Samma lista som `ai-terminal --keys`.
 | `zoom-pane` | Ctrl+Shift+Z | Visa bara den här rutan, eller alla igen |
 | `even-panes` |  | Gör rutorna lika stora |
 | `broadcast` |  | Skriv i flikens alla rutor samtidigt |
+| `server-tab` |  | Samma server: ny flik |
+| `server-right` |  | Samma server: ny ruta till höger |
+| `server-down` |  | Samma server: ny ruta under |
 | `copy` | Ctrl+Shift+C, Ctrl+Insert | Kopiera |
 | `paste` | Ctrl+Shift+V | Klistra in |
 | `paste-selection` | Shift+Insert | Klistra in det markerade |

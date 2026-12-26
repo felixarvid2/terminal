@@ -56,6 +56,8 @@ pub enum Action {
     // Panes
     /// Beside the one in use, or below it.
     Split(bool),
+    /// On the pane's server: in a new tab, or beside the pane or below it.
+    OnServer(Option<bool>),
     ToPane(Way),
     Grow(Way),
     ZoomPane,

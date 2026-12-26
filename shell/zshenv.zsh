@@ -18,6 +18,10 @@ if [[ -o interactive && -z ${__ait_loaded-} ]]; then
     __ait_precmd() {
         local code=$?
         print -rn -- $'\e]133;D;'$code$'\a'
+        if [[ -n ${__ait_away-} ]]; then
+            local directory=${PWD//\%/%25}
+            print -rn -- $'\e]133;ait-dir;'${directory//;/%3B}$'\a'
+        fi
         if [[ $PS1 != *'133;B'* ]]; then
             PS1=$'%{\e]133;A\a%}'$PS1$'%{\e]133;B\a%}'
         fi
@@ -36,4 +40,18 @@ if [[ -o interactive && -z ${__ait_loaded-} ]]; then
     typeset -ga precmd_functions preexec_functions
     precmd_functions=(__ait_precmd $precmd_functions)
     preexec_functions+=(__ait_preexec)
+
+    # With ssh_integration = true: see src/ssh.rs. A function in your .zshrc
+    # takes its place.
+    if [[ -x ${AIT_SSH-} ]]; then
+        function ssh {
+            if [[ -t 0 && -t 1 && -x $AIT_SSH ]]; then
+                "$AIT_SSH" --ssh "$@"
+                local code=$?
+                print -rn -- $'\e]133;ait-home\a'
+                return $code
+            fi
+            command ssh "$@"
+        }
+    fi
 fi

@@ -77,11 +77,9 @@ Inga nya funktioner.
 
 ## 1.1: SSH
 
-I dag märks kommandon bara ut i skal på den egna datorn.
-
-- [ ] Se var kommandon börjar och slutar även över SSH, utan att lämna filer på servern
-- [ ] Ny flik eller ruta på samma server som den du är i
-- [ ] Visa tydligt vilken dator rutan är på, och berätta det för agenten
+- [x] Se var kommandon börjar och slutar även över SSH, utan att lämna filer på servern. Slås på med `ssh_integration = true`
+- [x] Ny flik eller ruta på samma server som den du är i
+- [x] Visa tydligt vilken dator rutan är på, och berätta det för agenten
 
 **Klar när** *Förklara* fungerar likadant för ett kommando på en server.
 

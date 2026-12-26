@@ -108,6 +108,7 @@ mod tests {
     fn every_text_is_translated() {
         let used = texts();
         assert!(used.len() > 150, "{}", used.len());
+        let name = regex::Regex::new(r"\{\w+\}").unwrap();
         for (language, file) in LANGUAGES {
             let words: HashMap<String, String> = toml::from_str(file).unwrap();
             for text in &used {
@@ -116,7 +117,7 @@ mod tests {
             for (text, word) in &words {
                 assert!(used.contains(text), "lang/{language}.toml: nothing says {text:?}");
                 let names = |t: &str| {
-                    let mut all: Vec<_> = regex::Regex::new(r"\{\w+\}").unwrap().find_iter(t).map(|m| m.as_str().to_string()).collect();
+                    let mut all: Vec<_> = name.find_iter(t).map(|m| m.as_str().to_string()).collect();
                     all.sort();
                     all
                 };

@@ -4,6 +4,7 @@
 
 use std::{
     borrow::Cow,
+    cell::RefCell,
     collections::VecDeque,
     fs::File,
     io::{self, ErrorKind, Read, Write},
@@ -27,10 +28,11 @@ use alacritty_terminal::{
 use polling::{Event as PollEvent, Events, PollMode, Poller};
 
 use crate::{
-    agent::question::Finished,
+    agent::question::{Finished, Place},
     blocks,
     config::{self, CursorShape},
     marks::{Capture, Mark},
+    ssh::Call,
     stream::{Piece, Progress, Screen, Stream, scheme},
     shell::{self, Launch},
     words::tr,
@@ -51,6 +53,8 @@ pub enum SessionEvent {
     ColorRequest(usize, Arc<dyn Fn(Rgb) -> String + Send + Sync>),
     CommandStarted,
     CommandEnded(Finished),
+    /// To a server, or back.
+    Moved,
     Notify { title: Option<String>, body: String },
     Progress(Progress),
     /// The program ended. `stay`: with an error worth reading.
@@ -89,6 +93,7 @@ struct Shared {
     light: AtomicBool,
     /// Nobody will see what is left.
     closing: AtomicBool,
+    away: Mutex<Option<Away>>,
 }
 
 /// What the program has written and the screen does not show yet. One thread
@@ -141,6 +146,7 @@ impl Shared {
             tell_theme: AtomicBool::new(false),
             light: AtomicBool::new(false),
             closing: AtomicBool::new(false),
+            away: Mutex::default(),
         })
     }
 
@@ -228,6 +234,9 @@ pub struct Session {
     pub launch: Launch,
     /// The program has ended; the tab shows its last words.
     pub ended: bool,
+    /// The program that has the terminal, when that was looked up, and the
+    /// server if it is ssh.
+    server: RefCell<Option<(i32, Instant, Option<Call>)>>,
 }
 
 impl Session {
@@ -264,6 +273,7 @@ impl Session {
             child: pty.child().id() as i32,
             launch: launch.clone(),
             ended: false,
+            server: RefCell::new(None),
         };
         let worker = Worker {
             term,
@@ -274,6 +284,8 @@ impl Session {
             stream: Stream::new(),
             prompt_end: None,
             running: None,
+            name: launch.name().to_string(),
+            outer: None,
         };
         std::thread::Builder::new().name("pty".into()).spawn(move || worker.run(pty))?;
         Ok(session)
@@ -337,6 +349,42 @@ impl Session {
         Some(name.trim().to_string())
     }
 
+    /// The server that ssh shows a shell on. Asked for in every picture, so
+    /// it is remembered; for long only when it cannot become something else.
+    pub fn server(&self) -> Option<Call> {
+        if self.ended {
+            return None;
+        }
+        let pid = self.foreground();
+        let mut known = self.server.borrow_mut();
+        if let Some((of, when, call)) = &*known
+            && *of == pid
+            && (call.is_some() || self.launch.shell && pid == self.child || when.elapsed() < Duration::from_millis(200))
+        {
+            return call.clone();
+        }
+        let call = Call::of(pid);
+        *known = Some((pid, Instant::now(), call.clone()));
+        call
+    }
+
+    /// Where a command would run now.
+    pub fn place(&self) -> Place {
+        let Some(call) = self.server() else {
+            return Place { shell: self.launch.name().to_string(), cwd: self.cwd().map(|c| shell::tilde(&c)), server: None };
+        };
+        let server = Some(call.name().to_string());
+        match &*self.shared.away.lock().unwrap() {
+            Some(a) => Place { server, ..a.place() },
+            None => Place { server, ..Default::default() },
+        }
+    }
+
+    /// A shell on a server that tells what runs in it.
+    pub fn away(&self) -> bool {
+        self.server().is_some() && self.shared.away.lock().unwrap().is_some()
+    }
+
     pub fn cwd(&self) -> Option<PathBuf> {
         cwd(self.foreground()).or_else(|| cwd(self.child))
     }
@@ -353,10 +401,26 @@ fn cwd(pid: i32) -> Option<PathBuf> {
     std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
 }
 
+/// The shell on a server, when it tells about itself.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Away {
+    pub server: String,
+    pub shell: String,
+    pub directory: Option<String>,
+}
+
+impl Away {
+    fn place(&self) -> Place {
+        Place { shell: self.shell.clone(), cwd: self.directory.clone(), server: Some(self.server.clone()) }
+    }
+}
+
 struct Running {
     command: Option<String>,
     private: bool,
     full_screen: bool,
+    /// It has been a shell on a server, whose last command's status ssh has.
+    visited: bool,
     capture: Capture,
 }
 
@@ -370,6 +434,10 @@ pub(crate) struct Worker {
     /// The column where the command line starts.
     prompt_end: Option<Column>,
     running: Option<Running>,
+    /// The shell, when it is this computer's.
+    name: String,
+    /// The command that led to the server (ssh), while a shell there runs its own.
+    outer: Option<Running>,
 }
 
 impl Worker {
@@ -395,7 +463,7 @@ impl Worker {
 
     fn run(self, mut pty: tty::Pty) {
         let started = Instant::now();
-        let (shared, notify, shell) = (self.shared.clone(), self.notify.clone(), self.shell);
+        let (shared, notify, shell, ssh) = (self.shared.clone(), self.notify.clone(), self.shell, self.name == "ssh");
         let pipe = Arc::new(Pipe::default());
         let other_end = pipe.clone();
         let screen = std::thread::Builder::new().name("screen".into()).spawn(move || self.carry_out(&other_end));
@@ -498,7 +566,8 @@ impl Worker {
             }
         };
         let _ = pty.deregister(&shared.poller);
-        let failed = status.is_none_or(|s| !s.success());
+        // ssh ends as the shell on the server did, but for its own mistakes.
+        let failed = status.is_none_or(|s| if ssh { s.code() == Some(255) } else { !s.success() });
         let stay = failed && (!shell || started.elapsed() < Duration::from_secs(1));
         finish(stay.then(|| {
             let how = status.map(|s| s.to_string()).unwrap_or_default();
@@ -537,6 +606,8 @@ impl Worker {
             stream: Stream::new(),
             prompt_end: None,
             running: None,
+            name: String::new(),
+            outer: None,
         }
     }
 
@@ -574,7 +645,7 @@ impl Worker {
     fn turn(&mut self, bytes: &[u8]) -> usize {
         self.stream.light = self.shared.light.load(Ordering::Relaxed);
         let mut screen = self.term.lock();
-        let (running, prompt_end) = (&mut self.running, &mut self.prompt_end);
+        let (running, prompt_end, outer) = (&mut self.running, &mut self.prompt_end, &mut self.outer);
         let used = self.stream.feed(&mut screen, bytes, |screen, piece| match piece {
             Piece::Bytes(b) => {
                 if let Some(r) = running {
@@ -609,11 +680,13 @@ impl Worker {
                         if here {
                             screen.blocks.output_starts(line);
                         }
-                        *running = Some(Running { command, private, full_screen: false, capture: Capture::default() });
+                        *running = Some(Running { command, private, full_screen: false, visited: false, capture: Capture::default() });
                         (self.notify)(SessionEvent::CommandStarted);
                     }
                     Mark::CommandEnd { status } => {
                         if let Some(r) = running.take() {
+                            // Of ssh itself it is only this one.
+                            let status = status.filter(|s| !r.visited || *s == 255);
                             if here {
                                 // A last line without an end is output too.
                                 screen.blocks.ends(line + u64::from(cursor.column > 0), status);
@@ -623,10 +696,36 @@ impl Worker {
                                 command: r.command,
                                 status,
                                 output: r.capture.text(),
-                                cwd: cwd(self.child).map(|d| shell::tilde(&d)),
+                                place: match &*self.shared.away.lock().unwrap() {
+                                    Some(a) => a.place(),
+                                    None => Place { shell: self.name.clone(), cwd: cwd(self.child).map(|d| shell::tilde(&d)), server: None },
+                                },
                                 full_screen: r.full_screen,
                                 private: r.private,
                             }));
+                        }
+                    }
+                    Mark::Server { server, shell } => {
+                        let mut away = self.shared.away.lock().unwrap();
+                        if away.is_none() {
+                            *outer = running.take();
+                        }
+                        *away = Some(Away { server, shell, directory: None });
+                        (self.notify)(SessionEvent::Moved);
+                    }
+                    Mark::Directory(d) => {
+                        if let Some(a) = &mut *self.shared.away.lock().unwrap() {
+                            a.directory = Some(d);
+                        }
+                    }
+                    Mark::Home => {
+                        if self.shared.away.lock().unwrap().take().is_some() {
+                            if here {
+                                // `exit`, or what ran when the connection was lost.
+                                screen.blocks.ends(line + u64::from(cursor.column > 0), None);
+                            }
+                            *running = outer.take().map(|r| Running { visited: true, capture: Capture::default(), ..r });
+                            (self.notify)(SessionEvent::Moved);
                         }
                     }
                     Mark::PromptStart | Mark::CommandStart { .. } => {}
@@ -763,7 +862,7 @@ mod tests {
         let f = tab.run("ls /finns-inte");
         assert_eq!(command_and_status(&f), (Some("ls /finns-inte"), Some(2)));
         assert!(f.output.contains("/finns-inte") && !f.output.contains("test>"), "{}", f.output);
-        assert_eq!(f.cwd.as_deref(), Some("/tmp"));
+        assert_eq!(f.place, Place { shell: "bash".into(), cwd: Some("/tmp".into()), server: None });
         assert!(f.failed());
         // The same again: no new history entry, but it is known all the same.
         let f = tab.run("ls /finns-inte");
@@ -788,6 +887,63 @@ mod tests {
         drop(tab);
         // Not always possible: the shell may be writing its history there.
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// Everything but ssh itself: the command that it takes to the server,
+    /// in the hands of the shell there.
+    #[test]
+    fn a_shell_on_a_server_tells_too() {
+        for (name, rc) in [("bash", ".bash_profile"), ("zsh", ".zshrc"), ("fish", ".config/fish/config.fish")] {
+            let rc_text = if name == "fish" { "set -g fish_greeting\nfunction hej; echo hej; end\n" } else { "PS1='there> '\nhej() { echo hej; }\n" };
+            let Some((there, home_there)) = shell(name, (rc, rc_text)) else { continue };
+            drop(there);
+            let Some((_, home)) = shell("bash", (".bashrc", "PS1='here> '\n")) else { return };
+            let program = ["/usr/bin", "/bin"].iter().map(|d| format!("{d}/{name}")).find(|p| std::path::Path::new(p).exists()).unwrap();
+            let there = crate::ssh::command("felix@web1", Some("/usr"));
+            let script = format!(
+                "#!/bin/sh\ncat > '{0}/command' <<'END'\n{there}\nEND\nexec env -u AIT_SSH -u ZDOTDIR HOME='{0}' XDG_CONFIG_HOME='{0}/.config' SHELL={program} TMPDIR='{0}' sh -c \"$(cat '{0}/command')\"\n",
+                home_there.display()
+            );
+            let ours = home.join("ait");
+            std::fs::write(&ours, script).unwrap();
+            std::fs::set_permissions(&ours, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            std::fs::create_dir_all(home.join("bin")).unwrap();
+            std::fs::copy("/bin/true", home.join("bin/ssh")).unwrap();
+            let mut launch = Launch::shell(&["/bin/bash".into()], true);
+            launch.env.extend([
+                ("HOME".into(), home.display().to_string()),
+                ("AIT_SSH".into(), ours.display().to_string()),
+                ("PATH".into(), format!("{}:/usr/bin:/bin", home.join("bin").display())),
+            ]);
+            let tab = Tab::new(launch);
+            tab.session.write(&b"ssh felix@web1\r"[..]);
+            tab.wait("shell there", |e| matches!(e, SessionEvent::Moved).then_some(()));
+            let f = tab.run("ls /finns-inte");
+            assert_eq!(command_and_status(&f), (Some("ls /finns-inte"), Some(2)), "{name}");
+            assert!(f.output.contains("/finns-inte") && f.failed(), "{name}: {}", f.output);
+            assert_eq!(f.place, Place { shell: name.into(), cwd: Some("/usr".into()), server: Some("felix@web1".into()) });
+            assert_eq!(tab.run("hej").output.lines().last(), Some("hej"), "{name}");
+            tab.run("cd '/tmp'");
+            assert_eq!(tab.run("true").place.cwd.as_deref(), Some("/tmp"), "{name}");
+            // Nothing is left there.
+            let left: Vec<_> = std::fs::read_dir(&home_there).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).filter(|n| n.starts_with("tmp")).collect();
+            assert!(left.is_empty(), "{name}: {left:?}");
+            // The status of the last command there is not ssh's.
+            tab.session.write(&b"false\r"[..]);
+            tab.wait("false", |e| matches!(e, SessionEvent::CommandEnded(_)).then_some(()));
+            tab.session.write(&b"exit 3\r"[..]);
+            // fish tells that `exit` has ended too.
+            let f = tab.wait("end of ssh", |e| match e {
+                SessionEvent::CommandEnded(f) if f.place.server.is_none() => Some(f),
+                _ => None,
+            });
+            assert_eq!((command_and_status(&f), f.place.server.as_deref()), ((Some("ssh felix@web1"), None), None), "{name}");
+            assert!(!f.output.contains("finns-inte"), "{name}: {}", f.output);
+            assert_eq!(command_and_status(&tab.run("(exit 7)")), (Some("(exit 7)"), Some(7)), "{name}");
+            drop(tab);
+            let _ = std::fs::remove_dir_all(home);
+            let _ = std::fs::remove_dir_all(home_there);
+        }
     }
 
     #[test]
