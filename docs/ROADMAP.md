@@ -21,13 +21,13 @@ Tre regler gäller hela vägen:
 
 ## 0.3: Prova på riktiga datorer
 
-Hittills är allt provat med programvarurendering och en låtsasagent.
+Till och med 0.2.0 var allt provat med programvarurendering och en låtsasagent.
 
 - [ ] Prova på ett riktigt grafikkort: AMD, Intel och en laptop med NVIDIA som andra kort
 - [ ] Prova i COSMIC, även kopiering vid markering i Wayland
 - [ ] Prova agenten mot en riktig `goose serve`
-- [ ] Fönstertester i CI: starta i Xvfb och weston, markera, kopiera, klistra in och jämför skärmbilder
-- [ ] Skriv en kraschrapport till en lokal fil och berätta var den ligger. Den skickas aldrig någonstans
+- [x] Fönstertester i CI: starta i Xvfb och weston, markera, kopiera, klistra in och jämför skärmbilder
+- [x] Skriv en kraschrapport till en lokal fil och berätta var den ligger. Den skickas aldrig någonstans
 
 **Klar när** listan *Inte provad än* i releasetexten är tom och fönstertesterna körs på varje PR.
 
