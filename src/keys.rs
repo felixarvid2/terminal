@@ -102,6 +102,8 @@ pub static COMMANDS: &[Command] = {
         command("commands", "All commands", &["ctrl+shift+p"], Nothing, A::Palette),
         command("full-screen", "Full screen", &["f11"], Nothing, A::Fullscreen),
         command("settings", "Settings", &["ctrl+,"], Nothing, A::Settings),
+        command("settings-file", "Open config.toml", &[], Nothing, A::SettingsFile),
+        command("buttons", "Go among the buttons with the keys", &["ctrl+shift+b"], Nothing, A::Buttons),
         command("menu", "The main menu", &[], Nothing, A::Menu(MenuKind::Main)),
         command("help", "Keyboard shortcuts", &[], Nothing, A::Help),
     ]

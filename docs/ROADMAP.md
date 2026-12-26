@@ -55,10 +55,10 @@ Till och med 0.4 glömde agenten samtalet när anslutningen bröts, och svaren g
 
 ## 0.6: Tillgänglighet och inställningar
 
-- [ ] Stöd för skärmläsare: menyerna, panelen och det som skrivs ut i terminalen
-- [ ] Nå allt med tangentbordet och se var fokus är
-- [ ] Ett fönster för de vanligaste inställningarna. Det skriver i samma `config.toml` och rör inte dina kommentarer
-- [ ] Översättningar i egna filer, så att fler språk än svenska och engelska går att lägga till
+- [x] Stöd för skärmläsare: menyerna, panelen och det som skrivs ut i terminalen. Provat över AT-SPI, men inte med Orca och någon som lyssnar
+- [x] Nå allt med tangentbordet och se var fokus är
+- [x] Ett fönster för de vanligaste inställningarna. Det skriver i samma `config.toml` och rör inte dina kommentarer
+- [x] Översättningar i egna filer, så att fler språk än svenska och engelska går att lägga till
 
 **Klar när** det går att köra ett kommando, läsa svaret och fråga agenten med Orca och utan mus.
 

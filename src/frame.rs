@@ -59,6 +59,7 @@ impl App {
             self.edges(ui, window);
         }
         ui.mouse = mouse;
+        self.over = if matches!(self.overlay, Overlay::None | Overlay::Overview(_)) { 0 } else { ui.hits.len() };
         let blink = self.blink_on();
         if let Overlay::Palette(p) = &mut self.overlay {
             p.draw(ui, window, blink);
@@ -66,9 +67,11 @@ impl App {
         match &self.overlay {
             Overlay::Menu(kind, marked) => self.draw_menu(ui, kind, *marked),
             Overlay::Help => self.help(ui),
-            Overlay::Confirm(c) => self.confirm(ui, c),
-            Overlay::None | Overlay::Overview(_) | Overlay::Palette(_) => {}
+            Overlay::Confirm(c, no) => self.confirm(ui, c, *no),
+            Overlay::None | Overlay::Overview(_) | Overlay::Palette(_) | Overlay::Settings(_) => {}
         }
+        self.draw_settings(ui);
+        self.draw_button(ui);
     }
 
     /// Where the window can be pulled to another size.
@@ -175,7 +178,7 @@ impl App {
                 let x = (r.x - (gap + line) / 2.0).round();
                 ui.scene.rect(Rect::new(x, r.y + ui.s(9.0), line, r.h - ui.s(18.0)), theme::now().line);
             }
-            ui.hit(r, Action::Tab(tab.id));
+            ui.named(r, Action::Tab(tab.id), tab.title());
             let color = if active { theme::now().tab_text_active } else { theme::now().tab_text };
             // Centered in the tab, if it can be without touching the button.
             let pad = ui.s(if w > ui.s(150.0) { 34.0 } else { 26.0 });
@@ -224,7 +227,7 @@ impl App {
         let (x, y) = self.origin(r);
         let blink = self.blink_on();
         let cell = self.shape.cell;
-        let focused = in_use && self.focused && self.focus == Focus::Terminal && matches!(self.overlay, Overlay::None);
+        let focused = in_use && self.focused && self.focus == Focus::Terminal && self.button.is_none() && matches!(self.overlay, Overlay::None);
         let link = self.link.as_ref().filter(|(p, ..)| *p == id).map(|(.., m)| m.clone());
         let Some(pane) = self.tabs.iter_mut().flat_map(|t| &mut t.panes).find(|p| p.id == id) else { return };
         let (command, scrolled) = {
@@ -354,7 +357,7 @@ impl App {
 
     fn search_bar(&mut self, ui: &mut Ui, r: Rect) {
         let blink = self.blink_on();
-        let focused = self.focus == Focus::Search && self.focused;
+        let focused = self.focus == Focus::Search && self.focused && self.button.is_none();
         let Some(s) = &mut self.search else { return };
         let (h, pad, button) = (ui.s(44.0), ui.s(8.0), ui.s(28.0));
         let w = ui.s(440.0).min(r.w - ui.s(24.0));
@@ -495,7 +498,7 @@ impl App {
             }
             ui.scene.pop_clip();
             ui.scene.on(Layer::Above);
-            ui.hit(card.inset(-edge, -edge), Action::Tab(tab.id));
+            ui.named(card.inset(-edge, -edge), Action::Tab(tab.id), tab.title());
             let name = Rect::new(place.x, card.bottom() + edge, place.w, label);
             let color = if i == self.active { theme::now().title } else { theme::now().tab_text };
             ui.label(name, 0.5, NORMAL, Span::new(tab.title(), color));
@@ -544,18 +547,18 @@ impl App {
             n += 1;
             let text = r.inset(ui.s(10.0), 0.0);
             let keys = ui.label(text, 1.0, 12.0, Span::new(item.keys, theme::now().dim));
-            ui.label(Rect { w: text.w - keys - ui.s(8.0), ..text }, 0.0, NORMAL, Span::new(item.label, theme::now().text));
-            ui.hit(r, action);
+            ui.label(Rect { w: text.w - keys - ui.s(8.0), ..text }, 0.0, NORMAL, Span::new(&item.label, theme::now().text));
+            ui.named(r, action, item.label);
         }
     }
 
-    fn shade(&self, ui: &mut Ui, action: Action) {
+    pub fn shade(&self, ui: &mut Ui, action: Action) {
         let r = self.window_rect();
         ui.scene.rect(r, theme::now().shade.alpha(0.55));
         ui.hit(r, action);
     }
 
-    fn confirm(&self, ui: &mut Ui, c: &Confirm) {
+    fn confirm(&self, ui: &mut Ui, c: &Confirm, no: bool) {
         self.shade(ui, Action::Nothing);
         let (title, text, go) = self.confirmation(c);
         let r = self.window_rect();
@@ -574,11 +577,13 @@ impl App {
         let bw = ((inner - gap) / 2.0).round();
         let y = bounds.bottom() - pad - bh;
         ui.button(Rect::new(bounds.x + pad, y, bw, bh), tr("Cancel"), Look::Plain, Action::CloseOverlay);
-        ui.button(Rect::new(bounds.x + pad + bw + gap, y, bw, bh), go, Look::Danger, Action::Confirm);
+        let yes = Rect::new(bounds.x + pad + bw + gap, y, bw, bh);
+        ui.button(yes, go, Look::Danger, Action::Confirm);
+        ui.ring(if no { Rect::new(bounds.x + pad, y, bw, bh) } else { yes });
     }
 
-    fn help(&self, ui: &mut Ui) {
-        self.shade(ui, Action::CloseOverlay);
+    /// The keys, and what they do.
+    pub fn help_rows(&self) -> Vec<(String, &'static str)> {
         let k = |names: &[&str]| self.keys.show_all(names);
         let mut rows = vec![
             (k(&["commands"]), tr("All commands, to search among")),
@@ -605,6 +610,12 @@ impl App {
             (tr("Shift+mouse").into(), tr("Select when a program uses the mouse")),
         ];
         rows.retain(|(keys, _)| !keys.is_empty());
+        rows
+    }
+
+    fn help(&self, ui: &mut Ui) {
+        self.shade(ui, Action::CloseOverlay);
+        let rows = self.help_rows();
         let r = self.window_rect();
         let (pad, row) = (ui.s(22.0), ui.s(24.0));
         let w = ui.s(640.0).min(r.w - ui.s(24.0));

@@ -45,6 +45,19 @@ impl Field {
         self.editor.with_buffer(|b| b.lines.iter().map(|l| l.text()).collect::<Vec<_>>().join("\n"))
     }
 
+    /// The lines, and where in them the marking begins and the cursor is:
+    /// which line, and how many bytes into it.
+    pub fn for_reader(&self) -> (Vec<String>, [(usize, usize); 2]) {
+        let place = |c: Cursor| (c.line, c.index);
+        let cursor = self.editor.cursor();
+        let anchor = match self.editor.selection() {
+            Selection::None => cursor,
+            Selection::Normal(c) | Selection::Line(c) | Selection::Word(c) => c,
+        };
+        let lines: Vec<_> = self.editor.with_buffer(|b| b.lines.iter().map(|l| l.text().to_string()).collect());
+        (if lines.is_empty() { vec![String::new()] } else { lines }, [place(anchor), place(cursor)])
+    }
+
     pub fn is_empty(&self) -> bool {
         self.editor.with_buffer(|b| b.lines.iter().all(|l| l.text().is_empty()) && b.lines.len() < 2)
     }

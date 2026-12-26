@@ -36,6 +36,9 @@ zeno = "0.3"
 unicode-script = "0.5"
 # As alacritty_terminal measures characters.
 unicode-width = "0.2"
+# Screen readers.
+accesskit = "0.25"
+accesskit_winit = { version = "0.34", default-features = false, features = ["accesskit_unix", "rwh_06", "tokio"] }
 # The desktop tells whether it is light or dark over D-Bus.
 zbus = { version = "5.19", default-features = false, features = ["tokio"] }
 

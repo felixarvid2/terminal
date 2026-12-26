@@ -1,6 +1,7 @@
 //! ai-terminal: a terminal drawn by the GPU, where the system's AI agent
 //! explains errors and suggests commands. README.md tells the rest.
 
+mod access;
 mod agent;
 mod app;
 #[cfg(test)]
@@ -25,9 +26,11 @@ mod marks;
 mod palette;
 mod panel;
 mod pictures;
+mod reach;
 mod saved;
 mod search;
 mod session;
+mod settings;
 mod shell;
 mod stream;
 mod tabs;

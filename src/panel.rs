@@ -450,7 +450,7 @@ fn tick(ui: &mut Ui, row: Rect, on: bool, text: &str, failed: bool, action: Acti
     }
     let color = if hover { theme::now().text } else { theme::now().dim };
     ui.label(Rect::new(x, row.y, row.right() - x, row.h), 0.0, SMALL, Span::new(text, color));
-    ui.hit(row, action);
+    ui.named(row, action, text.to_string());
 }
 
 fn conversation(ui: &mut Ui, pieces: &mut Pieces, x: f32, top: f32, w: f32, cx: &Context) -> f32 {

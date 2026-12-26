@@ -5,10 +5,10 @@ OpenGL) and in Wayland (weston). All on displays of their own.
 
 Pictures of what went wrong are left in DIRECTORY. NAME: x11, gl, wayland.
 Needs Xvfb, xdotool, xclip, ImageMagick, weston, wl-clipboard, dbus-daemon,
-python3-dbus, python3-gi, websockets for Python, the font Fira Code, and a Vulkan and OpenGL driver
+python3-dbus, python3-gi, at-spi2-core, gir1.2-atspi-2.0, websockets for Python, the font Fira Code, and a Vulkan and OpenGL driver
 (mesa's do without a card). After a wanted change of looks:
 UPDATE=1 python3 tests/window.py ... x11"""
-import os, pathlib, shutil, socket, subprocess, sys, tempfile, threading, time, traceback
+import contextlib, json, os, pathlib, shutil, socket, subprocess, sys, tempfile, threading, time, traceback
 
 HERE = pathlib.Path(__file__).resolve().parent
 KINDS = ["x11", "gl", "wayland"]
@@ -52,9 +52,10 @@ class Desk:
             raise
 
     def begin(self):
-        # Xvfb picks a free number and tells which.
+        # Xvfb picks a free number and tells which. Without -noreset it begins
+        # again when the last program leaves, and nobody can come in meanwhile.
         r, w = os.pipe()
-        self.start(["Xvfb", "-displayfd", str(w), "-screen", "0", "1000x700x24", "-nolisten", "tcp"], pass_fds=[w])
+        self.start(["Xvfb", "-displayfd", str(w), "-screen", "0", "1000x700x24", "-nolisten", "tcp", "-noreset"], pass_fds=[w])
         os.close(w)
         with os.fdopen(r) as f:
             self.env["DISPLAY"] = ":" + f.readline().strip()
@@ -233,11 +234,7 @@ def follows_the_desktop(d):
     """Light or dark, as xdg-desktop-portal says, and themes in files."""
     says = d.dir / "portal"
     says.write_text("2")
-    address = f"unix:path={d.dir}/bus"
-    d.start(["dbus-daemon", "--session", "--nofork", "--address", address])
-    until("no dbus", (d.dir / "bus").exists)
-    d.env["DBUS_SESSION_BUS_ADDRESS"] = address
-    try:
+    with bus(d):
         portal = d.start([python_with("dbus", "gi"), str(HERE / "fake_portal.py"), str(says)])
         log = d.dir / f"{pathlib.Path(portal.args[0]).name}.log"
         until("no portal", lambda: "ready" in log.read_text())
@@ -252,8 +249,122 @@ def follows_the_desktop(d):
         until("not dark like the desktop", lambda: d.color(300, 300) == "#102030", 5)
         (themes / "mine.toml").write_text("background = '#203040'\n")
         until("the theme's file is not read again", lambda: d.color(300, 300) == "#203040", 5)
+
+
+@contextlib.contextmanager
+def bus(d):
+    """A D-Bus session of its own."""
+    path = d.dir / "bus"
+    path.unlink(missing_ok=True)
+    daemon = d.start(["dbus-daemon", "--session", "--nofork", "--address", f"unix:path={path}"])
+    until("no dbus", path.exists)
+    d.env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={path}"
+    try:
+        yield
     finally:
         del d.env["DBUS_SESSION_BUS_ADDRESS"]
+        daemon.terminate()
+
+
+def settings(d):
+    """Changed in the window, written in the file, and nothing else in it."""
+    d.configure(terminal="# mine", colors='theme = "dark" # my own')
+    d.open()
+    file = d.dir / "config/ai-terminal/config.toml"
+    before = file.read_text()
+    d.x("key", "ctrl+comma")
+    time.sleep(0.3)
+    d.x("key", "Right")
+    until("the theme was not written", lambda: file.read_text() == before.replace('"dark" #', '"light" #'))
+    # The background, below what the settings cover.
+    until("the theme was not changed", lambda: d.color(3, 480 if not d.wayland else 690) != "#1E1E2E", 5)
+    d.x("key", "Down", "Down", "Right")
+    until("the size was not written", lambda: "size = 11.5" in file.read_text())
+    d.x("key", "End", "Return")
+    time.sleep(0.3)
+    d.x("type", "still here")
+    d.x("key", "Return")
+    until("the keys do not go back to the terminal", lambda: d.written() == "still here\n", 5)
+
+
+def buttons(d):
+    """All with the keyboard. Without a header there is the menu instead."""
+    d.open()
+    d.x("key", "ctrl+shift+f")
+    time.sleep(0.2)
+    d.x("type", "--delay", 20, "line")
+    # Backwards from the field: past the buttons in the header, if there are
+    # any, to the panel's.
+    d.x("key", "Tab")
+    time.sleep(0.2)
+    ring = d.picture("ring").read_bytes()
+    d.x("key", "Tab")
+    until("the ring does not move", lambda: d.picture().read_bytes() != ring, 5)
+    # .* older newer close: the search is gone, and the keys are the terminal's.
+    d.x("key", "Tab", "Tab", "Return")
+    time.sleep(0.3)
+    d.x("type", "typed")
+    d.x("key", "Return")
+    until("the search was not closed", lambda: d.written() == "typed\n", 5)
+    d.x("key", "ctrl+shift+b", "Escape")
+    d.x("type", "more")
+    d.x("key", "Return")
+    until("Escape does not go back", lambda: d.written() == "typed\nmore\n", 5)
+
+
+def screen_reader(d):
+    """What is written, where the keyboard is, and pressing buttons."""
+    launcher = next((p for p in map(pathlib.Path, ("/usr/libexec/at-spi-bus-launcher", "/usr/lib/at-spi2-core/at-spi-bus-launcher")) if p.exists()), None)
+    if not launcher:
+        raise Failed("at-spi2-core is not installed")
+    with bus(d):
+        d.start([launcher, "--launch-immediately", "--a11y=1", "--screen-reader=1"])
+        d.open()
+        with open(d.dir / "reader.log", "ab") as log:
+            reader = subprocess.Popen([python_with("gi"), HERE / "screen_reader.py"], env=d.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True)
+        d.children.append(reader)
+
+        def ask(question):
+            reader.stdin.write(question + "\n")
+            reader.stdin.flush()
+            return json.loads(reader.stdout.readline())
+
+        def named(name):
+            return next((n for n in ask("tree") or [] if isinstance(n, dict) and n["name"] == name), None)
+
+        heard = []
+
+        def hears(what, check):
+            def look():
+                heard.extend(ask("heard"))
+                return any(check(kind, text) for kind, text in heard)
+            try:
+                until("", look, 5)
+            except Failed:
+                raise Failed(f"{what} is not heard: {heard} {ask('tree')}") from None
+            heard.clear()
+
+        terminal = until("the reader sees no terminal", lambda: next((n for n in ask("tree") or [] if n["role"] == "terminal"), None))
+        text = "alpha beta gamma\nsecond line\n\n\n\nred green turned ┌─┐ åäö\n"
+        if not terminal["text"].startswith(text) or terminal["caret"] != len(text) or not terminal.get("focused"):
+            raise Failed(f"the reader sees {terminal}")
+        ask("heard")
+        d.x("type", "--delay", 30, "hej")
+        d.x("key", "Return")
+        hears("what is typed", lambda kind, text: kind.startswith("text-changed:insert") and "h" in text)
+        d.x("key", "ctrl+shift+b")
+        hears("the button", lambda kind, text: [kind, text] == ["focus", "Menu" if d.wayland else "New tab"])
+        d.x("key", "Escape", "ctrl+comma")
+        hears("the setting", lambda kind, text: [kind, text] == ["focus", "Colours"])
+        d.x("key", "Escape")
+        if d.wayland:
+            d.x("key", "ctrl+shift+b")
+        else:
+            until("the menu's button cannot be pressed", lambda: ask("press The main menu"), 5)
+        d.x("key", "Down")
+        hears("the menu", lambda kind, text: [kind, text] == ["focus", "Larger text"])
+        d.x("key", "Escape")
+        until("the window does not come back", lambda: named("The main menu") or d.wayland and named("bash"), 5)
 
 
 def the_agent(d):
@@ -409,7 +520,7 @@ def crashes(d):
         raise Failed("the user was not told of the crash")
 
 
-TESTS = [looks, follows_the_desktop, the_agent, ligatures, marking_copies, marking_need_not_copy, pasting, typing, crashes]
+TESTS = [looks, follows_the_desktop, settings, buttons, screen_reader, the_agent, ligatures, marking_copies, marking_need_not_copy, pasting, typing, crashes]
 
 
 def main():

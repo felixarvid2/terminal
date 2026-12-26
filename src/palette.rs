@@ -129,6 +129,14 @@ impl App {
 }
 
 impl Palette {
+    pub fn marked(&self) -> usize {
+        self.marked
+    }
+
+    pub fn renames(&self) -> bool {
+        self.rename.is_some()
+    }
+
     pub fn draw(&mut self, ui: &mut Ui, window: Rect, blink: bool) {
         ui.hit(window, Action::CloseOverlay);
         let (pad, row, head) = (ui.s(8.0), ui.s(32.0), ui.s(46.0));
@@ -171,7 +179,7 @@ impl Palette {
             let text = r.inset(ui.s(10.0), 0.0);
             let keys = ui.label(text, 1.0, SMALL, Span::new(&item.keys, theme::now().dim));
             ui.label(Rect { w: text.w - keys - ui.s(10.0), ..text }, 0.0, NORMAL, Span::new(&item.label, theme::now().text));
-            ui.hit(r, Action::Pick(i));
+            ui.named(r, Action::Pick(i), item.label.clone());
         }
     }
 }

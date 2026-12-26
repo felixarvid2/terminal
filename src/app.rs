@@ -32,6 +32,7 @@ use winit::{
 };
 
 use crate::{
+    access::Reader,
     agent::{
         Agent,
         acp,
@@ -53,6 +54,7 @@ use crate::{
     saved,
     search::Index,
     session::{Proxy, SessionEvent},
+    settings::Sheet,
     shell::{self, Launch},
     stream::{Progress, Screen},
     tabs::{Closed, Pane, STALE, Tab},
@@ -78,6 +80,14 @@ pub enum UserEvent {
     Config,
     /// The desktop is light, or dark.
     Light(bool),
+    /// A screen reader wants something.
+    Reader(accesskit_winit::Event),
+}
+
+impl From<accesskit_winit::Event> for UserEvent {
+    fn from(e: accesskit_winit::Event) -> Self {
+        Self::Reader(e)
+    }
 }
 
 /// What the command line asked for.
@@ -126,7 +136,9 @@ pub enum Overlay {
     Overview(usize),
     Palette(Box<Palette>),
     Help,
-    Confirm(Confirm),
+    /// And whether Cancel is marked.
+    Confirm(Confirm, bool),
+    Settings(Box<Sheet>),
 }
 
 pub struct Search {
@@ -197,6 +209,11 @@ pub struct App {
     pub zoom: f32,
     pub clipboard: Option<Clipboard>,
     pub hits: Vec<Hit>,
+    /// The hits from here on are in what lies on top of the window.
+    pub over: usize,
+    /// The button that the keyboard is at, and which of them it is.
+    pub button: Option<(Action, usize)>,
+    pub reader: Option<Reader>,
     pub mouse: Option<(f32, f32)>,
     /// While the user types.
     mouse_hidden: bool,
@@ -300,6 +317,9 @@ impl App {
             zoom: 0.0,
             clipboard: None,
             hits: Vec::new(),
+            over: 0,
+            button: None,
+            reader: None,
             mouse: None,
             mouse_hidden: false,
             mods: ModifiersState::empty(),
@@ -350,6 +370,8 @@ impl App {
             .with_min_inner_size(LogicalSize::new(360.0, 200.0))
             .with_decorations(false)
             .with_transparent(true)
+            // Until the screen reader can be told of it.
+            .with_visible(false)
             .with_name(APP_ID, "ai-terminal");
         if let Some(token) = events.read_token_from_env() {
             // Not for the programs in the terminal.
@@ -357,6 +379,9 @@ impl App {
             attributes = attributes.with_activation_token(token);
         }
         let window = Arc::new(events.create_window(attributes).map_err(|e| e.to_string())?);
+        let adapter = accesskit_winit::Adapter::with_event_loop_proxy(events, &window, self.proxy.clone());
+        self.reader = Some(Reader::new(adapter));
+        window.set_visible(true);
         window.set_ime_allowed(true);
         let mut system = self.fonts.take();
         let own = system.as_ref().and_then(|_| Fonts::own(&self.config.font));
@@ -552,14 +577,14 @@ impl App {
         self.open_tab(Launch::command(&argv), None, None);
     }
 
-    fn watch_config(&mut self) {
+    pub fn watch_config(&mut self) {
         let proxy = self.proxy.clone();
         self.watching = self.watching || config::watch(move || drop(proxy.send_event(UserEvent::Config)));
     }
 
     /// What can be changed in a window that is open: all but its size, the
     /// graphics card and the shells that already run.
-    fn reload(&mut self) {
+    pub fn reload(&mut self) {
         let (config, problem) = config::load();
         if let Some(p) = problem {
             // The old ones are better than the defaults.
@@ -608,7 +633,11 @@ impl App {
         // Not smaller or larger than it can be, whatever it was zoomed from.
         self.zoom = self.zoom.clamp(5.0 - size, 60.0 - size);
         self.set_font_size();
-        self.say(problem.unwrap_or_else(|| tr("The settings have been read.").into()));
+        match (problem, &mut self.overlay) {
+            (problem, Overlay::Settings(sheet)) => sheet.problem = problem,
+            (Some(p), _) => self.say(p),
+            _ => self.say(tr("The settings have been read.")),
+        }
     }
 
     /// Follow the desktop, the first time a theme does.
@@ -791,9 +820,9 @@ impl App {
             }
             Action::CloseOverlay => self.overlay = Overlay::None,
             Action::Confirm => match std::mem::replace(&mut self.overlay, Overlay::None) {
-                Overlay::Confirm(Confirm::Close(id, _)) => self.close(id, false),
-                Overlay::Confirm(Confirm::Window(_)) => self.exit = true,
-                Overlay::Confirm(Confirm::Paste(text)) => self.type_text(&text),
+                Overlay::Confirm(Confirm::Close(id, _), _) => self.close(id, false),
+                Overlay::Confirm(Confirm::Window(_), _) => self.exit = true,
+                Overlay::Confirm(Confirm::Paste(text), _) => self.type_text(&text),
                 other => self.overlay = other,
             },
             Action::Help => self.overlay = Overlay::Help,
@@ -820,7 +849,13 @@ impl App {
             }),
             Action::ToggleAgent if self.panel.open && self.focus != Focus::Panel => self.focus(Focus::Panel),
             Action::ToggleAgent => self.act(Action::Panel),
-            Action::Settings => self.open_settings(),
+            Action::Settings => self.overlay = Overlay::Settings(Box::default()),
+            Action::SettingsFile => {
+                self.overlay = Overlay::None;
+                self.open_settings();
+            }
+            Action::Set(row, way) => self.change_setting(row, way),
+            Action::Buttons => self.step_button(true),
             Action::Panel => {
                 if self.panel.open {
                     self.panel.open = false;
@@ -879,6 +914,7 @@ impl App {
             self.focus = focus;
             self.preedit.clear();
         }
+        self.button = None;
         self.input_at = Instant::now();
         self.redraw();
     }
@@ -1028,7 +1064,7 @@ impl App {
         let raw = |id: &u64| self.find(*id).is_some_and(|p| !p.mode().contains(TermMode::BRACKETED_PASTE));
         if text.trim_end().contains(['\n', '\r']) && self.receivers().iter().any(raw) {
             // Every line would run at once.
-            self.overlay = Overlay::Confirm(Confirm::Paste(text));
+            self.overlay = Overlay::Confirm(Confirm::Paste(text), false);
             return self.redraw();
         }
         self.type_text(&text);
@@ -1141,10 +1177,16 @@ impl App {
                 action,
                 Action::Hints | Action::CopyMode | Action::Palette | Action::Overview | Action::Fullscreen | Action::ZoomPane | Action::ToggleAgent
                     | Action::Broadcast | Action::NewTab | Action::NewWindow | Action::Split(_) | Action::Close | Action::Settings
-                    | Action::Help | Action::Menu(_) | Action::Explain | Action::ExplainScreen | Action::OpenHistory
+                    | Action::SettingsFile | Action::Buttons | Action::Help | Action::Menu(_) | Action::Explain | Action::ExplainScreen | Action::OpenHistory
             );
             if !(once && event.repeat) {
                 self.act(action);
+            }
+            return;
+        }
+        if self.button.is_some() {
+            if pressed {
+                self.button_key(&event);
             }
             return;
         }
@@ -1167,6 +1209,7 @@ impl App {
                     Key::Named(NamedKey::Enter) => self.send(),
                     Key::Named(NamedKey::Escape) if self.panel.review.is_some() => self.panel.stop_review(),
                     Key::Named(NamedKey::Escape) => self.focus(Focus::Terminal),
+                    Key::Named(NamedKey::Tab) => self.step_button(!self.mods.shift_key()),
                     Key::Character(ref c) if self.mods.control_key() && c.eq_ignore_ascii_case("c") && self.panel.field.marked().is_none() => self.copy(),
                     Key::Named(NamedKey::PageUp) => self.panel.scroll_by(300.0),
                     Key::Named(NamedKey::PageDown) => self.panel.scroll_by(-300.0),
@@ -1180,6 +1223,7 @@ impl App {
                     Key::Named(NamedKey::ArrowUp) => self.search_step(true),
                     Key::Named(NamedKey::ArrowDown) => self.search_step(false),
                     Key::Named(NamedKey::Escape) => self.act(Action::CloseSearch),
+                    Key::Named(NamedKey::Tab) => self.step_button(!self.mods.shift_key()),
                     _ => {
                         let Some(s) = &mut self.search else { return };
                         if s.field.key(fonts, &event, self.mods, clipboard) == Did::Edited {
@@ -1195,6 +1239,9 @@ impl App {
     fn overlay_key(&mut self, event: &KeyEvent) {
         if matches!(self.overlay, Overlay::Palette(_)) {
             return self.palette_key(event);
+        }
+        if matches!(self.overlay, Overlay::Settings(_)) {
+            return self.settings_key(event);
         }
         let Key::Named(key) = &event.logical_key else { return };
         let count = match &self.overlay {
@@ -1222,7 +1269,13 @@ impl App {
                 self.overlay = Overlay::None;
                 self.activate(s);
             }
-            (Overlay::Confirm(_), NamedKey::Enter) => self.act(Action::Confirm),
+            (Overlay::Confirm(_, no), NamedKey::Tab | NamedKey::ArrowLeft | NamedKey::ArrowRight) => *no = !*no,
+            (Overlay::Confirm(_, true), NamedKey::Enter) => self.overlay = Overlay::None,
+            (Overlay::Confirm(..), NamedKey::Enter) => self.act(Action::Confirm),
+            (Overlay::Overview(s), NamedKey::Delete) => {
+                let id = self.tabs.get(*s).map(|t| t.id);
+                id.into_iter().for_each(|id| self.act(Action::CloseTab(id)));
+            }
             _ => {}
         }
         self.redraw();
@@ -1292,6 +1345,7 @@ impl App {
             return self.redraw();
         }
         match self.focus {
+            _ if self.button.is_some() => {}
             Focus::Terminal if self.copy_mode.is_some() => {}
             Focus::Terminal => {
                 self.preedit = preedit;
@@ -1536,6 +1590,7 @@ impl App {
 
     fn pressed(&mut self, button: MouseButton) {
         self.input_at = Instant::now();
+        self.button = None;
         let Some((x, y)) = self.mouse else { return };
         let action = self.action_at_mouse();
         let (at, px, py, n) = self.clicks;
@@ -1693,6 +1748,9 @@ impl App {
             MouseScrollDelta::LineDelta(_, y) => y * 3.0,
             MouseScrollDelta::PixelDelta(p) => p.y as f32 / cell,
         };
+        if matches!(self.overlay, Overlay::Settings(_)) {
+            return self.scroll_settings(lines * cell);
+        }
         let action = self.action_at_mouse();
         if action == Action::Field && self.panel.field.scroll_by(lines * cell) {
             return self.redraw();
@@ -1895,6 +1953,7 @@ impl App {
             (Focus::Search, Some(s)) => s.cursor_at,
             _ => self.cursor_at,
         };
+        self.tell_reader();
         let Some(win) = &mut self.win else { return };
         if self.ime_at != at {
             self.ime_at = at;
@@ -1944,7 +2003,7 @@ impl App {
             self.started + BEAT * n as u32
         });
         let autoscroll = (self.drag == Drag::Select && self.outside() != 0).then(|| now + AUTOSCROLL);
-        [blink, beat, progress, autoscroll, self.redraw_at, self.toast.as_ref().map(|(_, t)| *t)].into_iter().flatten().min()
+        [blink, beat, progress, autoscroll, self.redraw_at, self.toast.as_ref().map(|(_, t)| *t), self.reader_waits()].into_iter().flatten().min()
     }
 
     /// Lines to scroll while marking text past the edge of the window.
@@ -1962,6 +2021,9 @@ impl App {
     }
 
     fn time_passed(&mut self) {
+        if self.reader_waits().is_some_and(|t| t <= Instant::now()) {
+            self.tell_reader();
+        }
         if self.toast.as_ref().is_some_and(|(_, t)| *t <= Instant::now()) {
             self.toast = None;
             self.redraw();
@@ -2019,6 +2081,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.redraw();
                 }
             }
+            UserEvent::Reader(e) => self.reader_event(e.window_event),
             UserEvent::Containers(names) => {
                 self.containers = names;
                 self.redraw();
@@ -2027,6 +2090,9 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if let (Some(reader), Some(win)) = (&mut self.reader, &self.win) {
+            reader.adapter.process_event(&win.window, &event);
+        }
         match event {
             WindowEvent::RedrawRequested => self.draw(events),
             WindowEvent::CloseRequested => self.close_window(),
@@ -2088,6 +2154,7 @@ impl ApplicationHandler<UserEvent> for App {
         // Before the event loop and its connection to the screen.
         self.tabs.clear();
         self.clipboard = None;
+        self.reader = None;
         self.win = None;
     }
 }

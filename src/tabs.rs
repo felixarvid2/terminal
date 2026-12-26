@@ -452,7 +452,7 @@ impl App {
             None => tab.panes.iter().filter(|p| p.id == id).filter_map(|p| p.session.busy()).collect(),
         };
         if ask && self.config.terminal.confirm_close && !busy.is_empty() {
-            self.overlay = Overlay::Confirm(Confirm::Close(id, busy));
+            self.overlay = Overlay::Confirm(Confirm::Close(id, busy), false);
             return self.redraw();
         }
         if whole.is_some() {
@@ -498,7 +498,7 @@ impl App {
         if busy.is_empty() || !self.config.terminal.confirm_close {
             self.exit = true;
         } else {
-            self.overlay = Overlay::Confirm(Confirm::Window(busy));
+            self.overlay = Overlay::Confirm(Confirm::Window(busy), false);
             self.redraw();
         }
     }

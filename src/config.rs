@@ -223,6 +223,90 @@ pub fn load() -> (Config, Option<String>) {
     }
 }
 
+/// Changes one setting in the file, and nothing else in it.
+pub fn write(section: &str, key: &str, value: toml::Value) -> Result<(), String> {
+    use std::{fs, io::ErrorKind::NotFound};
+    let path = path().ok_or("$HOME?")?;
+    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    // The file may be a link to one that is kept somewhere else.
+    let real = path.canonicalize().unwrap_or_else(|_| path.clone());
+    let text = match fs::read_to_string(&real) {
+        Err(e) if e.kind() == NotFound => EXAMPLE.to_string(),
+        read => read.map_err(failed)?,
+    };
+    let text = change(&text, section, key, value)?;
+    // Never half a file.
+    let new = real.with_extension(format!("toml.{}", std::process::id()));
+    if let Some(dir) = real.parent() {
+        fs::create_dir_all(dir).map_err(failed)?;
+    }
+    let written = fs::write(&new, text).and_then(|()| match fs::metadata(&real) {
+        Ok(old) => fs::set_permissions(&new, old.permissions()),
+        Err(_) => Ok(()),
+    });
+    written.and_then(|()| fs::rename(&new, &real)).map_err(|e| {
+        let _ = fs::remove_file(&new);
+        failed(e)
+    })
+}
+
+/// The line that has the setting gets the new value, or the one that shows
+/// the default does. Otherwise there is a new line.
+fn change(text: &str, section: &str, key: &str, value: toml::Value) -> Result<String, String> {
+    let mut wanted: toml::Table = toml::from_str(text).map_err(|e| said(&e, text))?;
+    let line = format!("{key} = {value}");
+    let table = wanted.entry(section).or_insert_with(|| toml::Table::new().into());
+    table.as_table_mut().ok_or_else(|| format!("[{section}]?"))?.insert(key.into(), value);
+
+    let mut lines: Vec<String> = text.split_inclusive('\n').map(String::from).collect();
+    let heading = |l: &str| Some(l.trim().strip_prefix('[')?.split_once(']')?.0.trim().to_string());
+    match lines.iter().position(|l| heading(l).is_some_and(|h| h == section)) {
+        Some(start) => {
+            let end = lines[start + 1..].iter().position(|l| heading(l).is_some()).map_or(lines.len(), |n| start + 1 + n);
+            let sets = |l: &str| l.strip_prefix(key).is_some_and(|r| r.trim_start().starts_with('='));
+            let find = |mark: &str| (start + 1..end).find(|i| lines[*i].trim_start().strip_prefix(mark).is_some_and(sets));
+            match find("").or_else(|| find("#")) {
+                Some(i) => {
+                    let old = lines[i].trim_end_matches(['\n', '\r']);
+                    let (ending, active) = (&lines[i][old.len()..], sets(old.trim_start()));
+                    let comment = if active { comment(old) } else { "" };
+                    lines[i] = format!("{line}{comment}{ending}");
+                }
+                None => {
+                    if !lines[start].ends_with('\n') {
+                        lines[start].push('\n');
+                    }
+                    lines.insert(start + 1, line + "\n");
+                }
+            }
+        }
+        None => {
+            let before = if text.is_empty() { "" } else if text.ends_with('\n') { "\n" } else { "\n\n" };
+            lines.push(format!("{before}[{section}]\n{line}\n"));
+        }
+    }
+    let new = lines.concat();
+    // The file may be written in some other way than the usual.
+    if toml::from_str::<toml::Table>(&new).ok() != Some(wanted) {
+        return Err(tr("The setting could not be changed in config.toml. Open it, and change it there.").into());
+    }
+    Ok(new)
+}
+
+/// The end of a line, from the space before the #.
+fn comment(line: &str) -> &str {
+    let mut quote = None;
+    for (i, c) in line.char_indices() {
+        match (quote, c) {
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(q), _) if q == c => quote = None,
+            (None, '#') => return &line[line[..i].trim_end().len()..],
+            _ => {}
+        }
+    }
+    ""
+}
+
 /// Tells when the file has been written, in a thread that sleeps until then.
 /// False: there is no directory to look in yet.
 pub fn watch(tell: impl Fn() + Send + 'static) -> bool {
@@ -324,6 +408,30 @@ mod tests {
         let c = parse(&on).unwrap();
         assert_eq!(c.colors.palette.len(), 16);
         assert_eq!(Config { colors: Colors::default(), ..c }, Config::default());
+    }
+
+    #[test]
+    fn a_change_leaves_the_rest_alone() {
+        let to = |text: &str, value: &str| change(text, "font", "size", value.parse().unwrap());
+        // The line with the default is used, where the comment explains it.
+        let new = to(EXAMPLE, "12.5").unwrap();
+        assert_eq!(new, EXAMPLE.replace("#size = 11.0\n", "size = 12.5\n"));
+        assert_eq!(to(&new, "13.0").unwrap(), EXAMPLE.replace("#size = 11.0\n", "size = 13.0\n"));
+
+        assert_eq!(to("", "9.0").unwrap(), "[font]\nsize = 9.0\n");
+        assert_eq!(to("[agent]\nenabled = false", "9.0").unwrap(), "[agent]\nenabled = false\n\n[font]\nsize = 9.0\n");
+        assert_eq!(to("[font]", "9.0").unwrap(), "[font]\nsize = 9.0\n");
+        // Not that of another section, and what is on the line stays.
+        let text = "[a]\nsize = 1\n[ font ] # x\r\n#size = 2\r\n  size=3 # big \"x\"\r\n[b]\nsize = 4\n";
+        assert_eq!(to(text, "9.0").unwrap(), text.replace("  size=3 #", "size = 9.0 #"));
+        // Written in another way: nothing is done rather than something wrong.
+        assert!(to("font.size = 3\n", "9.0").is_err());
+        assert!(to("font = { size = 3 }\n", "9.0").is_err());
+        assert!(to("[font\n", "9.0").is_err());
+
+        let name = change("[font]\nfamily = \"A # b\" # mine\n", "font", "family", toml::Value::String("It's \"C\"".into())).unwrap();
+        assert!(name.ends_with(" # mine\n"), "{name}");
+        assert_eq!(parse(&name).unwrap().font.family, "It's \"C\"");
     }
 
     #[test]

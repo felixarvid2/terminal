@@ -82,6 +82,8 @@ I LFS byggs den med `lpkg`, se [packaging/lfs](packaging/lfs/README.md).
 | Ctrl+klick | Öppna en länk |
 | Alt+klick / dra | Flytta markören på kommandoraden / markera ett block |
 | Shift+mus | Markera när ett program använder musen |
+| Ctrl+, | Inställningarna |
+| Ctrl+Shift+B | Gå mellan knapparna; Tab går vidare, Enter trycker och Esc går tillbaka |
 | F11 | Helskärm |
 
 Alla tangenter kan bytas under `[keys]` i inställningarna. `ai-terminal --keys` visar vad kommandona heter, även de som saknar tangent: döp om fliken, skriv i alla rutor samtidigt och så vidare.
@@ -94,9 +96,11 @@ Alla tangenter kan bytas under `[keys]` i inställningarna. `ai-terminal --keys`
 - **Bilder** från till exempel `chafa`, `timg`, `kitten icat` och `yazi` visas, med [kittys protokoll](https://sw.kovidgoyal.net/kitty/graphics-protocol/) eller sixel. Rörliga bilder står stilla. Program får inte be terminalen att öppna filer; de skickar bilden i stället.
 - **Ljust eller mörkt**: `theme = "light"`, eller `"system"` för att följa skrivbordet. Du kan också [göra egna teman](docs/themes.md).
 - **Ligaturer**, så att `=>` och `!=` ritas som ett tecken, slås på med `ligatures = true`. De följer inte med typsnittet som är valt från början; Fira Code och JetBrains Mono har dem.
+- **Allt nås med tangentbordet.** Från panelen och sökrutan räcker Tab. En ram visar var du är. Prova det tillsammans med en skärmläsare som Orca: den får läsa det som skrivs ut, panelen, menyerna och inställningarna.
+- **Språket** följer systemets: svenska eller engelska. Du kan [lägga till ett eget](docs/languages.md).
 - **Om terminalen kraschar** sparas en rapport i `~/.local/state/ai-terminal/`, och nästa gång du öppnar den får du veta var. Rapporten skickas aldrig någonstans.
 
-`ai-terminal -e KOMMANDO …` kör ett kommando i stället för skalet. Inställningarna ligger i `~/.config/ai-terminal/config.toml`; [packaging/config.toml](packaging/config.toml) visar alla med sina standardvärden. De gäller så snart filen sparas.
+`ai-terminal -e KOMMANDO …` kör ett kommando i stället för skalet. De vanligaste inställningarna ändrar du med Ctrl+, i fönstret. De och alla andra ligger i `~/.config/ai-terminal/config.toml`; [packaging/config.toml](packaging/config.toml) visar alla med sina standardvärden. De gäller så snart filen sparas, och fönstret rör inte dina kommentarer.
 
 Vad som är tänkt härnäst står i [färdplanen till 2.0.0](docs/ROADMAP.md).
 
@@ -118,6 +122,9 @@ Vad som är tänkt härnäst står i [färdplanen till 2.0.0](docs/ROADMAP.md).
 | `src/app.rs`, `frame.rs`, `panel.rs`, `ui.rs`, `field.rs` | Fönstret, menyerna och agentens panel |
 | `src/tabs.rs`, `layout.rs` | Flikarna och rutorna |
 | `src/keys.rs`, `palette.rs` | Kommandona, deras tangenter och listan över dem |
+| `src/reach.rs`, `access.rs` | Knapparna med tangentbordet, och det som skärmläsaren får veta |
+| `src/settings.rs`, `config.rs` | Inställningarna, i fönstret och i filen |
+| `src/words.rs`, `lang/` | Texterna på andra språk |
 | `src/agent/` | ACP, frågan, strykningen av hemligheter och svaret |
 
 ## Testa
@@ -132,7 +139,7 @@ Agenten kan provas utan goose. `tests/fake_goose.py` behöver Pythonpaketet `web
 tests/agent.sh target/debug/ai-terminal
 ```
 
-Fönstret provas i X11 med Vulkan och OpenGL och i Wayland, på egna osynliga skärmar: utseendet, markering, urklipp, tangenter och kraschrapporten. Vad som behövs står överst i filen:
+Fönstret provas i X11 med Vulkan och OpenGL och i Wayland, på egna osynliga skärmar: utseendet, markering, urklipp, tangenter, inställningar, skärmläsare, agenten och kraschrapporten. Vad som behövs står överst i filen:
 
 ```bash
 python3 tests/window.py target/debug/ai-terminal
