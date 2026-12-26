@@ -233,6 +233,10 @@ pub struct App {
     input_at: Instant,
     drawn_at: Instant,
     redraw_at: Option<Instant>,
+    /// When a picture that moves, and that is in the window, is to change.
+    pub frame_at: Option<Instant>,
+    /// Other windows are over all of this one, or it is not shown.
+    covered: bool,
     /// Something besides the terminal is to be drawn anew.
     all: std::cell::Cell<bool>,
     pub started: Instant,
@@ -334,6 +338,8 @@ impl App {
             input_at: now,
             drawn_at: now,
             redraw_at: None,
+            frame_at: None,
+            covered: false,
             all: std::cell::Cell::new(true),
             started: now,
             exit: false,
@@ -1918,7 +1924,7 @@ impl App {
         if self.exit || self.tabs.is_empty() {
             return;
         }
-        self.redraw_at = None;
+        (self.redraw_at, self.frame_at) = (None, None);
         self.drawn_at = Instant::now();
         self.look_at_window();
         let overview = matches!(self.overlay, Overlay::Overview(_));
@@ -2011,7 +2017,9 @@ impl App {
             self.started + BEAT * n as u32
         });
         let autoscroll = (self.drag == Drag::Select && self.outside() != 0).then(|| now + AUTOSCROLL);
-        [blink, beat, progress, autoscroll, self.redraw_at, self.toast.as_ref().map(|(_, t)| *t), self.reader_waits()].into_iter().flatten().min()
+        // Not more often than other things are drawn.
+        let frame = self.frame_at.filter(|_| !self.covered).map(|t| t.max(self.drawn_at + FRAME));
+        [blink, beat, progress, autoscroll, frame, self.redraw_at, self.toast.as_ref().map(|(_, t)| *t), self.reader_waits()].into_iter().flatten().min()
     }
 
     /// Lines to scroll while marking text past the edge of the window.
@@ -2029,6 +2037,8 @@ impl App {
     }
 
     fn time_passed(&mut self) {
+        // The picture that comes says when the next one is, if it is seen.
+        self.frame_at.take_if(|t| *t <= Instant::now());
         if self.reader_waits().is_some_and(|t| t <= Instant::now()) {
             self.tell_reader();
         }
@@ -2109,6 +2119,10 @@ impl ApplicationHandler<UserEvent> for App {
                 self.look_at_window();
                 self.fit();
                 self.redraw();
+            }
+            WindowEvent::Occluded(covered) => {
+                self.covered = covered;
+                self.refresh();
             }
             WindowEvent::ScaleFactorChanged { .. } => self.set_font_size(),
             WindowEvent::Focused(focused) => {

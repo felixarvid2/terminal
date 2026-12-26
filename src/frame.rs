@@ -251,6 +251,7 @@ impl App {
             let marker = self.copy_mode.as_ref().filter(|_| in_use).map(|m| m.cursor(&term));
             let look = view::Look { focused, cursor_on: blink || !term.cursor_style().blinking, matches, current, link, marker };
             pane.view.update(&mut term, ui.text, &self.theme, &look);
+            self.frame_at = self.frame_at.into_iter().chain(pane.view.next_frame).min();
             (self.config.terminal.command_on_top.then(|| command_above(&term)).flatten(), term.grid().display_offset() > 0, target)
         };
         pane.session.drawn();
@@ -525,6 +526,7 @@ impl App {
             for (id, r) in places {
                 if let Some(pane) = tab.panes.iter_mut().find(|p| p.id == id) {
                     miniature(ui, pane, &self.theme, cell, Rect { x: r.x + inset.0, y: r.y + inset.1, ..r }, card, scale);
+                    self.frame_at = self.frame_at.into_iter().chain(pane.view.next_frame).min();
                 }
             }
             for d in dividers {

@@ -561,6 +561,50 @@ def over_ssh(d):
     says("echo $PWD ~", f"/usr {d.dir}/server")
 
 
+# Red and blue, a tenth of a second each. A line: it goes out of sight.
+FILM = r"""film() { printf '\033_Ga=%s,i=1,q=2,f=24,s=1,v=1,%s;%s\033\\' "$@"; }
+film T c=40,r=10 /wAA; film f z=100 AAD/
+printf '\033_Ga=a,i=1,r=1,z=100,s=3\033\\'
+read -r line; seq 100; read -r line"""
+
+
+def films(d):
+    """Pictures that move, only while they are seen."""
+    d.env["AI_TERMINAL_TRACE"] = "1"
+    try:
+        d.app = d.start([d.exe, "-e", "bash", "-c", FILM])
+    finally:
+        del d.env["AI_TERMINAL_TRACE"]
+    log = d.dir / "ai-terminal.log"
+
+    def drawn(seconds):
+        """How many times the window is drawn."""
+        before = log.read_text().count("frame:")
+        time.sleep(seconds)
+        return log.read_text().count("frame:") - before
+
+    def both():
+        seen = set()
+        until(f"the film stands still: {seen}", lambda: seen.add(d.color(*d.at(20, 4))) or {"#FF0000", "#0000FF"} <= seen)
+        # Ten in a second, and not many more. Slow computers make fewer.
+        if not 4 <= (n := drawn(1.5)) <= 22:
+            raise Failed(f"drawn {n} times in 1.5 s, not about 15")
+
+    def still(what):
+        time.sleep(1)
+        if (n := drawn(1.5)) > 1:
+            raise Failed(f"{what}: drawn {n} times in 1.5 s")
+
+    both()
+    if not d.wayland:
+        w = until("no window", lambda: d.x("search", "--onlyvisible", "--classname", "ai-terminal").split())[-1]
+        d.x("windowfocus", "--sync", w)
+    d.x("key", "Return")
+    still("above the window")
+    d.x("key", "shift+Prior", "shift+Prior", "shift+Prior", "shift+Prior", "shift+Prior", "shift+Prior")
+    both()
+
+
 def typing(d):
     d.open()
     d.x("type", "--delay", 30, "echo Hello_World 123 | cat -n")
@@ -591,7 +635,7 @@ def crashes(d):
         raise Failed("the user was not told of the crash")
 
 
-TESTS = [looks, follows_the_desktop, settings, buttons, screen_reader, the_agent, ligatures, marking_copies, marking_need_not_copy, pasting, over_ssh, typing, crashes]
+TESTS = [looks, follows_the_desktop, settings, buttons, screen_reader, the_agent, ligatures, marking_copies, marking_need_not_copy, pasting, over_ssh, films, typing, crashes]
 
 
 def main():

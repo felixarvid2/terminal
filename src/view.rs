@@ -1,6 +1,6 @@
 //! Drawing a terminal's grid, and finding things in it: links and words.
 
-use std::{cell::RefCell, ops::RangeInclusive, rc::Rc, sync::LazyLock};
+use std::{cell::RefCell, ops::RangeInclusive, rc::Rc, sync::LazyLock, time::Instant};
 
 use alacritty_terminal::{
     event::EventListener,
@@ -62,6 +62,8 @@ pub struct View {
     /// The cells of each row that show pictures.
     holders: Vec<Vec<Holder>>,
     pictures: Vec<Shown>,
+    /// When a picture that moves is to change.
+    pub next_frame: Option<Instant>,
     /// The columns of each row that are marked, in the order they are drawn.
     marks: Vec<Vec<(Mark, usize, usize)>>,
     cursor: Option<CursorShape>,
@@ -79,7 +81,7 @@ pub struct View {
 impl View {
     pub fn new() -> Self {
         Self {
-            grid: Rc::default(), extras: Vec::new(), holders: Vec::new(), pictures: Vec::new(), marks: Vec::new(), cursor: None, cursor_at: None, cursor_color: theme::now().title,
+            grid: Rc::default(), extras: Vec::new(), holders: Vec::new(), pictures: Vec::new(), next_frame: None, marks: Vec::new(), cursor: None, cursor_at: None, cursor_color: theme::now().title,
             made_for: (u64::MAX, 0, 0), top: 0, row: Vec::new(),
         }
     }
@@ -190,6 +192,8 @@ impl View {
                 self.make_row(row, &term.grid()[line][..], colors, text, theme);
             }
         }
+        let seen = self.holders.iter().flatten();
+        self.next_frame = screen.pictures.play(screen.alternate(), top, rows, seen, Instant::now());
         let holders = self.holders.iter().enumerate().flat_map(|(row, all)| all.iter().map(move |h| (row, h)));
         self.pictures = screen.pictures.shown(screen.alternate(), top, rows, holders);
     }
