@@ -47,7 +47,7 @@ cargo build --release --locked
 target/release/ai-terminal
 ```
 
-`packaging/deb.sh` bygger `.deb`-filen i `target/deb/`. Den passar systemet den byggs på och nyare. En ny version släpps med flödet *release* under Actions, efter att `version` i `Cargo.toml` är höjd och `docs/releases/VERSION.md` är skriven.
+`packaging/deb.sh` bygger `.deb`-filen i `target/deb/`. Den passar systemet den byggs på och nyare. En ny version släpps av sig själv när en PR som höjer `version` i `Cargo.toml` och lägger till `docs/releases/VERSION.md` mergas.
 
 I LFS byggs den med `lpkg`, se [packaging/lfs](packaging/lfs/README.md).
 
@@ -90,6 +90,8 @@ Alla tangenter kan bytas under `[keys]` i inställningarna. `ai-terminal --keys`
 - **Bilder** från till exempel `chafa`, `timg`, `kitten icat` och `yazi` visas, med [kittys protokoll](https://sw.kovidgoyal.net/kitty/graphics-protocol/) eller sixel. Rörliga bilder står stilla. Program får inte be terminalen att öppna filer; de skickar bilden i stället.
 
 `ai-terminal -e KOMMANDO …` kör ett kommando i stället för skalet. Inställningarna ligger i `~/.config/ai-terminal/config.toml`; [packaging/config.toml](packaging/config.toml) visar alla med sina standardvärden. De gäller så snart filen sparas.
+
+Vad som är tänkt härnäst står i [färdplanen till 2.0.0](docs/ROADMAP.md).
 
 ## Koden
 
