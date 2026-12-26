@@ -85,6 +85,7 @@ Alla tangenter kan bytas under `[keys]` i inställningarna. `ai-terminal --keys`
 - **Kommandon som misslyckats** har ett rött streck i kanten och märken i rullningslisten. Bläddrar du i en lång utskrift står kommandot kvar överst; tryck på det för att gå dit.
 - **Långa kommandon** (över 10 sekunder) säger till när de är klara, om fönstret eller fliken inte syns. Program kan också säga till själva (OSC 9, 99 och 777) och visa hur långt de kommit (OSC 9;4). Det kräver `notify-send`.
 - **Flikarna från förra gången** kommer tillbaka om du sätter `restore_tabs = true`: flikar, rutor, namn och kataloger. Kommandon och utskrifter sparas inte.
+- **Det du markerar kopieras direkt**, utan Ctrl+Shift+C. Stäng av med `copy_on_select = false`.
 - **Markera med tangenterna** (Ctrl+Shift+X): pilarna eller vi:s tangenter flyttar, `v` markerar och Enter kopierar.
 - **Bilder** från till exempel `chafa`, `timg`, `kitten icat` och `yazi` visas, med [kittys protokoll](https://sw.kovidgoyal.net/kitty/graphics-protocol/) eller sixel. Rörliga bilder står stilla. Program får inte be terminalen att öppna filer; de skickar bilden i stället.
 

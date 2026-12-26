@@ -664,6 +664,7 @@ impl App {
                     s.update(Point::new(term.bottommost_line(), term.last_column()), Side::Right);
                     term.selection = Some(s);
                 }
+                self.selected();
             }
             Action::OpenLink(uri) => {
                 let mut cmd = std::process::Command::new("xdg-open");
@@ -899,6 +900,19 @@ impl App {
         let text = text.or_else(|| self.pane().and_then(|t| t.session.term.lock().selection_to_string()));
         if let (Some(text), Some(c)) = (text, &mut self.clipboard) {
             c.copy(text);
+        }
+    }
+
+    /// Something has been marked in the terminal: it is there for the middle
+    /// button, and on the clipboard too unless the user has turned that off.
+    pub fn selected(&mut self) {
+        let text = self.pane().and_then(|t| t.session.term.lock().selection_to_string());
+        if let (Some(text), Some(c)) = (text, &mut self.clipboard) {
+            // Marking an empty place must not cost what was copied before.
+            if self.config.terminal.copy_on_select && !text.trim().is_empty() {
+                c.copy(text.clone());
+            }
+            c.mark(text);
         }
     }
 
@@ -1540,13 +1554,7 @@ impl App {
             }
             Drag::Select => {
                 self.clicked_in_prompt();
-                let text = self.pane().and_then(|t| t.session.term.lock().selection_to_string());
-                if let (Some(text), Some(c)) = (text, &mut self.clipboard) {
-                    if self.config.terminal.copy_on_select && !text.is_empty() {
-                        c.copy(text.clone());
-                    }
-                    c.mark(text);
-                }
+                self.selected();
             }
             Drag::Report(n) => self.pane().into_iter().for_each(|p| self.report(p, n, MouseKind::Release)),
             _ => {}
