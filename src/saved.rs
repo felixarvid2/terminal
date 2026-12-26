@@ -46,7 +46,8 @@ impl Place {
     }
 }
 
-fn dir() -> Option<PathBuf> {
+/// Where the program keeps what the user has not asked to have somewhere else.
+pub fn dir() -> Option<PathBuf> {
     let state = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())

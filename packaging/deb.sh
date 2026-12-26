@@ -15,7 +15,8 @@ root=$out/root
 rm -rf "$root"
 doc=$root/usr/share/doc/ai-terminal
 install -Dm755 target/release/ai-terminal "$root/usr/bin/ai-terminal"
-strip "$root/usr/bin/ai-terminal"
+# The names of the functions stay: crash reports are of no use without them.
+strip --strip-debug "$root/usr/bin/ai-terminal"
 install -Dm644 packaging/lfs.ainative.Terminal.desktop -t "$root/usr/share/applications"
 install -Dm644 packaging/lfs.ainative.Terminal.svg -t "$root/usr/share/icons/hicolor/scalable/apps"
 install -Dm644 README.md packaging/config.toml -t "$doc"

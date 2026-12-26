@@ -88,6 +88,7 @@ Alla tangenter kan bytas under `[keys]` i inställningarna. `ai-terminal --keys`
 - **Det du markerar kopieras direkt**, utan Ctrl+Shift+C. Stäng av med `copy_on_select = false`.
 - **Markera med tangenterna** (Ctrl+Shift+X): pilarna eller vi:s tangenter flyttar, `v` markerar och Enter kopierar.
 - **Bilder** från till exempel `chafa`, `timg`, `kitten icat` och `yazi` visas, med [kittys protokoll](https://sw.kovidgoyal.net/kitty/graphics-protocol/) eller sixel. Rörliga bilder står stilla. Program får inte be terminalen att öppna filer; de skickar bilden i stället.
+- **Om terminalen kraschar** sparas en rapport i `~/.local/state/ai-terminal/`, och nästa gång du öppnar den får du veta var. Rapporten skickas aldrig någonstans.
 
 `ai-terminal -e KOMMANDO …` kör ett kommando i stället för skalet. Inställningarna ligger i `~/.config/ai-terminal/config.toml`; [packaging/config.toml](packaging/config.toml) visar alla med sina standardvärden. De gäller så snart filen sparas.
 
@@ -103,6 +104,7 @@ Vad som är tänkt härnäst står i [färdplanen till 2.0.0](docs/ROADMAP.md).
 | `src/search.rs`, `hints.rs` | Sökningen, och valet av länkar och sökvägar |
 | `src/view.rs`, `text.rs`, `custom_glyphs.rs` | Rutnätet, texten och ramtecknen |
 | `src/saved.rs` | Flikarna och rutorna från förra gången |
+| `src/crash.rs` | Rapporten när något gått fel |
 | `src/copy_mode.rs` | Markera text med tangenterna |
 | `src/pictures.rs` | Bilder i terminalen: kittys protokoll och sixel |
 | `src/gfx.rs`, `gfx.wgsl` | Grafikkortet |
@@ -121,6 +123,12 @@ Agenten kan provas utan goose. `tests/fake_goose.py` behöver Pythonpaketet `web
 
 ```bash
 tests/agent.sh target/debug/ai-terminal
+```
+
+Fönstret provas i X11 med Vulkan och OpenGL och i Wayland, på egna osynliga skärmar: utseendet, markering, urklipp, tangenter och kraschrapporten. Vad som behövs står överst i filen:
+
+```bash
+python3 tests/window.py target/debug/ai-terminal
 ```
 
 ## Typsnitt

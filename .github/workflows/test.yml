@@ -29,7 +29,14 @@ jobs:
           /tmp/venv/bin/pip install websockets
           cargo build --locked
           PATH="/tmp/venv/bin:$PATH" tests/agent.sh target/debug/ai-terminal
+      # On displays of their own, drawn by mesa without a card.
+      - name: In a window, in X11 and Wayland
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends xvfb xdotool xclip imagemagick weston wl-clipboard \
+            mesa-vulkan-drivers libgl1-mesa-dri libegl1 libvulkan1 libwayland-egl1 libxkbcommon-x11-0 libxcursor1 libxi6 libx11-xcb1
+          python3 tests/window.py target/debug/ai-terminal
       - name: Desktop file
         run: |
-          sudo apt-get update -q && sudo apt-get install -qy desktop-file-utils
+          sudo apt-get install -qy desktop-file-utils
           desktop-file-validate packaging/*.desktop

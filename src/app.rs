@@ -373,11 +373,30 @@ impl App {
         self.watch_config();
         self.clipboard = Some(Clipboard::new(&events.owned_display_handle()));
         self.gpu_name = gpu.name.clone();
+        crate::crash::card(&gpu.name);
         self.win = Some(Win { window, gpu, text, scene: Scene::new() });
         self.look_at_window();
         self.update_title();
         self.redraw();
+        self.tell_of_crash();
         Ok(())
+    }
+
+    fn tell_of_crash(&mut self) {
+        // What is wrong with the settings comes first. This waits.
+        if self.toast.is_some() {
+            return;
+        }
+        if let Some(path) = crate::crash::unseen() {
+            let what = tr("Terminalen avslutades av ett fel förra gången. Rapporten finns bara på den här datorn:",
+                          "The terminal was ended by an error the last time. The report is only on this computer:");
+            self.toast = Some((format!("{what} {}", path.display()), Instant::now() + 3 * TOAST));
+        }
+        // For tests/window.py.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("AI_TERMINAL_CRASH").is_some() {
+            panic!("AI_TERMINAL_CRASH is set");
+        }
     }
 
     // ---- Where things are

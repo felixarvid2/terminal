@@ -10,6 +10,7 @@ mod clipboard;
 mod commands;
 mod config;
 mod copy_mode;
+mod crash;
 mod custom_glyphs;
 mod field;
 mod frame;
@@ -111,11 +112,16 @@ fn wrong(arg: &str) -> ! {
 
 fn main() {
     let options = options();
+    crash::install();
     let early = app::Early::new();
     let result = EventLoop::<UserEvent>::with_user_event().build().map_err(|e| e.to_string()).and_then(|events| {
         let mut app = App::new(events.create_proxy(), options, early);
         events.run_app(&mut app).map_err(|e| e.to_string())?;
-        app.error().map_or(Ok(()), |e| Err(e.to_string()))
+        app.error().map_or(Ok(()), |e| {
+            // From the desktop nobody sees what is printed.
+            crash::report(e);
+            Err(e.to_string())
+        })
     });
     if let Err(e) = result {
         eprintln!("ai-terminal: {e}");

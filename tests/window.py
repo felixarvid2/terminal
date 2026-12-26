@@ -1,0 +1,344 @@
+"""The program in a real window, with a mouse and a keyboard, in X11 (Vulkan and
+OpenGL) and in Wayland (weston). All on displays of their own.
+
+  python3 tests/window.py target/debug/ai-terminal [DIRECTORY] [NAME...]
+
+Pictures of what went wrong are left in DIRECTORY. NAME: x11, gl, wayland.
+Needs Xvfb, xdotool, xclip, ImageMagick, weston, wl-clipboard and a Vulkan and
+OpenGL driver (mesa's do without a card). After a wanted change of looks:
+UPDATE=1 python3 tests/window.py ... x11"""
+import os, pathlib, shutil, subprocess, sys, tempfile, threading, time, traceback
+
+HERE = pathlib.Path(__file__).resolve().parent
+KINDS = ["x11", "gl", "wayland"]
+# What the program in the terminal does: it shows this, and writes down what is
+# typed. Every test begins with a new window.
+SCRIPT = r"""printf 'alpha beta gamma\nsecond line\n\n\n\n\033[31mred \033[1;32mgreen \033[7mturned\033[0m \342\224\214\342\224\200\342\224\220 \303\245\303\244\303\266\n'
+touch "$OUT.ready"
+while IFS= read -r line; do printf '%s\n' "$line" >> "$OUT"; done"""
+
+
+class Failed(Exception):
+    pass
+
+
+def until(what, check, seconds=15):
+    end = time.monotonic() + seconds
+    while not (got := check()):
+        if time.monotonic() > end:
+            raise Failed(what)
+        time.sleep(0.05)
+    return got
+
+
+class Desk:
+    """A display, and the program on it."""
+
+    def __init__(self, kind, exe):
+        self.kind, self.exe = kind, exe
+        self.wayland = kind == "wayland"
+        self.dir = pathlib.Path(tempfile.mkdtemp(prefix=f"ai-terminal-{kind}-"))
+        self.children, self.app = [], None
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "WAYLAND_", "LC_", "AI_"))}
+        run = self.dir / "run"
+        run.mkdir(mode=0o700)
+        self.env |= {"HOME": str(self.dir), "XDG_RUNTIME_DIR": str(run), "LANG": "C.UTF-8", "OUT": str(self.dir / "out"),
+                     "WINIT_X11_SCALE_FACTOR": "1", "XDG_CONFIG_HOME": str(self.dir / "config"), "XDG_STATE_HOME": str(self.dir / "state")}
+        try:
+            self.begin()
+        except BaseException:
+            self.end()
+            raise
+
+    def begin(self):
+        # Xvfb picks a free number and tells which.
+        r, w = os.pipe()
+        self.start(["Xvfb", "-displayfd", str(w), "-screen", "0", "1000x700x24", "-nolisten", "tcp"], pass_fds=[w])
+        os.close(w)
+        with os.fdopen(r) as f:
+            self.env["DISPLAY"] = ":" + f.readline().strip()
+        if self.wayland:
+            self.start(["weston", "--backend=x11", "--shell=kiosk", "--socket=test", "--width=1000", "--height=700", "--idle-time=0"])
+            until("weston did not start", (self.dir / "run/test").exists)
+            self.window = until("weston has no window", lambda: self.x("search", "--onlyvisible", "--class", "weston").split())[0]
+            self.x("windowmove", self.window, "0", "0", "windowfocus", self.window)
+            self.env["WAYLAND_DISPLAY"] = "test"
+
+    def start(self, argv, **more):
+        log = open(self.dir / f"{pathlib.Path(argv[0]).name}.log", "ab")
+        p = subprocess.Popen(argv, env=self.env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, **more)
+        self.children.append(p)
+        return p
+
+    def x(self, *argv):
+        return subprocess.run(["xdotool", *map(str, argv)], env=self.env, capture_output=True, text=True, timeout=20).stdout
+
+    def configure(self, terminal=""):
+        d = self.dir / "config/ai-terminal"
+        d.mkdir(parents=True, exist_ok=True)
+        api = "gl" if self.kind == "gl" else "vulkan"
+        new = d / "new"
+        new.write_text(f'[terminal]\n{terminal}\n[gpu]\napi = "{api}"\n[window]\nwidth = 800.0\nheight = 500.0\nhide_mouse = false\n[keys]\n"f5" = "select-all"\n')
+        new.rename(d / "config.toml")
+
+    def open(self, **env):
+        """The program, with something to look at in it."""
+        out = pathlib.Path(self.env["OUT"])
+        for p in (out, out.with_suffix(".ready")):
+            p.unlink(missing_ok=True)
+        # The mouse is somewhere else.
+        self.x("mousemove", 990, 690)
+        self.env |= env
+        self.app = self.start([self.exe, "-e", "bash", "-c", SCRIPT])
+        for k in env:
+            del self.env[k]
+        if not env:
+            until("the program in the terminal did not start", lambda: self.alive() and out.with_suffix(".ready").exists())
+            if not self.wayland:
+                w = until("no window", lambda: self.x("search", "--onlyvisible", "--classname", "ai-terminal").split())[-1]
+                self.x("windowmove", "--sync", w, 0, 0)
+                self.x("windowfocus", "--sync", w)
+            self.settled()
+
+    def alive(self):
+        if self.app.poll() is not None:
+            raise Failed(f"the program ended with {self.app.returncode}")
+        return True
+
+    def close(self):
+        if self.app and self.app.poll() is None:
+            self.app.terminate()
+            self.app.wait(10)
+        self.app = None
+
+    def end(self):
+        for p in reversed(self.children):
+            if p.poll() is None:
+                p.terminate()
+        for p in self.children:
+            try:
+                p.wait(5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def picture(self, name="now"):
+        path = self.dir / f"{name}.png"
+        subprocess.run(["import", "-window", "root", "-depth", "8", path], env=self.env, check=True, timeout=20)
+        return path
+
+    def settled(self):
+        """The picture, when it has stopped changing and there is something in it."""
+        last = [None]
+
+        def same():
+            self.alive()
+            now = self.picture().read_bytes(), self.colors()
+            before, last[0] = last[0], now
+            return before == now and now[1] > 20
+        until("nothing is drawn, or it never stops", same)
+
+    def colors(self):
+        return int(subprocess.run(["identify", "-format", "%k", self.dir / "now.png"], capture_output=True, text=True, check=True).stdout)
+
+    # ---- The user
+
+    def at(self, column, row):
+        """The middle of a cell. In weston's kiosk the window has no header."""
+        return round(1 + 8 * column + 4), round((2 if self.wayland else 50) + 18 * row + 9)
+
+    def drag(self, start, end):
+        self.x("mousemove", *self.at(*start), "mousedown", 1)
+        middle = [(a + b) // 2 for a, b in zip(self.at(*start), self.at(*end))]
+        for p in (middle, self.at(*end)):
+            time.sleep(0.05)
+            self.x("mousemove", *p)
+        time.sleep(0.05)
+        self.x("mouseup", 1)
+
+    def click(self, cell, times=1, button=1):
+        # So that it is not taken for one more click in the same place.
+        time.sleep(0.5)
+        self.x("mousemove", *self.at(*cell), "click", "--repeat", times, "--delay", 60, button)
+
+    def written(self):
+        p = pathlib.Path(self.env["OUT"])
+        return p.read_text() if p.exists() else ""
+
+    def clipboard(self, primary=False):
+        argv = ["wl-paste", "-n", *["-p"] * primary] if self.wayland else ["xclip", "-o", "-selection", "primary" if primary else "clipboard"]
+        try:
+            return subprocess.run(argv, env=self.env, capture_output=True, text=True, timeout=5).stdout
+        except subprocess.TimeoutExpired:
+            return "(no answer)"
+
+    def give(self, text, primary=False):
+        """Another program copies something."""
+        argv = ["wl-copy", *["-p"] * primary] if self.wayland else ["xclip", "-selection", "primary" if primary else "clipboard"]
+        subprocess.run(argv, env=self.env, input=text, text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=True)
+        self.expect(text, primary)
+
+    def expect(self, text, primary=False):
+        # Weston has no primary selection.
+        if primary and self.wayland:
+            return
+        got = [None]
+
+        def same():
+            got[0] = self.clipboard(primary)
+            return got[0] == text
+        try:
+            until("", same, 5)
+        except Failed:
+            raise Failed(f"{'primary' if primary else 'clipboard'}: {got[0]!r}, not {text!r}") from None
+
+
+# ---- The tests
+
+def looks(d):
+    d.open()
+    # In weston there is no header, and nothing to compare with.
+    if d.wayland:
+        return
+    want = HERE / "window.png"
+    got = d.picture("looks")
+    if os.environ.get("UPDATE"):
+        shutil.copy(got, want)
+    # Mesa's OpenGL has no transparent windows in X11, and so no round corners.
+    part = ["-crop", "800x476+0+12"] if d.kind == "gl" else []
+    # Drivers round differently; letters that move or change are far more.
+    r = subprocess.run(["compare", *part, "-metric", "AE", "-fuzz", "12%", want, got, d.dir / "difference.png"], capture_output=True, text=True)
+    n = float(r.stderr.split()[0])
+    if n > 40:
+        raise Failed(f"{n:.0f} pixels are not as in tests/window.png")
+
+
+def marking_copies(d):
+    d.open()
+    d.give("before")
+    d.click((3, 0))
+    d.drag((0, 2), (20, 3))
+    time.sleep(0.3)
+    d.expect("before")
+    d.drag((0, 0), (10, 0))
+    # From the middle of the first cell to the middle of the last one.
+    until("nothing was marked", lambda: d.clipboard() != "before", 5)
+    got = d.clipboard()
+    if got not in ("alpha beta", "lpha beta ", "lpha beta", "alpha beta "):
+        raise Failed(f"dragging gave {got!r}")
+    d.click((7, 0), 2)
+    d.expect("beta")
+    d.expect("beta", primary=True)
+    d.click((7, 1), 3)
+    d.expect("second line\n")
+    d.x("key", "F5")
+    until("select-all did not copy", lambda: d.clipboard().startswith("alpha beta gamma\nsecond line\n"), 5)
+
+
+def marking_need_not_copy(d):
+    d.open()
+    d.give("before")
+    # The settings count as soon as they are saved.
+    d.configure("copy_on_select = false")
+    time.sleep(0.5)
+    d.click((7, 0), 2)
+    d.expect("beta", primary=True)
+    d.expect("before")
+    d.x("key", "ctrl+shift+c")
+    d.expect("beta")
+
+
+def pasting(d):
+    d.open()
+    d.give("från ett annat program")
+    d.x("key", "ctrl+shift+v")
+    d.x("key", "Return")
+    until("ctrl+shift+v did not paste", lambda: d.written() == "från ett annat program\n", 5)
+    if d.wayland:
+        return
+    d.give("the middle button", primary=True)
+    d.click((30, 8), button=2)
+    d.x("key", "Return")
+    until("the middle button did not paste", lambda: d.written().endswith("\nthe middle button\n"), 5)
+
+
+def typing(d):
+    d.open()
+    d.x("type", "--delay", 30, "echo Hello_World 123 | cat -n")
+    d.x("key", "Return")
+    until("what was typed did not arrive", lambda: d.written() == "echo Hello_World 123 | cat -n\n", 5)
+
+
+def crashes(d):
+    state = d.dir / "state/ai-terminal"
+    d.open()
+    d.close()
+    if list(state.glob("crash*")):
+        raise Failed("a report without a crash")
+    d.open()
+    usual = d.picture("usual").read_bytes()
+    d.close()
+    d.open(AI_TERMINAL_CRASH="1")
+    until("it did not crash", lambda: d.app.poll() is not None)
+    if d.app.returncode == 0:
+        raise Failed("a crash that says that all went well")
+    [report] = state.glob("crash-*.txt")
+    text = report.read_text()
+    for s in ("AI_TERMINAL_CRASH is set", "Graphics: ", "tell_of_crash"):
+        if s not in text:
+            raise Failed(f"{s!r} is not in the report:\n{text}")
+    d.open()
+    if (state / "crashed").exists() or d.picture("told").read_bytes() == usual:
+        raise Failed("the user was not told of the crash")
+
+
+TESTS = [looks, marking_copies, marking_need_not_copy, pasting, typing, crashes]
+
+
+def main():
+    exe, *rest = sys.argv[1:]
+    keep = pathlib.Path(rest.pop(0) if rest and rest[0] not in KINDS else "window-test")
+    lines = []
+
+    def kind(name):
+        try:
+            d = Desk(name, str(pathlib.Path(exe).resolve()))
+        except Exception:
+            lines.append((False, f"{name}: {traceback.format_exc()}"))
+            return print(lines[-1][1], flush=True)
+        try:
+            run(name, d)
+        finally:
+            d.end()
+
+    def run(name, d):
+        for test in TESTS:
+            start = time.monotonic()
+            try:
+                d.configure()
+                test(d)
+                lines.append((True, f"{name}: {test.__name__}: ok ({time.monotonic() - start:.1f} s)"))
+            except Exception as e:
+                what = str(e) if isinstance(e, Failed) else traceback.format_exc()
+                log = d.dir / "ai-terminal.log"
+                said = log.read_text(errors="replace")[-1500:] if log.exists() else ""
+                lines.append((False, f"{name}: {test.__name__}: {what}\n{said}"))
+                keep.mkdir(parents=True, exist_ok=True)
+                try:
+                    d.picture()
+                except Exception:
+                    pass
+                for p in [*d.dir.glob("*.png"), *d.dir.glob("*.log")]:
+                    shutil.copy(p, keep / f"{name}-{test.__name__}-{p.name}")
+            print(lines[-1][1], flush=True)
+            d.close()
+
+    threads = [threading.Thread(target=kind, args=[k]) for k in rest or KINDS]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    wrong = [text for ok, text in lines if not ok]
+    print(f"window: {len(wrong)} failed" if wrong else "window: ok")
+    sys.exit(bool(wrong))
+
+
+main()
