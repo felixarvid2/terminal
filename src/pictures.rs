@@ -1367,8 +1367,7 @@ mod tests {
     #[test]
     fn as_the_text() {
         use alacritty_terminal::{index::Column, vte::ansi::{Color, Rgb}};
-        for seed in 1..=600u64 {
-            let mut dice = crate::stream::tests::Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        crate::chance::rounds(600, |mut dice| {
             let (cols, rows) = (2 + dice.roll(20), 1 + dice.roll(9));
             let mut t = Tab::new(cols, rows);
             let (mut marks, mut count, mut log) = (0u32, 0, Vec::new());
@@ -1426,10 +1425,10 @@ mod tests {
                 for (id, line) in before {
                     // Rows that have been emptied may be anywhere.
                     let Some(there) = on.get(&line).and_then(|mark| now.get(mark)) else { continue };
-                    assert_eq!(after.iter().find(|p| p.0 == id).map(|p| p.1), Some(*there), "{seed}, {cols}x{rows}, {:?}", &log[log.len().saturating_sub(6)..]);
+                    assert_eq!(after.iter().find(|p| p.0 == id).map(|p| p.1), Some(*there), "{cols}x{rows}, {:?}", &log[log.len().saturating_sub(6)..]);
                 }
             }
-        }
+        });
     }
 
     #[test]
@@ -1556,8 +1555,7 @@ mod tests {
     /// Whatever comes, nothing breaks.
     #[test]
     fn anything() {
-        let mut dice = crate::stream::tests::Dice(7);
-        for _ in 0..300 {
+        crate::chance::rounds(300, |mut dice| {
             // One column is less than alacritty_terminal can do with.
             let mut t = Tab::new(2 + dice.roll(30), 1 + dice.roll(8));
             for _ in 0..40 {
@@ -1589,6 +1587,6 @@ mod tests {
                     assert!(s.0.iter().chain(&s.1).all(|n| n.is_finite()), "{s:?}");
                 }
             }
-        }
+        });
     }
 }

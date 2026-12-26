@@ -7,6 +7,8 @@ mod app;
 #[cfg(test)]
 mod bench;
 mod blocks;
+#[cfg(test)]
+mod chance;
 mod clipboard;
 mod commands;
 mod config;

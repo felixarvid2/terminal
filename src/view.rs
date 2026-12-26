@@ -557,17 +557,16 @@ pub mod tests {
     /// Making only what has changed gives the same picture as making it all.
     #[test]
     fn nothing_is_missed() {
-        use crate::stream::{Stream, tests::{Dice, anything, feed, screen}};
+        use crate::stream::{Stream, tests::{anything, feed, screen}};
         let theme = Theme::new(&Default::default());
         let font = config::Config::default().font;
         let mut text = Text::new(crate::text::Fonts::find(&font), &font, 1.0);
-        for seed in 1..=150u64 {
-            let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        crate::chance::rounds(150, |mut dice| {
             let (mut screen, mut stream) = (screen(2 + dice.roll(30), 1 + dice.roll(12)), Stream::new());
             let mut view = View::new();
             let mut last = Vec::new();
             // Every other time the history is about to be shortened.
-            feed(&mut stream, &mut screen, &b"a\r\n".repeat(if seed % 2 == 0 { 700 + dice.roll(80) } else { 0 }));
+            feed(&mut stream, &mut screen, &b"a\r\n".repeat(if dice.roll(2) == 0 { 700 + dice.roll(80) } else { 0 }));
             for turn in 0..60 {
                 let mut bytes = Vec::new();
                 for _ in 0..dice.roll(8) {
@@ -585,12 +584,12 @@ pub mod tests {
                 view.update(&mut screen, &mut text, &theme, &look);
                 let mut fresh = View::new();
                 fresh.update(&mut screen, &mut text, &theme, &look);
-                let at = format!("seed {seed}, turn {turn}, {} after {}", bytes.escape_ascii(), last.escape_ascii());
+                let at = format!("turn {turn}, {} after {}", bytes.escape_ascii(), last.escape_ascii());
                 assert!(view.grid.borrow().shown() == fresh.grid.borrow().shown(), "{at}");
                 assert!(view.extras == fresh.extras && view.marks == fresh.marks && view.cursor_at == fresh.cursor_at, "{at}");
                 last = bytes;
             }
-        }
+        });
     }
 
     #[test]

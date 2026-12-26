@@ -46,6 +46,8 @@ zbus = { version = "5.19", default-features = false, features = ["tokio"] }
 opt-level = 3
 panic = "abort"
 lto = "thin"
+# Smaller, and the speed does not hang on how the code happened to be divided.
+codegen-units = 1
 
 [profile.dev.package."*"]
 opt-level = 2

@@ -419,9 +419,7 @@ mod tests {
 
     #[test]
     fn any_keys() {
-        const ROUNDS: usize = 300;
-        let mut dice = crate::stream::tests::Dice(4242);
-        for _ in 0..ROUNDS {
+        crate::chance::rounds(300, |mut dice| {
             let (mut s, mut stream) = (screen(2 + dice.roll(12), 1 + dice.roll(6)), Stream::new());
             let mut m = CopyMode::new(&s);
             for _ in 0..150 {
@@ -439,6 +437,6 @@ mod tests {
                 assert!(at.line >= s.topmost_line() && at.line <= s.bottommost_line());
                 let _ = (&s.grid()[at], s.selection_to_string());
             }
-        }
+        });
     }
 }

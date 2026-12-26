@@ -33,10 +33,10 @@ ai-terminal --check "Vad är en inod?"
 
 ## Installera
 
-På Ubuntu 24.04, Pop!_OS 24.04, Debian 13 och nyare (x86_64): hämta `.deb`-filen från [senaste versionen](https://github.com/felixarvid2/terminal/releases/latest) och installera den från katalogen där den ligger:
+På Ubuntu 24.04, Pop!_OS 24.04, Debian 13 och nyare: hämta `.deb`-filen från [senaste versionen](https://github.com/felixarvid2/terminal/releases/latest) och installera den från katalogen där den ligger. Den finns för x86_64, och för arm64 från och med versionen efter 0.2.1.
 
 ```bash
-sudo apt install ./ai-terminal_*_amd64.deb
+sudo apt install ./ai-terminal_*.deb
 ```
 
 ## Bygga
@@ -102,7 +102,7 @@ Alla tangenter kan bytas under `[keys]` i inställningarna. `ai-terminal --keys`
 
 `ai-terminal -e KOMMANDO …` kör ett kommando i stället för skalet. De vanligaste inställningarna ändrar du med Ctrl+, i fönstret. De och alla andra ligger i `~/.config/ai-terminal/config.toml`; [packaging/config.toml](packaging/config.toml) visar alla med sina standardvärden. De gäller så snart filen sparas, och fönstret rör inte dina kommentarer.
 
-Vad som är tänkt härnäst står i [färdplanen till 2.0.0](docs/ROADMAP.md).
+[Handboken](docs/handbook.md) beskriver mer, och [Säkerhet](docs/security.md) vad text i terminalen kan och inte kan göra. Vad som är tänkt härnäst står i [färdplanen till 2.0.0](docs/ROADMAP.md).
 
 ## Koden
 
@@ -132,6 +132,8 @@ Vad som är tänkt härnäst står i [färdplanen till 2.0.0](docs/ROADMAP.md).
 ```bash
 cargo test
 ```
+
+En del av testerna hittar på sin indata. `AI_TERMINAL_SECONDS=60 cargo test` provar ny i en minut per test, och varje vecka sker det i GitHub Actions. Går något fel står det vilken `AI_TERMINAL_SEED` som upprepar det.
 
 Agenten kan provas utan goose. `tests/fake_goose.py` behöver Pythonpaketet `websockets`:
 

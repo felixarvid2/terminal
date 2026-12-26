@@ -180,15 +180,12 @@ fn spans(text: &str) -> Vec<Span> {
 /// which could press Enter or end the paste, and without characters that make
 /// it look like something else than it is.
 pub fn clean(command: &str) -> String {
-    command
-        .trim()
-        .chars()
-        .filter(|c| (!c.is_control() || matches!(c, '\n' | '\t')) && !invisible(*c))
-        .collect()
+    let seen: String = command.chars().filter(|c| (!c.is_control() || matches!(c, '\n' | '\t')) && !invisible(*c)).collect();
+    seen.trim().to_string()
 }
 
 /// Zero-width characters and those that change the direction of the text.
-fn invisible(c: char) -> bool {
+pub fn invisible(c: char) -> bool {
     matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{ad}')
 }
 

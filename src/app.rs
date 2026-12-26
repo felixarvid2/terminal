@@ -1062,8 +1062,8 @@ impl App {
 
     fn paste(&mut self, text: String) {
         let raw = |id: &u64| self.find(*id).is_some_and(|p| !p.mode().contains(TermMode::BRACKETED_PASTE));
-        if text.trim_end().contains(['\n', '\r']) && self.receivers().iter().any(raw) {
-            // Every line would run at once.
+        if text.contains(['\n', '\r']) && self.receivers().iter().any(raw) {
+            // Every line would run at once, one alone as well.
             self.overlay = Overlay::Confirm(Confirm::Paste(text), false);
             return self.redraw();
         }
@@ -1819,7 +1819,8 @@ impl App {
                 }
             }
             SessionEvent::Title(title) => {
-                tab.title = title;
+                let seen = |c: &char| !c.is_control() && !answer::invisible(*c);
+                tab.title = title.map(|t| t.chars().filter(seen).take(300).collect());
                 if active {
                     self.update_title();
                 }
@@ -2247,15 +2248,19 @@ impl App {
                 tr("Close"),
             ),
             Confirm::Window(programs) => (tr("Close the window?").into(), running(programs), tr("Close")),
-            Confirm::Paste(text) => (
-                tr("Paste several lines?").into(),
-                format!(
-                    "{}\n\n{}",
-                    tr("The program in the terminal may run each line at once."),
-                    text.lines().take(8).map(|l| question::first_line(l, 80)).collect::<Vec<_>>().join("\n")
-                ),
-                tr("Paste"),
-            ),
+            Confirm::Paste(text) => {
+                const SHOWN: usize = 8;
+                let mut lines: Vec<String> = text.lines().take(SHOWN).map(|l| question::first_line(l, 80)).collect();
+                let count = text.lines().count();
+                if count > SHOWN {
+                    lines.push(fill("… and {n} more lines", &[("n", &(count - SHOWN))]));
+                }
+                (
+                    if count > 1 { tr("Paste several lines?") } else { tr("Paste a whole line?") }.into(),
+                    format!("{}\n\n{}", tr("The program in the terminal may run each line at once."), lines.join("\n")),
+                    tr("Paste"),
+                )
+            }
         }
     }
 }

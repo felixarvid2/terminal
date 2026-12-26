@@ -359,6 +359,17 @@ mod tests {
         assert_eq!(names.len(), COMMANDS.len());
     }
 
+    /// What it promises to keep must be there, and nothing be left out.
+    #[test]
+    fn the_handbook_has_them_all() {
+        let book = include_str!("../docs/handbook.md");
+        // One row for eight of them.
+        let book = book.replace("| `tab-1` … `tab-8` |", &(1..=8).map(|i| format!("| `tab-{i}` |\n")).collect::<String>());
+        let names = book.lines().filter_map(|l| l.strip_prefix("| `")?.split_once("` |")).map(|(n, _)| n);
+        let names: Vec<_> = names.skip_while(|n| *n != COMMANDS[0].name).collect();
+        assert_eq!(names, COMMANDS.iter().map(|c| c.name).collect::<Vec<_>>());
+    }
+
     #[test]
     fn the_users_own() {
         let k = keys(&[("Ctrl+Shift+T", "search"), ("ctrl+shift+n", "none"), ("ctrl+shift+=", "none"), ("super+enter", "new-tab")]).unwrap();

@@ -18,13 +18,13 @@ use tokio_tungstenite::{
     tungstenite::{Error as WsError, Message as Ws, client::IntoClientRequest, http::HeaderValue},
 };
 
-use super::endpoint;
-use crate::words::tr;
+use super::{answer::invisible, endpoint};
+use crate::words::{fill, tr};
 
 const PROTOCOL_VERSION: u64 = 1;
 /// goose's working directory for sessions: the agent's own home.
 const AGENT_CWD: &str = "/var/lib/ai";
-const MAX_ARGS_SHOWN: usize = 600;
+const MAX_ARGS_SHOWN: usize = 10_000;
 
 /// From the connection to the terminal.
 #[derive(Debug, Clone)]
@@ -445,7 +445,7 @@ fn permission(request_id: Value, params: &Value, tools: &HashMap<String, String>
     };
     PermissionRequest {
         request_id,
-        title,
+        title: shown(&title),
         arguments,
         allow_once: option("allow_once"),
         allow_always: option("allow_always"),
@@ -453,11 +453,31 @@ fn permission(request_id: Value, params: &Value, tools: &HashMap<String, String>
     }
 }
 
+/// What the user says yes or no to: its beginning and its end, and how much
+/// there is between them that is not shown.
 fn short(text: &str) -> String {
-    match text.char_indices().nth(MAX_ARGS_SHOWN) {
-        Some((i, _)) => format!("{} …", &text[..i]),
-        None => text.to_string(),
+    let text = shown(text);
+    let n = text.chars().count();
+    if n <= MAX_ARGS_SHOWN {
+        return text;
     }
+    let at = |i: usize| text.char_indices().nth(i).map_or(text.len(), |(i, _)| i);
+    let left_out = fill("[… {n} characters are not shown …]", &[("n", &(n - MAX_ARGS_SHOWN))]);
+    format!("{}\n\n{left_out}\n\n{}", &text[..at(MAX_ARGS_SHOWN / 2)], &text[at(n - MAX_ARGS_SHOWN / 2)..])
+}
+
+/// Characters that hide, or that make the text look like something else, as
+/// their numbers.
+fn shown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if invisible(c) || c.is_control() && !matches!(c, '\n' | '\t') {
+            out.push_str(&format!("<U+{:04X}>", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn answer(request_id: Value, option_id: Option<String>) -> Value {
@@ -545,9 +565,17 @@ mod tests {
 
     #[test]
     fn long_arguments_are_cut() {
-        let cut = short(&"å".repeat(700));
-        assert!(cut.ends_with(" …"));
-        assert_eq!(cut.chars().count(), MAX_ARGS_SHOWN + 2);
+        let long = format!("ls {}; rm -rf ~", "å".repeat(MAX_ARGS_SHOWN));
+        let cut = short(&long);
+        assert!(cut.starts_with("ls å") && cut.contains("å; rm -rf ~") && cut.contains(" 13 "), "{}", &cut[cut.len() - 40..]);
+        assert_eq!(short("a\tb\nc"), "a\tb\nc");
+    }
+
+    #[test]
+    fn nothing_hides_in_what_is_asked() {
+        assert_eq!(short("ls \u{202e}txt.exe\u{200b}\x1b[8m"), "ls <U+202E>txt.exe<U+200B><U+001B>[8m");
+        let p = permission(json!(1), &json!({"toolCall": {"title": "read\u{202e}daer"}}), &HashMap::new());
+        assert_eq!(p.title, "read<U+202E>daer");
     }
 
     #[test]

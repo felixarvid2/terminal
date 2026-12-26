@@ -144,6 +144,10 @@ impl Page {
 
 impl Perform for Page {
     fn print(&mut self, c: char) {
+        // DEL and the like, which no terminal shows.
+        if c.is_control() {
+            return;
+        }
         let row = &mut self.rows[self.row];
         if self.col >= row.len() {
             row.resize(self.col, ' ');

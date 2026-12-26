@@ -150,6 +150,10 @@ impl<T: EventListener> Screen<T> {
     }
 
     pub fn resize_to(&mut self, size: impl Dimensions) {
+        if (size.columns(), size.screen_lines()) == (self.columns(), self.screen_lines()) {
+            // alacritty_terminal does nothing then: the margins are left.
+            return;
+        }
         self.settle();
         self.reflows += 1;
         (self.touched.all, self.margins) = (true, None);
@@ -1142,8 +1146,7 @@ pub mod tests {
 
     #[test]
     fn the_same_as_vte() {
-        for seed in 1..=400u64 {
-            let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        crate::chance::rounds(400, |mut dice| {
             let (cols, rows) = (2 + dice.roll(30), 1 + dice.roll(12));
             let (mut ours, mut theirs) = (screen(cols, rows), screen(cols, rows));
             let (mut stream, mut vte) = (Stream::new(), Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new());
@@ -1161,7 +1164,7 @@ pub mod tests {
                 }
                 let done = bytes.len() - rest.len();
                 vte.advance(&mut theirs.term, &bytes[before..done]);
-                let shown = || format!("seed {seed}, {cols}x{rows}, {}", bytes[before..done].escape_ascii());
+                let shown = || format!("{cols}x{rows}, {}", bytes[before..done].escape_ascii());
                 assert_eq!(ours.mode(), theirs.mode(), "{}", shown());
                 assert_eq!(ours.grid().cursor, theirs.grid().cursor, "{}", shown());
                 let lines = ours.history_size().min(theirs.history_size()) as i32;
@@ -1180,7 +1183,7 @@ pub mod tests {
                 assert_eq!(damage(&mut ours), damage(&mut theirs), "{}", shown());
                 before = done;
             }
-        }
+        });
     }
 
     #[test]

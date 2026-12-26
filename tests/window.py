@@ -482,6 +482,15 @@ def pasting(d):
     d.x("key", "ctrl+shift+v")
     d.x("key", "Return")
     until("ctrl+shift+v did not paste", lambda: d.written() == "från ett annat program\n", 5)
+    # A whole line would run at once here: it asks first. Control characters
+    # would rub out what is seen.
+    d.give("en\x15 hel\x7f rad\n")
+    d.x("key", "ctrl+shift+v")
+    time.sleep(0.5)
+    if d.written().count("\n") != 1:
+        raise Failed("a whole line was pasted without a question")
+    d.x("key", "Return")
+    until("the line did not come", lambda: d.written() == "från ett annat program\nen hel rad\n", 5)
     if d.wayland:
         return
     d.give("the middle button", primary=True)

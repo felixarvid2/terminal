@@ -230,17 +230,22 @@ impl App {
         let focused = in_use && self.focused && self.focus == Focus::Terminal && self.button.is_none() && matches!(self.overlay, Overlay::None);
         let link = self.link.as_ref().filter(|(p, ..)| *p == id).map(|(.., m)| m.clone());
         let Some(pane) = self.tabs.iter_mut().flat_map(|t| &mut t.panes).find(|p| p.id == id) else { return };
-        let (command, scrolled) = {
+        let (command, scrolled, target) = {
             let mut term = pane.session.term.lock();
             let (mut matches, mut current) = (Vec::new(), None);
             if let Some(s) = self.search.as_mut().filter(|_| in_use) {
                 s.index.refresh(&term);
                 (matches, current) = (s.index.visible(&term), s.index.current(&term));
             }
+            // Where a link goes, if its text says something else.
+            let target = self.link.as_ref().filter(|(p, uri, m)| {
+                *p == id && term.bounds_to_string(*m.start(), *m.end()).replace('\n', "") != *uri
+            });
+            let target = target.map(|(_, uri, _)| uri.clone());
             let marker = self.copy_mode.as_ref().filter(|_| in_use).map(|m| m.cursor(&term));
             let look = view::Look { focused, cursor_on: blink || !term.cursor_style().blinking, matches, current, link, marker };
             pane.view.update(&mut term, ui.text, &self.theme, &look);
-            (self.config.terminal.command_on_top.then(|| command_above(&term)).flatten(), term.grid().display_offset() > 0)
+            (self.config.terminal.command_on_top.then(|| command_above(&term)).flatten(), term.grid().display_offset() > 0, target)
         };
         pane.session.drawn();
         pane.view.draw(ui.scene, &cell, x, y);
@@ -278,6 +283,20 @@ impl App {
                 ui.scene.rounded(bar, w / 2.0, theme::now().title.alpha(if hover { 0.45 } else { 0.25 }));
             }
         }
+        if let Some(uri) = target {
+            self.link_target(ui, r, &uri);
+        }
+    }
+
+    /// At the bottom of the pane, or at the top if the mouse is down there.
+    fn link_target(&self, ui: &mut Ui, r: Rect, uri: &str) {
+        let (pad, h) = (ui.s(8.0), ui.s(26.0));
+        let span = Span::new(uri, theme::now().text);
+        let w = (ui.width(SMALL, span.clone()) + 2.0 * pad).min(r.w).ceil();
+        let low = self.mouse.is_some_and(|(_, y)| y > r.bottom() - 2.0 * h);
+        let bar = Rect::new(r.x, if low { r.y } else { r.bottom() - h }, w, h);
+        ui.scene.rect(bar, theme::now().surface);
+        ui.label(Rect::new(bar.x + pad, bar.y, w - 2.0 * pad + 1.0, h), 0.0, SMALL, span);
     }
 
     /// A red line beside the commands that failed, and red marks where they

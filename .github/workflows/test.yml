@@ -41,3 +41,22 @@ jobs:
         run: |
           sudo apt-get install -qy desktop-file-utils
           desktop-file-validate packaging/*.desktop
+
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal
+          rustup default 1.97.1
+      - name: Tests
+        run: cargo test --locked
+      - name: Package
+        run: |
+          packaging/deb.sh
+          sudo apt-get update -q
+          sudo apt-get install -qy ./target/deb/ai-terminal_*_arm64.deb
+          ai-terminal --version

@@ -216,6 +216,7 @@ impl Grid {
     }
 
     /// Whether the row was different.
+    #[inline(never)]
     pub fn set(&mut self, row: usize, cells: &[Cell]) -> bool {
         let slot = self.slot(row);
         let old = &mut self.cells[slot * self.columns..][..self.columns];

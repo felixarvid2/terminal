@@ -289,6 +289,7 @@ impl Theme {
         Self::choose(c, false).0
     }
 
+    #[inline(always)]
     pub fn color(&self, color: Color, overrides: &Overrides) -> Rgba {
         match color {
             Color::Spec(rgb) => rgb.into(),
@@ -298,6 +299,7 @@ impl Theme {
     }
 
     /// Also for programs that ask what a colour is (OSC 4, 10, 11, 12).
+    #[inline(always)]
     pub fn index(&self, i: usize, overrides: &Overrides) -> Rgba {
         if i < alacritty_terminal::term::color::COUNT
             && let Some(rgb) = overrides[i]
