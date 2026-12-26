@@ -503,8 +503,8 @@ impl Worker {
         finish(stay.then(|| {
             let how = status.map(|s| s.to_string()).unwrap_or_default();
             format!("\r\n\x1b[0;2m[{} ({how}). {}]\x1b[0m\x1b[?25l",
-                    tr("Programmet avslutades", "The program ended"),
-                    tr("Tryck Enter för att stänga", "Press Enter to close"))
+                    tr("The program ended"),
+                    tr("Press Enter to close"))
         }));
         notify(SessionEvent::Exited { stay });
     }

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::words::{sv, tr};
+use crate::words::{fill, tr};
 use acp::{Command, Event, PermissionRequest};
 use question::Question;
 
@@ -98,8 +98,7 @@ impl Agent {
             Err(e) => {
                 self.entries.push(Entry::Problem(format!(
                     "{} {e}",
-                    tr("Inget skickades: sekretessreglerna går inte att läsa.",
-                       "Nothing was sent: the privacy rules cannot be read.")
+                    tr("Nothing was sent: the privacy rules cannot be read.")
                 )));
                 None
             }
@@ -150,15 +149,14 @@ impl Agent {
     pub fn answer(&mut self, choice: Choice) {
         let Some(p) = self.permission.take() else { return };
         let (option_id, note) = match (choice, &p.allow_always) {
-            (Choice::Always, Some(always)) => (Some(always.clone()), if sv() {
-                format!("Alltid tillåtet: {} körs nu utan att fråga. Ångra: sudo ai-approvals ask {}", p.title, acp::tool_name(&p.title))
-            } else {
-                format!("Always allowed: {} now runs without asking. Undo: sudo ai-approvals ask {}", p.title, acp::tool_name(&p.title))
-            }),
+            (Choice::Always, Some(always)) => (Some(always.clone()), fill(
+                "Always allowed: {tool} now runs without asking. Undo: {command}",
+                &[("tool", &p.title), ("command", &format!("sudo ai-approvals ask {}", acp::tool_name(&p.title)))],
+            )),
             (Choice::Once | Choice::Always, _) => {
-                (p.allow_once.clone(), format!("{}: {}", tr("Tillåtet en gång", "Allowed once"), p.title))
+                (p.allow_once.clone(), format!("{}: {}", tr("Allowed once"), p.title))
             }
-            (Choice::Deny, _) => (p.reject_once.clone(), format!("{}: {}", tr("Nekat", "Denied"), p.title)),
+            (Choice::Deny, _) => (p.reject_once.clone(), format!("{}: {}", tr("Denied"), p.title)),
         };
         self.entries.push(Entry::Note(note));
         self.command(Command::Answer { request_id: p.request_id, option_id });
@@ -169,10 +167,9 @@ impl Agent {
             Event::SessionStarted { reconnected, remembers } => {
                 if reconnected && !self.entries.is_empty() {
                     self.entries.push(Entry::Note(if remembers {
-                        tr("Ansluten igen. Samtalet fortsätter där det var.", "Connected again. The conversation goes on where it was.")
+                        tr("Connected again. The conversation goes on where it was.")
                     } else {
-                        tr("Ansluten igen, i ett nytt samtal: agenten minns inte det som står ovanför.",
-                           "Connected again, in a new conversation: the agent does not remember what is above.")
+                        tr("Connected again, in a new conversation: the agent does not remember what is above.")
                     }.into()));
                 }
                 match self.waiting.take() {
@@ -214,9 +211,8 @@ impl Agent {
             Event::PromptFailed(e) => {
                 self.entries.push(Entry::Problem(format!(
                     "{}: {e}. {}",
-                    tr("Inget svar", "No answer"),
-                    tr("Ligger nätet eller leverantören nere tar den lokala modellen över med: sudo ai-local on",
-                       "If the network or the provider is down, the local model takes over with: sudo ai-local on")
+                    tr("No answer"),
+                    tr("If the network or the provider is down, the local model takes over with: sudo ai-local on")
                 )));
                 self.turn_ended();
             }

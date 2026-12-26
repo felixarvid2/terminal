@@ -281,7 +281,7 @@ impl App {
         match did {
             Did::Nothing => {}
             Did::Moved => self.redraw(),
-            Did::Copy if !selected => self.say(tr("Inget är markerat. Tryck v där markeringen ska börja.", "Nothing is selected. Press v where the selection is to begin.")),
+            Did::Copy if !selected => self.say(tr("Nothing is selected. Press v where the selection is to begin.")),
             Did::Copy => {
                 self.copy();
                 self.leave_copy_mode();
@@ -299,10 +299,9 @@ impl App {
             row > screen.screen_lines() as i32 / 2
         };
         let help = if mode.anchor.is_some() {
-            tr("Flytta till slutet och tryck Enter för att kopiera. o: andra änden. Esc: avmarkera.", "Move to the end and press Enter to copy. o: the other end. Esc: deselect.")
+            tr("Move to the end and press Enter to copy. o: the other end. Esc: deselect.")
         } else {
-            tr("Flytta med pilarna eller som i vi. v: markera, V: hela rader, Ctrl+v: block. Esc: avsluta.",
-               "Move with the arrows or as in vi. v: select, V: whole lines, Ctrl+v: a block. Esc: leave.")
+            tr("Move with the arrows or as in vi. v: select, V: whole lines, Ctrl+v: a block. Esc: leave.")
         };
         let span = Span::new(help, theme::now().title);
         let w = (ui.width(SMALL, span.clone()) + ui.s(26.0)).min(r.w - ui.s(16.0));

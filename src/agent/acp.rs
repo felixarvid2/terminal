@@ -102,8 +102,7 @@ async fn keep_connected(out: Out<'_>, mut rx: mpsc::UnboundedReceiver<Command>) 
                 () = &mut wait => break,
                 cmd = rx.recv() => match cmd {
                     None => return,
-                    Some(Command::Prompt(_)) => out(Event::PromptFailed(tr(
-                        "ingen kontakt med agenten", "not connected to the agent").into())),
+                    Some(Command::Prompt(_)) => out(Event::PromptFailed(tr("not connected to the agent").into())),
                     Some(Command::NewSession) => session = None,
                     Some(_) => {}
                 },
@@ -232,18 +231,17 @@ async fn talk(
     let secret = HeaderValue::from_str(&ep.secret).map_err(|_| "the ACP secret is not a valid header value")?;
     req.headers_mut().insert("X-Secret-Key", secret);
     let ws = match tokio::time::timeout(Duration::from_secs(10), connect_async(req)).await {
-        Err(_) => return Err(format!("{} {}", tr("Inget svar från goose på", "No answer from goose at"), ep.url)),
+        Err(_) => return Err(format!("{} {}", tr("No answer from goose at"), ep.url)),
         Ok(Err(WsError::Http(r))) if r.status().as_u16() == 401 => {
-            return Err(tr("goose godtog inte ACP-hemligheten (401). Kör system/install-agent.sh igen.",
-                          "goose refused the ACP secret (401). Run system/install-agent.sh again.").into());
+            return Err(tr("goose refused the ACP secret (401). Run system/install-agent.sh again.").into());
         }
         Ok(Err(e)) => {
-            return Err(format!("{} {} ({e}). {}", tr("Når inte goose på", "Cannot reach goose at"), ep.url,
-                               tr("Körs ai-goose.service?", "Is ai-goose.service running?")));
+            return Err(format!("{} {} ({e}). {}", tr("Cannot reach goose at"), ep.url,
+                               tr("Is ai-goose.service running?")));
         }
         Ok(Ok((ws, _))) => ws,
     };
-    let lost = |e: WsError| format!("{}: {e}", tr("Kontakten med goose bröts", "The connection to goose was lost"));
+    let lost = |e: WsError| format!("{}: {e}", tr("The connection to goose was lost"));
     let (mut sink, mut incoming) = ws.split();
     let mut conn = Conn::default();
     let mut first_session = true;
@@ -263,7 +261,7 @@ async fn talk(
             msg = incoming.next() => {
                 let raw = match msg {
                     None | Some(Ok(Ws::Close(_))) => {
-                        return Err(tr("goose stängde anslutningen", "goose closed the connection").into());
+                        return Err(tr("goose closed the connection").into());
                     }
                     Some(Err(e)) => return Err(lost(e)),
                     Some(Ok(Ws::Text(t))) => t,
@@ -332,9 +330,9 @@ async fn talk(
                 None => return Ok(()),
                 Some(Command::Prompt(prompt)) => match (&conn.session, conn.prompting) {
                     (None, _) => out(Event::PromptFailed(
-                        tr("samtalet är inte öppet än", "the session is not open yet").into())),
+                        tr("the session is not open yet").into())),
                     (Some(_), true) => out(Event::PromptFailed(
-                        tr("agenten svarar fortfarande", "the agent is still answering").into())),
+                        tr("the agent is still answering").into())),
                     (Some(sid), false) => {
                         let params = json!({"sessionId": sid, "prompt": [{"type": "text", "text": prompt}]});
                         send.push(conn.request(Pending::Prompt, "session/prompt", params));

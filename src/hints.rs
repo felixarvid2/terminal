@@ -117,7 +117,7 @@ impl App {
         let Some(pane) = self.pane() else { return };
         let all = find(&pane.session.term.lock());
         if all.is_empty() {
-            return self.say(tr("Här finns inga länkar, sökvägar eller hashar.", "There are no links, paths or hashes here."));
+            return self.say(tr("There are no links, paths or hashes here."));
         }
         self.focus(Focus::Terminal);
         self.toast = None;
@@ -184,8 +184,7 @@ impl App {
             ui.label(bounds, 0.5, SMALL, span);
         }
         ui.scene.pop_clip();
-        let help = tr("Bokstaven öppnar en länk och kopierar annat. Stor bokstav: till kommandoraden. Esc: avbryt.",
-                      "The letter opens a link and copies the rest. Capital letter: to the command line. Esc: cancel.");
+        let help = tr("The letter opens a link and copies the rest. Capital letter: to the command line. Esc: cancel.");
         let span = Span::new(help, theme::now().title);
         let w = (ui.width(SMALL, span.clone()) + ui.s(26.0)).min(r.w - ui.s(16.0));
         let bounds = Rect::new(r.x + (r.w - w) / 2.0, r.bottom() - ui.s(44.0), w, ui.s(32.0)).round();

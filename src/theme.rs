@@ -261,7 +261,7 @@ impl Theme {
             "light" => (Self::built_in(false), Window::LIGHT, None),
             name => match config::theme_file(name).and_then(|f| Self::from_file(&f)) {
                 Ok((t, w)) => (t, w, None),
-                Err(e) => (Self::built_in(true), Window::DARK, Some(format!("{} {name}: {e}", tr("Temat", "Theme")))),
+                Err(e) => (Self::built_in(true), Window::DARK, Some(format!("{} {name}: {e}", tr("Theme")))),
             },
         };
         theme.change(&c.background, &c.foreground, &c.cursor, &c.selection, &c.palette);

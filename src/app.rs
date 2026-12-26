@@ -60,7 +60,7 @@ use crate::{
     theme::{self, Theme},
     ui::{Action, Hit, MenuKind, Ui},
     view,
-    words::{sv, tr},
+    words::{fill, tr},
 };
 
 /// The least time between two times that the tabs are written down.
@@ -409,8 +409,7 @@ impl App {
             return;
         }
         if let Some(path) = crate::crash::unseen() {
-            let what = tr("Terminalen avslutades av ett fel förra gången. Rapporten finns bara på den här datorn:",
-                          "The terminal was ended by an error the last time. The report is only on this computer:");
+            let what = tr("The terminal was ended by an error the last time. The report is only on this computer:");
             self.toast = Some((format!("{what} {}", path.display()), Instant::now() + 3 * TOAST));
         }
         // For tests/window.py.
@@ -609,7 +608,7 @@ impl App {
         // Not smaller or larger than it can be, whatever it was zoomed from.
         self.zoom = self.zoom.clamp(5.0 - size, 60.0 - size);
         self.set_font_size();
-        self.say(problem.unwrap_or_else(|| tr("Inställningarna har lästs in.", "The settings have been read.").into()));
+        self.say(problem.unwrap_or_else(|| tr("The settings have been read.").into()));
     }
 
     /// Follow the desktop, the first time a theme does.
@@ -747,7 +746,7 @@ impl App {
             }
             Action::CopyText(text) => {
                 self.clipboard.iter_mut().for_each(|c| c.copy(text.clone()));
-                self.say(tr("Kopierat", "Copied"));
+                self.say(tr("Copied"));
             }
             Action::Zoom(step) => self.set_zoom(step),
             Action::Search => {
@@ -888,7 +887,7 @@ impl App {
 
     fn open_panel(&mut self) {
         if !self.config.agent.enabled {
-            return self.say(tr("Agenten är avstängd i config.toml.", "The agent is turned off in config.toml."));
+            return self.say(tr("The agent is turned off in config.toml."));
         }
         self.panel.open = true;
         let proxy = self.proxy.clone();
@@ -946,7 +945,7 @@ impl App {
             return false;
         }
         if self.agent.busy() {
-            self.say(tr("Agenten arbetar redan. Vänta, eller stoppa den först.", "The agent is already working. Wait, or stop it first."));
+            self.say(tr("The agent is already working. Wait, or stop it first."));
             return false;
         }
         self.agent.ask(question);
@@ -987,11 +986,9 @@ impl App {
         } else {
             self.clipboard.iter_mut().for_each(|c| c.copy(text.clone()));
             self.say(if at_prompt {
-                tr("Kopierat: skalet kan inte ta emot flera rader utan att köra dem.",
-                   "Copied: the shell cannot take several lines without running them.")
+                tr("Copied: the shell cannot take several lines without running them.")
             } else {
-                tr("Kopierat: fliken står inte vid en ledig kommandorad.",
-                   "Copied: the tab is not at a free command line.")
+                tr("Copied: the tab is not at a free command line.")
             });
         }
     }
@@ -1077,9 +1074,9 @@ impl App {
         tab.broadcast = !tab.broadcast;
         let on = tab.broadcast;
         self.say(if on {
-            tr("Det du skriver går till alla rutor i fliken.", "What you type goes to all panes in the tab.")
+            tr("What you type goes to all panes in the tab.")
         } else {
-            tr("Det du skriver går till en ruta.", "What you type goes to one pane.")
+            tr("What you type goes to one pane.")
         });
     }
 
@@ -1840,7 +1837,7 @@ impl App {
             self.panel.asked = Some(Instant::now());
             self.panel.scroll = 0.0;
             if !self.panel.open {
-                self.say(tr("Agenten vill ha ditt godkännande.", "The agent wants your approval."));
+                self.say(tr("The agent wants your approval."));
             }
             if !self.focused {
                 self.win.iter().for_each(|w| w.window.request_user_attention(Some(UserAttentionType::Informational)));
@@ -2111,14 +2108,14 @@ impl App {
         let mut out = Vec::new();
         match kind {
             MenuKind::New => {
-                out.push(item(tr("Ny flik", "New tab"), "new-tab", Action::NewTab));
-                out.push(item(tr("Nytt fönster", "New window"), "new-window", Action::NewWindow));
+                out.push(item(tr("New tab"), "new-tab", Action::NewTab));
+                out.push(item(tr("New window"), "new-window", Action::NewWindow));
                 out.push(line());
-                out.push(item(tr("Ny ruta till höger", "New pane to the right"), "split-right", Action::Split(true)));
-                out.push(item(tr("Ny ruta under", "New pane below"), "split-down", Action::Split(false)));
+                out.push(item(tr("New pane to the right"), "split-right", Action::Split(true)));
+                out.push(item(tr("New pane below"), "split-down", Action::Split(false)));
                 if !self.closed.is_empty() {
                     out.push(line());
-                    out.push(item(tr("Öppna stängd flik", "Reopen closed tab"), "reopen-tab", Action::Reopen));
+                    out.push(item(tr("Reopen closed tab"), "reopen-tab", Action::Reopen));
                 }
                 if !self.containers.is_empty() {
                     out.push(line());
@@ -2126,48 +2123,48 @@ impl App {
                 }
             }
             MenuKind::Main => {
-                out.push(item(tr("Större text", "Larger text"), "larger-text", Action::Zoom(1)));
-                out.push(item(tr("Mindre text", "Smaller text"), "smaller-text", Action::Zoom(-1)));
-                out.push(item(tr("Vanlig storlek", "Normal size"), "normal-text", Action::Zoom(0)));
+                out.push(item(tr("Larger text"), "larger-text", Action::Zoom(1)));
+                out.push(item(tr("Smaller text"), "smaller-text", Action::Zoom(-1)));
+                out.push(item(tr("Normal size"), "normal-text", Action::Zoom(0)));
                 out.push(line());
-                out.push(item(tr("Sök", "Search"), "search", Action::Search));
-                out.push(item(tr("Markera allt", "Select all"), "select-all", Action::SelectAll));
-                out.push(item(tr("Kopiera senaste utskriften", "Copy the last output"), "copy-output", Action::CopyOutput));
+                out.push(item(tr("Search"), "search", Action::Search));
+                out.push(item(tr("Select all"), "select-all", Action::SelectAll));
+                out.push(item(tr("Copy the last output"), "copy-output", Action::CopyOutput));
                 if agent {
-                    out.push(item(tr("Förklara", "Explain"), "explain", Action::Explain));
+                    out.push(item(tr("Explain"), "explain", Action::Explain));
                 }
                 out.push(line());
-                out.push(item(tr("Alla kommandon", "All commands"), "commands", Action::Palette));
-                out.push(item(tr("Helskärm", "Full screen"), "full-screen", Action::Fullscreen));
-                out.push(item(tr("Inställningar", "Settings"), "settings", Action::Settings));
-                out.push(item(tr("Kortkommandon", "Keyboard shortcuts"), "help", Action::Help));
+                out.push(item(tr("All commands"), "commands", Action::Palette));
+                out.push(item(tr("Full screen"), "full-screen", Action::Fullscreen));
+                out.push(item(tr("Settings"), "settings", Action::Settings));
+                out.push(item(tr("Keyboard shortcuts"), "help", Action::Help));
             }
             MenuKind::Context { link, output, .. } => {
                 if let Some(uri) = link {
-                    let open = item(tr("Öppna länken", "Open link"), "", Action::OpenLink(uri.clone()));
-                    out.push(Item { keys: tr("Ctrl+klick", "Ctrl+click").into(), ..open });
-                    out.push(item(tr("Kopiera länken", "Copy link"), "", Action::CopyText(uri.clone())));
+                    let open = item(tr("Open link"), "", Action::OpenLink(uri.clone()));
+                    out.push(Item { keys: tr("Ctrl+click").into(), ..open });
+                    out.push(item(tr("Copy link"), "", Action::CopyText(uri.clone())));
                     out.push(line());
                 }
                 let marked = self.pane().is_some_and(|t| t.session.term.lock().selection.as_ref().is_some_and(|s| !s.is_empty()));
                 if marked {
-                    out.push(item(tr("Kopiera", "Copy"), "copy", Action::Copy));
+                    out.push(item(tr("Copy"), "copy", Action::Copy));
                 }
-                out.push(item(tr("Klistra in", "Paste"), "paste", Action::Paste));
+                out.push(item(tr("Paste"), "paste", Action::Paste));
                 if let Some(line) = output {
-                    out.push(item(tr("Kopiera kommandots utskrift", "Copy the command's output"), "", Action::CopyOutputAt(*line)));
-                    out.push(item(tr("Markera kommandots utskrift", "Select the command's output"), "", Action::SelectOutputAt(*line)));
+                    out.push(item(tr("Copy the command's output"), "", Action::CopyOutputAt(*line)));
+                    out.push(item(tr("Select the command's output"), "", Action::SelectOutputAt(*line)));
                 }
                 if agent {
                     out.push(line());
-                    let label = if marked { tr("Förklara markeringen", "Explain selection") } else { tr("Förklara", "Explain") };
+                    let label = if marked { tr("Explain selection") } else { tr("Explain") };
                     out.push(item(label, "explain", Action::Explain));
                 }
                 out.push(line());
-                out.push(item(tr("Ny ruta till höger", "New pane to the right"), "split-right", Action::Split(true)));
-                out.push(item(tr("Ny ruta under", "New pane below"), "split-down", Action::Split(false)));
+                out.push(item(tr("New pane to the right"), "split-right", Action::Split(true)));
+                out.push(item(tr("New pane below"), "split-down", Action::Split(false)));
                 if self.tab().is_some_and(|t| t.panes.len() > 1) {
-                    out.push(item(tr("Stäng rutan", "Close the pane"), "close", Action::Close));
+                    out.push(item(tr("Close the pane"), "close", Action::Close));
                 }
             }
         }
@@ -2178,19 +2175,19 @@ impl App {
     pub fn confirmation(&self, c: &Confirm) -> (String, String, &'static str) {
         match c {
             Confirm::Close(id, programs) => (
-                if self.index(*id).is_some() { tr("Stäng fliken?", "Close the tab?") } else { tr("Stäng rutan?", "Close the pane?") }.into(),
+                if self.index(*id).is_some() { tr("Close the tab?") } else { tr("Close the pane?") }.into(),
                 running(programs),
-                tr("Stäng", "Close"),
+                tr("Close"),
             ),
-            Confirm::Window(programs) => (tr("Stäng fönstret?", "Close the window?").into(), running(programs), tr("Stäng", "Close")),
+            Confirm::Window(programs) => (tr("Close the window?").into(), running(programs), tr("Close")),
             Confirm::Paste(text) => (
-                tr("Klistra in flera rader?", "Paste several lines?").into(),
+                tr("Paste several lines?").into(),
                 format!(
                     "{}\n\n{}",
-                    tr("Programmet i terminalen kan köra varje rad direkt.", "The program in the terminal may run each line at once."),
+                    tr("The program in the terminal may run each line at once."),
                     text.lines().take(8).map(|l| question::first_line(l, 80)).collect::<Vec<_>>().join("\n")
                 ),
-                tr("Klistra in", "Paste"),
+                tr("Paste"),
             ),
         }
     }
@@ -2200,10 +2197,8 @@ fn running(programs: &[String]) -> String {
     let mut names = programs.to_vec();
     names.sort();
     names.dedup();
-    match (names.as_slice(), sv()) {
-        ([one], true) => format!("{one} körs och avslutas då."),
-        ([one], false) => format!("{one} is running and will be ended."),
-        (all, true) => format!("Program körs och avslutas då: {}.", all.join(", ")),
-        (all, false) => format!("Programs are running and will be ended: {}.", all.join(", ")),
+    match names.as_slice() {
+        [one] => fill("{name} is running and will be ended.", &[("name", one)]),
+        all => fill("Programs are running and will be ended: {names}.", &[("names", &all.join(", "))]),
     }
 }

@@ -15,7 +15,7 @@ use crate::{
     text::{Fit, Layout, Span},
     theme::{self, Rgba},
     ui::{Action, Look, NORMAL, SMALL, Ui},
-    words::{sv, tr},
+    words::{fill, tr},
 };
 
 /// How many commands can be chosen from.
@@ -328,10 +328,10 @@ impl Panel {
         let pad = ui.s(14.0);
         let (color, status) = match &cx.agent.status {
             Status::Off => (theme::now().dim, ""),
-            Status::Connecting => (theme::now().yellow, tr("Ansluter", "Connecting")),
-            Status::Disconnected(_) => (theme::now().red, tr("Inte ansluten", "Not connected")),
-            Status::Idle => (theme::now().green, tr("Redo", "Ready")),
-            Status::Working => (theme::now().blue, tr("Arbetar", "Working")),
+            Status::Connecting => (theme::now().yellow, tr("Connecting")),
+            Status::Disconnected(_) => (theme::now().red, tr("Not connected")),
+            Status::Idle => (theme::now().green, tr("Ready")),
+            Status::Working => (theme::now().blue, tr("Working")),
         };
         let icon = Rect::new(r.x + pad, r.y, ui.s(18.0), r.h);
         ui.icon(Icon::Agent, icon, 18.0, theme::now().mauve);
@@ -339,7 +339,7 @@ impl Panel {
         let buttons = 2.0 * button + ui.s(4.0) + ui.s(8.0);
         let x = icon.right() + ui.s(8.0);
         let room = r.right() - buttons - x;
-        let w = ui.label(Rect::new(x, r.y, room, r.h), 0.0, NORMAL, Span::new(tr("Agenten", "The agent"), theme::now().title).weight(700));
+        let w = ui.label(Rect::new(x, r.y, room, r.h), 0.0, NORMAL, Span::new(tr("The agent"), theme::now().title).weight(700));
         let dot = x + w + ui.s(16.0);
         if !status.is_empty() {
             ui.scene.circle(dot, r.y + r.h / 2.0 + ui.s(0.5), 3.5 * ui.scale, color);
@@ -371,7 +371,7 @@ impl Panel {
         ui.scene.bordered(bounds, radius, theme::now().title_bar, border, thin);
         ui.hit(bounds, Action::Field);
         self.field_at = Rect::new(bounds.x + gap, bounds.y + gap, inner, height);
-        self.cursor_at = self.field.draw(ui, self.field_at, cx.focused, cx.cursor_on, tr("Fråga agenten", "Ask the agent"));
+        self.cursor_at = self.field.draw(ui, self.field_at, cx.focused, cx.cursor_on, tr("Ask the agent"));
         let send = Rect::new(bounds.right() - button - ui.s(4.0), bounds.bottom() - button - ui.s(4.0), button, button);
         if cx.agent.busy() {
             ui.icon_button(Icon::Stop, send, 16.0, false, Action::Stop);
@@ -385,7 +385,7 @@ impl Panel {
         let side = ui.s(24.0);
         let right = Rect::new(row.right() - side, row.y + ((row.h - side) / 2.0).round(), side, side);
         if self.review.is_some() {
-            let text = tr("Det här skickas. Ändra det om du vill.", "This will be sent. Change it if you want to.");
+            let text = tr("This will be sent. Change it if you want to.");
             ui.label(Rect::new(row.x + ui.s(2.0), row.y, row.w - side - ui.s(6.0), row.h), 0.0, SMALL, Span::new(text, theme::now().yellow));
             ui.icon_button(Icon::Close, right, 11.0, false, Action::StopReview);
             return row.y - ui.s(8.0);
@@ -415,15 +415,16 @@ impl Panel {
         for (i, f) in rows.iter().rev().enumerate() {
             top = row.y - i as f32 * row.h;
             let row = Rect { y: top, w: row.w - if i == 0 { buttons } else { 0.0 }, ..row };
-            let mut text = if self.more { f.title() } else { format!("{} {}", tr("Skicka med", "Include"), f.title()) };
+            let mut text = if self.more { f.title() } else { format!("{} {}", tr("Include"), f.title()) };
             if others > 0 {
-                text += &if sv() { format!(" och {others} till") } else { format!(" and {others} more") };
+                text.push(' ');
+                text += &fill("and {n} more", &[("n", &others)]);
             }
             tick(ui, row, chosen.contains(&f.id), &text, f.failed(), Action::Attach(f.id));
         }
         if self.more {
             top -= ui.s(22.0);
-            let text = tr("Skicka med de här kommandona:", "Include these commands:");
+            let text = tr("Include these commands:");
             ui.label(Rect::new(row.x + ui.s(2.0), top, row.w, ui.s(22.0)), 0.0, SMALL, Span::new(text, theme::now().dim));
         }
         top - ui.s(8.0)
@@ -467,7 +468,7 @@ fn conversation(ui: &mut Ui, pieces: &mut Pieces, x: f32, top: f32, w: f32, cx: 
                 let side = ui.s(20.0);
                 let row = Rect::new(x, y, side, side);
                 ui.icon(if *failed { Icon::Warning } else { Icon::Tool }, row, 14.0, color);
-                let text = if *failed { format!("{title}: {}", tr("misslyckades", "failed")) } else { title.clone() };
+                let text = if *failed { format!("{title}: {}", tr("failed")) } else { title.clone() };
                 let h = pieces.draw(ui, x + side + ui.s(4.0), y + ui.s(1.0), w - side - ui.s(4.0), SMALL, 1.4, &[Span::new(text, color)], None);
                 y + h.max(side) + ui.s(6.0)
             }
@@ -479,28 +480,25 @@ fn conversation(ui: &mut Ui, pieces: &mut Pieces, x: f32, top: f32, w: f32, cx: 
         y = permission(ui, pieces, x, y, w, &p.title, &p.arguments, p.allow_always.is_some());
     } else if cx.agent.busy() {
         let dots = ".".repeat(cx.beat % 4);
-        y += ui.wrapped(x, y, w, SMALL, &[Span::new(format!("{}{dots}", tr("Agenten tänker", "The agent is thinking")), theme::now().dim)]) + ui.s(8.0);
+        y += ui.wrapped(x, y, w, SMALL, &[Span::new(format!("{}{dots}", tr("The agent is thinking")), theme::now().dim)]) + ui.s(8.0);
     }
     y + ui.s(6.0) - top
 }
 
 fn welcome(ui: &mut Ui, pieces: &mut Pieces, x: f32, y: f32, w: f32, cx: &Context) -> f32 {
     let mut y = y + ui.s(4.0);
-    let text = tr(
-        "Agenten förklarar fel och föreslår kommandon. Den ser bara det du skickar, och lösenord och nycklar stryks först.",
-        "The agent explains errors and suggests commands. It sees only what you send, with passwords and keys removed first.",
-    );
+    let text = tr("The agent explains errors and suggests commands. It sees only what you send, with passwords and keys removed first.");
     y += ui.wrapped(x, y, w, NORMAL, &[Span::new(text, theme::now().tab_text)]) + ui.s(14.0);
     if let Status::Disconnected(reason) = &cx.agent.status {
         y = problem(ui, pieces, x, y, w, reason) + ui.s(4.0);
     }
     let h = ui.s(34.0);
     if let Some(f) = cx.ran.back().filter(|f| f.failed()) {
-        let label = format!("{} {}", tr("Förklara felet från", "Explain the error from"), f.title());
+        let label = format!("{} {}", tr("Explain the error from"), f.title());
         ui.button(Rect::new(x, y, w, h), &label, Look::Strong, Action::Explain);
         y += h + ui.s(8.0);
     }
-    ui.button(Rect::new(x, y, w, h), tr("Förklara det som syns i terminalen", "Explain what the terminal shows"), Look::Plain, Action::ExplainScreen);
+    ui.button(Rect::new(x, y, w, h), tr("Explain what the terminal shows"), Look::Plain, Action::ExplainScreen);
     y + h + ui.s(8.0)
 }
 
@@ -517,7 +515,7 @@ fn you(ui: &mut Ui, pieces: &mut Pieces, x: f32, y: f32, w: f32, index: usize, s
     pieces.draw(ui, bubble.x + pad, y + 0.7 * pad, inner, NORMAL, 1.4, &spans, None);
     let mut y = bubble.bottom() + ui.s(2.0);
 
-    let label = if open { tr("Dölj det som skickades", "Hide what was sent") } else { tr("Visa det som skickades", "Show what was sent") };
+    let label = if open { tr("Hide what was sent") } else { tr("Show what was sent") };
     let row = Rect::new(x, y, w, ui.s(22.0));
     let hover = ui.hover(row);
     let span = Span::new(label, if hover { theme::now().text } else { theme::now().dim });
@@ -590,12 +588,12 @@ fn code(ui: &mut Ui, pieces: &mut Pieces, x: f32, y: f32, w: f32, text: &str, co
     let h = ui.s(28.0);
     let mut left = x;
     if command {
-        let label = tr("Infoga", "Insert");
+        let label = tr("Insert");
         let bw = ui.button_width(label);
         ui.button(Rect::new(left, y, bw, h), label, Look::Strong, Action::Insert(text.to_string()));
         left += bw + ui.s(8.0);
     }
-    let label = tr("Kopiera", "Copy");
+    let label = tr("Copy");
     let bw = ui.button_width(label);
     ui.button(Rect::new(left, y, bw, h), label, Look::Plain, Action::CopyText(text.to_string()));
     y + h
@@ -622,18 +620,18 @@ fn permission(ui: &mut Ui, pieces: &mut Pieces, x: f32, y: f32, w: f32, title: &
     let inside = |ui: &mut Ui, pieces: &mut Pieces, top: f32| {
         let (x, w) = (x + pad, w - 2.0 * pad);
         let mut y = top + pad;
-        y += ui.wrapped(x, y, w, SMALL, &[Span::new(tr("Agenten vill göra det här:", "The agent wants to do this:"), theme::now().yellow)]) + ui.s(4.0);
+        y += ui.wrapped(x, y, w, SMALL, &[Span::new(tr("The agent wants to do this:"), theme::now().yellow)]) + ui.s(4.0);
         y += pieces.draw(ui, x, y, w, NORMAL, 1.4, &[Span::new(title, theme::now().title).weight(700)], None) + gap;
         if !arguments.is_empty() {
             y = mono_box(ui, pieces, x, y, w, arguments, theme::now().text) + gap;
         }
         let h = ui.s(30.0);
         let mut left = x;
-        let mut buttons = vec![(tr("Tillåt en gång", "Allow once"), Look::Strong, Choice::Once)];
+        let mut buttons = vec![(tr("Allow once"), Look::Strong, Choice::Once)];
         if always {
-            buttons.push((tr("Tillåt alltid", "Always allow"), Look::Plain, Choice::Always));
+            buttons.push((tr("Always allow"), Look::Plain, Choice::Always));
         }
-        buttons.push((tr("Neka", "Deny"), Look::Plain, Choice::Deny));
+        buttons.push((tr("Deny"), Look::Plain, Choice::Deny));
         for (label, look, choice) in buttons {
             let bw = ui.button_width(label);
             if left > x && left + bw > x + w {

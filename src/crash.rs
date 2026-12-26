@@ -58,9 +58,7 @@ fn write(dir: &Path, what: &str) -> io::Result<PathBuf> {
     let path = dir.join(format!("crash-{:013}-{}.txt", now.as_millis(), std::process::id()));
     let env = |k: &str| std::env::var(k).unwrap_or_else(|_| "?".into());
     let mut text = String::new();
-    let _ = writeln!(text, "{}\n", tr(
-        "Rapporten finns bara på den här datorn. Den kan innehålla text från terminalen: läs den innan du visar den för någon.",
-        "This report is only on this computer. It may have text from the terminal in it: read it before you show it to anyone."));
+    let _ = writeln!(text, "{}\n", tr("This report is only on this computer. It may have text from the terminal in it: read it before you show it to anyone."));
     let _ = writeln!(text, "ai-terminal {}", env!("CARGO_PKG_VERSION"));
     let _ = writeln!(text, "Unix time: {}", now.as_secs());
     let _ = writeln!(text, "Session: {}, {}", env("XDG_SESSION_TYPE"), env("XDG_CURRENT_DESKTOP"));

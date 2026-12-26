@@ -28,94 +28,93 @@ pub enum Need {
 
 pub struct Command {
     pub name: &'static str,
-    sv: &'static str,
-    en: &'static str,
+    says: &'static str,
     keys: &'static [&'static str],
     pub need: Need,
     pub action: Action,
 }
 
-const fn command(name: &'static str, sv: &'static str, en: &'static str, keys: &'static [&'static str], need: Need, action: Action) -> Command {
-    Command { name, sv, en, keys, need, action }
+const fn command(name: &'static str, says: &'static str, keys: &'static [&'static str], need: Need, action: Action) -> Command {
+    Command { name, says, keys, need, action }
 }
 
 pub static COMMANDS: &[Command] = {
     use Action as A;
     use Need::{Agent, History, Nothing, Panes, Tabs, Terminal};
     &[
-        command("new-tab", "Ny flik", "New tab", &["ctrl+shift+t"], Nothing, A::NewTab),
-        command("new-window", "Nytt fönster", "New window", &["ctrl+shift+n"], Nothing, A::NewWindow),
-        command("split-right", "Dela: ny ruta till höger", "Split: new pane to the right", &["ctrl+shift+d"], Nothing, A::Split(true)),
-        command("split-down", "Dela: ny ruta under", "Split: new pane below", &["ctrl+shift+alt+d"], Nothing, A::Split(false)),
-        command("close", "Stäng rutan eller fliken", "Close the pane or the tab", &["ctrl+shift+w"], Nothing, A::Close),
-        command("close-window", "Stäng fönstret", "Close the window", &["ctrl+shift+q"], Nothing, A::CloseWindow),
-        command("reopen-tab", "Öppna den senast stängda fliken igen", "Reopen the last closed tab", &["ctrl+shift+alt+t"], Nothing, A::Reopen),
-        command("rename-tab", "Döp om fliken", "Rename the tab", &[], Nothing, A::Rename),
-        command("previous-tab", "Föregående flik", "Previous tab", &["ctrl+pageup"], Nothing, A::StepTab(-1)),
-        command("next-tab", "Nästa flik", "Next tab", &["ctrl+pagedown"], Nothing, A::StepTab(1)),
-        command("move-tab-left", "Flytta fliken åt vänster", "Move the tab to the left", &["ctrl+shift+pageup"], Nothing, A::MoveTab(-1)),
-        command("move-tab-right", "Flytta fliken åt höger", "Move the tab to the right", &["ctrl+shift+pagedown"], Nothing, A::MoveTab(1)),
-        command("tab-1", "Flik 1", "Tab 1", &["alt+1"], Tabs, A::NthTab(0)),
-        command("tab-2", "Flik 2", "Tab 2", &["alt+2"], Tabs, A::NthTab(1)),
-        command("tab-3", "Flik 3", "Tab 3", &["alt+3"], Tabs, A::NthTab(2)),
-        command("tab-4", "Flik 4", "Tab 4", &["alt+4"], Tabs, A::NthTab(3)),
-        command("tab-5", "Flik 5", "Tab 5", &["alt+5"], Tabs, A::NthTab(4)),
-        command("tab-6", "Flik 6", "Tab 6", &["alt+6"], Tabs, A::NthTab(5)),
-        command("tab-7", "Flik 7", "Tab 7", &["alt+7"], Tabs, A::NthTab(6)),
-        command("tab-8", "Flik 8", "Tab 8", &["alt+8"], Tabs, A::NthTab(7)),
+        command("new-tab", "New tab", &["ctrl+shift+t"], Nothing, A::NewTab),
+        command("new-window", "New window", &["ctrl+shift+n"], Nothing, A::NewWindow),
+        command("split-right", "Split: new pane to the right", &["ctrl+shift+d"], Nothing, A::Split(true)),
+        command("split-down", "Split: new pane below", &["ctrl+shift+alt+d"], Nothing, A::Split(false)),
+        command("close", "Close the pane or the tab", &["ctrl+shift+w"], Nothing, A::Close),
+        command("close-window", "Close the window", &["ctrl+shift+q"], Nothing, A::CloseWindow),
+        command("reopen-tab", "Reopen the last closed tab", &["ctrl+shift+alt+t"], Nothing, A::Reopen),
+        command("rename-tab", "Rename the tab", &[], Nothing, A::Rename),
+        command("previous-tab", "Previous tab", &["ctrl+pageup"], Nothing, A::StepTab(-1)),
+        command("next-tab", "Next tab", &["ctrl+pagedown"], Nothing, A::StepTab(1)),
+        command("move-tab-left", "Move the tab to the left", &["ctrl+shift+pageup"], Nothing, A::MoveTab(-1)),
+        command("move-tab-right", "Move the tab to the right", &["ctrl+shift+pagedown"], Nothing, A::MoveTab(1)),
+        command("tab-1", "Tab 1", &["alt+1"], Tabs, A::NthTab(0)),
+        command("tab-2", "Tab 2", &["alt+2"], Tabs, A::NthTab(1)),
+        command("tab-3", "Tab 3", &["alt+3"], Tabs, A::NthTab(2)),
+        command("tab-4", "Tab 4", &["alt+4"], Tabs, A::NthTab(3)),
+        command("tab-5", "Tab 5", &["alt+5"], Tabs, A::NthTab(4)),
+        command("tab-6", "Tab 6", &["alt+6"], Tabs, A::NthTab(5)),
+        command("tab-7", "Tab 7", &["alt+7"], Tabs, A::NthTab(6)),
+        command("tab-8", "Tab 8", &["alt+8"], Tabs, A::NthTab(7)),
         // As in browsers.
-        command("last-tab", "Sista fliken", "The last tab", &["alt+9"], Tabs, A::NthTab(usize::MAX)),
-        command("overview", "Översikt över flikarna", "Overview of the tabs", &["ctrl+shift+o"], Nothing, A::Overview),
-        command("pane-left", "Gå till rutan till vänster", "Go to the pane to the left", &["ctrl+shift+left"], Panes, A::ToPane(Way::Left)),
-        command("pane-right", "Gå till rutan till höger", "Go to the pane to the right", &["ctrl+shift+right"], Panes, A::ToPane(Way::Right)),
-        command("pane-up", "Gå till rutan ovanför", "Go to the pane above", &["ctrl+shift+up"], Panes, A::ToPane(Way::Up)),
-        command("pane-down", "Gå till rutan under", "Go to the pane below", &["ctrl+shift+down"], Panes, A::ToPane(Way::Down)),
-        command("grow-left", "Flytta rutans kant åt vänster", "Move the pane's edge to the left", &["ctrl+shift+alt+left"], Panes, A::Grow(Way::Left)),
-        command("grow-right", "Flytta rutans kant åt höger", "Move the pane's edge to the right", &["ctrl+shift+alt+right"], Panes, A::Grow(Way::Right)),
-        command("grow-up", "Flytta rutans kant uppåt", "Move the pane's edge up", &["ctrl+shift+alt+up"], Panes, A::Grow(Way::Up)),
-        command("grow-down", "Flytta rutans kant nedåt", "Move the pane's edge down", &["ctrl+shift+alt+down"], Panes, A::Grow(Way::Down)),
-        command("zoom-pane", "Visa bara den här rutan, eller alla igen", "Show only this pane, or all again", &["ctrl+shift+z"], Panes, A::ZoomPane),
-        command("even-panes", "Gör rutorna lika stora", "Make the panes the same size", &[], Panes, A::EvenPanes),
-        command("broadcast", "Skriv i flikens alla rutor samtidigt", "Type in all the tab's panes at once", &[], Panes, A::Broadcast),
-        command("copy", "Kopiera", "Copy", &["ctrl+shift+c", "ctrl+insert"], Nothing, A::Copy),
-        command("paste", "Klistra in", "Paste", &["ctrl+shift+v"], Terminal, A::Paste),
-        command("paste-selection", "Klistra in det markerade", "Paste the selection", &["shift+insert"], Terminal, A::PasteMarked),
-        command("select-all", "Markera allt", "Select all", &[], Nothing, A::SelectAll),
-        command("search", "Sök", "Search", &["ctrl+shift+f"], Nothing, A::Search),
-        command("hints", "Välj en länk, sökväg eller hash med tangenterna", "Pick a link, path or hash with the keys", &["ctrl+shift+space"], Nothing, A::Hints),
-        command("copy-mode", "Markera text med tangenterna", "Select text with the keys", &["ctrl+shift+x"], Nothing, A::CopyMode),
-        command("previous-command", "Gå till föregående kommando", "Go to the previous command", &["alt+pageup"], History, A::StepCommand(true)),
-        command("next-command", "Gå till nästa kommando", "Go to the next command", &["alt+pagedown"], History, A::StepCommand(false)),
-        command("copy-output", "Kopiera det senaste kommandots utskrift", "Copy what the last command printed", &["ctrl+shift+alt+c"], Nothing, A::CopyOutput),
-        command("open-history", "Visa allt i en textvisare", "Show everything in a pager", &["ctrl+shift+h"], Nothing, A::OpenHistory),
-        command("clear", "Rensa skärmen och historiken", "Clear the screen and the history", &["ctrl+shift+k"], Terminal, A::Clear),
-        command("page-up", "Bläddra en sida bakåt", "Scroll back a page", &["shift+pageup"], History, A::Scroll(Way::Up)),
-        command("page-down", "Bläddra en sida framåt", "Scroll forward a page", &["shift+pagedown"], History, A::Scroll(Way::Down)),
-        command("top", "Gå till början av historiken", "Go to the beginning of the history", &["shift+home"], History, A::Scroll(Way::Left)),
-        command("bottom", "Gå till slutet", "Go to the end", &["shift+end"], History, A::Scroll(Way::Right)),
-        command("larger-text", "Större text", "Larger text", &["ctrl++", "ctrl+="], Nothing, A::Zoom(1)),
-        command("smaller-text", "Mindre text", "Smaller text", &["ctrl+-"], Nothing, A::Zoom(-1)),
-        command("normal-text", "Vanlig textstorlek", "Normal text size", &["ctrl+0"], Nothing, A::Zoom(0)),
-        command("explain", "Förklara det markerade eller senaste felet", "Explain the selection or the last error", &["ctrl+shift+e"], Agent, A::Explain),
-        command("explain-screen", "Förklara det som syns", "Explain what is on the screen", &[], Agent, A::ExplainScreen),
-        command("agent", "Agenten", "The agent", &["ctrl+shift+a"], Agent, A::ToggleAgent),
-        command("new-conversation", "Nytt samtal med agenten", "New conversation with the agent", &[], Agent, A::NewConversation),
-        command("commands", "Alla kommandon", "All commands", &["ctrl+shift+p"], Nothing, A::Palette),
-        command("full-screen", "Helskärm", "Full screen", &["f11"], Nothing, A::Fullscreen),
-        command("settings", "Inställningar", "Settings", &["ctrl+,"], Nothing, A::Settings),
-        command("menu", "Huvudmenyn", "The main menu", &[], Nothing, A::Menu(MenuKind::Main)),
-        command("help", "Kortkommandon", "Keyboard shortcuts", &[], Nothing, A::Help),
+        command("last-tab", "The last tab", &["alt+9"], Tabs, A::NthTab(usize::MAX)),
+        command("overview", "Overview of the tabs", &["ctrl+shift+o"], Nothing, A::Overview),
+        command("pane-left", "Go to the pane to the left", &["ctrl+shift+left"], Panes, A::ToPane(Way::Left)),
+        command("pane-right", "Go to the pane to the right", &["ctrl+shift+right"], Panes, A::ToPane(Way::Right)),
+        command("pane-up", "Go to the pane above", &["ctrl+shift+up"], Panes, A::ToPane(Way::Up)),
+        command("pane-down", "Go to the pane below", &["ctrl+shift+down"], Panes, A::ToPane(Way::Down)),
+        command("grow-left", "Move the pane's edge to the left", &["ctrl+shift+alt+left"], Panes, A::Grow(Way::Left)),
+        command("grow-right", "Move the pane's edge to the right", &["ctrl+shift+alt+right"], Panes, A::Grow(Way::Right)),
+        command("grow-up", "Move the pane's edge up", &["ctrl+shift+alt+up"], Panes, A::Grow(Way::Up)),
+        command("grow-down", "Move the pane's edge down", &["ctrl+shift+alt+down"], Panes, A::Grow(Way::Down)),
+        command("zoom-pane", "Show only this pane, or all again", &["ctrl+shift+z"], Panes, A::ZoomPane),
+        command("even-panes", "Make the panes the same size", &[], Panes, A::EvenPanes),
+        command("broadcast", "Type in all the tab's panes at once", &[], Panes, A::Broadcast),
+        command("copy", "Copy", &["ctrl+shift+c", "ctrl+insert"], Nothing, A::Copy),
+        command("paste", "Paste", &["ctrl+shift+v"], Terminal, A::Paste),
+        command("paste-selection", "Paste the selection", &["shift+insert"], Terminal, A::PasteMarked),
+        command("select-all", "Select all", &[], Nothing, A::SelectAll),
+        command("search", "Search", &["ctrl+shift+f"], Nothing, A::Search),
+        command("hints", "Pick a link, path or hash with the keys", &["ctrl+shift+space"], Nothing, A::Hints),
+        command("copy-mode", "Select text with the keys", &["ctrl+shift+x"], Nothing, A::CopyMode),
+        command("previous-command", "Go to the previous command", &["alt+pageup"], History, A::StepCommand(true)),
+        command("next-command", "Go to the next command", &["alt+pagedown"], History, A::StepCommand(false)),
+        command("copy-output", "Copy what the last command printed", &["ctrl+shift+alt+c"], Nothing, A::CopyOutput),
+        command("open-history", "Show everything in a pager", &["ctrl+shift+h"], Nothing, A::OpenHistory),
+        command("clear", "Clear the screen and the history", &["ctrl+shift+k"], Terminal, A::Clear),
+        command("page-up", "Scroll back a page", &["shift+pageup"], History, A::Scroll(Way::Up)),
+        command("page-down", "Scroll forward a page", &["shift+pagedown"], History, A::Scroll(Way::Down)),
+        command("top", "Go to the beginning of the history", &["shift+home"], History, A::Scroll(Way::Left)),
+        command("bottom", "Go to the end", &["shift+end"], History, A::Scroll(Way::Right)),
+        command("larger-text", "Larger text", &["ctrl++", "ctrl+="], Nothing, A::Zoom(1)),
+        command("smaller-text", "Smaller text", &["ctrl+-"], Nothing, A::Zoom(-1)),
+        command("normal-text", "Normal text size", &["ctrl+0"], Nothing, A::Zoom(0)),
+        command("explain", "Explain the selection or the last error", &["ctrl+shift+e"], Agent, A::Explain),
+        command("explain-screen", "Explain what is on the screen", &[], Agent, A::ExplainScreen),
+        command("agent", "The agent", &["ctrl+shift+a"], Agent, A::ToggleAgent),
+        command("new-conversation", "New conversation with the agent", &[], Agent, A::NewConversation),
+        command("commands", "All commands", &["ctrl+shift+p"], Nothing, A::Palette),
+        command("full-screen", "Full screen", &["f11"], Nothing, A::Fullscreen),
+        command("settings", "Settings", &["ctrl+,"], Nothing, A::Settings),
+        command("menu", "The main menu", &[], Nothing, A::Menu(MenuKind::Main)),
+        command("help", "Keyboard shortcuts", &[], Nothing, A::Help),
     ]
 };
 
 impl Command {
     pub fn label(&self) -> &'static str {
-        tr(self.sv, self.en)
+        tr(self.says)
     }
 
-    /// In both languages, for those who look for the other one.
+    /// In English too, for those who look for that.
     pub fn words(&self) -> [&'static str; 3] {
-        [self.label(), if self.label() == self.sv { self.en } else { self.sv }, self.name]
+        [self.label(), self.says, self.name]
     }
 }
 
@@ -234,11 +233,11 @@ impl Keys {
             all.extend(c.keys.iter().filter_map(|k| Some((Chord::parse(k)?, i))));
         }
         for (keys, name) in wanted {
-            let chord = Chord::parse(keys).ok_or_else(|| format!("[keys] {keys:?}: {}", tr("ingen tangent att använda", "not a key to use")))?;
+            let chord = Chord::parse(keys).ok_or_else(|| format!("[keys] {keys:?}: {}", tr("not a key to use")))?;
             all.retain(|(c, _)| !c.same(&chord));
             if name != "none" {
                 let i = COMMANDS.iter().position(|c| c.name == name);
-                let i = i.ok_or_else(|| format!("[keys] {name:?}: {}", tr("inget kommando heter så", "there is no such command")))?;
+                let i = i.ok_or_else(|| format!("[keys] {name:?}: {}", tr("there is no such command")))?;
                 // First: it is the one that menus show.
                 all.insert(0, (chord, i));
             }
@@ -374,7 +373,7 @@ mod tests {
     #[test]
     fn looking_for_a_command() {
         let best = |typed: &str| {
-            let score = |c: &&Command| fits(typed, c.en);
+            let score = |c: &&Command| fits(typed, c.says);
             COMMANDS.iter().rev().filter(|c| score(c).is_some()).max_by_key(score).map(|c| c.name)
         };
         assert_eq!(best("sear"), Some("search"));

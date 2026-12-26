@@ -42,7 +42,7 @@ use std::{path::PathBuf, process::exit};
 use winit::event_loop::EventLoop;
 
 use app::{App, Options, UserEvent};
-use words::sv;
+use words::tr;
 
 const HELP: &str = "ai-terminal [--working-directory DIR] [-e COMMAND [ARGUMENTS...]]
 
@@ -54,17 +54,6 @@ const HELP: &str = "ai-terminal [--working-directory DIR] [-e COMMAND [ARGUMENTS
   --help
 
 Settings: ~/.config/ai-terminal/config.toml";
-
-const HELP_SV: &str = "ai-terminal [--working-directory KATALOG] [-e KOMMANDO [ARGUMENT...]]
-
-  -e, --                       kör ett kommando i stället för skalet; resten är dess eget
-  --working-directory KATALOG  börja där
-  --check [FRÅGA]              prova förbindelsen med AI-agenten, och fråga den något
-  --keys                       alla kommandon och deras tangenter, för [keys] i inställningarna
-  --version
-  --help
-
-Inställningar: ~/.config/ai-terminal/config.toml";
 
 fn options() -> Options {
     let mut out = Options::default();
@@ -94,7 +83,7 @@ fn options() -> Options {
                 exit(0);
             }
             "--help" | "-h" => {
-                println!("{}", if sv() { HELP_SV } else { HELP });
+                println!("{}", tr(HELP));
                 exit(0);
             }
             other => match other.strip_prefix("--working-directory=") {
@@ -107,7 +96,7 @@ fn options() -> Options {
 }
 
 fn wrong(arg: &str) -> ! {
-    eprintln!("ai-terminal: {arg}?\n\n{}", if sv() { HELP_SV } else { HELP });
+    eprintln!("ai-terminal: {arg}?\n\n{}", tr(HELP));
     exit(2);
 }
 

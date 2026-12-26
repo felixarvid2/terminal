@@ -14,7 +14,7 @@ use crate::{
     text::Span,
     theme,
     ui::{Action, NORMAL, SMALL, Ui},
-    words::{sv, tr},
+    words::{fill, tr},
 };
 
 const SHOWN: usize = 11;
@@ -72,7 +72,7 @@ impl App {
             .collect();
         if self.tabs.len() > 1 {
             for t in &self.tabs {
-                let label = if sv() { format!("Flik: {}", t.title()) } else { format!("Tab: {}", t.title()) };
+                let label = fill("Tab: {name}", &[("name", &t.title())]);
                 rows.extend(keys::fits(typed, &label).map(|score| (score, Row { label, keys: String::new(), action: Action::Tab(t.id) })));
             }
         }
@@ -145,7 +145,7 @@ impl Palette {
         let left = icon.right() + ui.s(6.0);
         let at = Rect::new(left, (bounds.y + (head - line) / 2.0).round(), bounds.right() - 2.0 * pad - left, line);
         ui.hit(Rect { y: bounds.y, h: head, ..at }, Action::PaletteField);
-        let hint = if self.rename.is_some() { tr("Flikens namn", "The tab's name") } else { tr("Vad vill du göra?", "What do you want to do?") };
+        let hint = if self.rename.is_some() { tr("The tab's name") } else { tr("What do you want to do?") };
         self.cursor_at = self.field.draw(ui, at, true, blink, hint);
         if self.rename.is_some() {
             return;
@@ -156,7 +156,7 @@ impl Palette {
         let mut y = bounds.y + head + pad / 2.0;
         if self.rows.is_empty() {
             let r = Rect::new(bounds.x + 2.0 * pad, y, w - 4.0 * pad, row);
-            ui.label(r, 0.0, NORMAL, Span::new(tr("Inget kommando heter så.", "There is no such command."), theme::now().dim));
+            ui.label(r, 0.0, NORMAL, Span::new(tr("There is no such command."), theme::now().dim));
         }
         // The marked one is always seen.
         let first = (self.marked + 1).saturating_sub(shown);

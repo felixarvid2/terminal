@@ -323,7 +323,7 @@ impl App {
     pub fn reopen(&mut self) {
         match self.closed.pop() {
             Some(c) => self.open_tab(c.launch, c.cwd, c.name),
-            None => self.say(tr("Ingen flik har stängts.", "No tab has been closed.")),
+            None => self.say(tr("No tab has been closed.")),
         }
     }
 
@@ -335,7 +335,7 @@ impl App {
         let launch = &pane.session.launch;
         let launch = if launch.program == "distrobox" { launch.clone() } else { self.shell() };
         if (if beside { r.w } else { r.h }) < self.px(if beside { 160.0 } else { 90.0 }) {
-            return self.say(tr("Rutan är för liten för att delas.", "The pane is too small to be split."));
+            return self.say(tr("The pane is too small to be split."));
         }
         let cwd = self.cwd();
         let half = if beside { Rect { w: r.w / 2.0, ..r } } else { Rect { h: r.h / 2.0, ..r } };

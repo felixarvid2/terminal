@@ -198,7 +198,7 @@ pub fn path() -> Option<PathBuf> {
 /// A theme of the user's own.
 pub fn theme_file(name: &str) -> Result<ThemeFile, String> {
     if name.is_empty() || name.starts_with('.') || name.contains('/') {
-        return Err(tr("det är inget namn på en fil i themes/", "that is not the name of a file in themes/").into());
+        return Err(tr("that is not the name of a file in themes/").into());
     }
     let path = path().ok_or("$HOME?")?.with_file_name("themes").join(format!("{name}.toml"));
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -217,8 +217,7 @@ pub fn load() -> (Config, Option<String>) {
             Ok(c) => (c, None),
             Err(e) => (
                 Config::default(),
-                Some(format!("{} {e}", tr("Fel i config.toml, så standardinställningarna gäller.",
-                                          "Error in config.toml, so the defaults are used."))),
+                Some(format!("{} {e}", tr("Error in config.toml, so the defaults are used."))),
             ),
         },
     }
@@ -289,14 +288,14 @@ fn parse(text: &str) -> Result<Config, String> {
 
 fn said(e: &toml::de::Error, text: &str) -> String {
     match e.span().map(|s| text[..s.start].matches('\n').count() + 1) {
-        Some(n) => format!("{} {n}: {}", tr("Rad", "Line"), e.message()),
+        Some(n) => format!("{} {n}: {}", tr("Line"), e.message()),
         None => e.message().to_string(),
     }
 }
 
 fn check(colors: &[&Option<String>], palette: &[String]) -> Result<(), String> {
     if !matches!(palette.len(), 0 | 16) {
-        return Err(format!("palette: 16, {} {}", tr("inte", "not"), palette.len()));
+        return Err(format!("palette: 16, {} {}", tr("not"), palette.len()));
     }
     match colors.iter().copied().flatten().chain(palette).find(|c| crate::theme::hex(c).is_none()) {
         Some(color) => Err(format!("{color:?}: #rrggbb")),

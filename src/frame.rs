@@ -16,7 +16,7 @@ use crate::{
     theme::{self, Rgba},
     ui::{Action, Look, MenuKind, NORMAL, SMALL, Ui},
     view,
-    words::{sv, tr},
+    words::{fill, tr},
 };
 
 const CONTROL: f32 = 34.0;
@@ -106,7 +106,7 @@ impl App {
 
         let overview = matches!(self.overlay, Overlay::Overview(_));
         let title = match self.tab() {
-            _ if overview => tr("Flikar", "Tabs").to_string(),
+            _ if overview => tr("Tabs").to_string(),
             Some(t) => t.title(),
             None => String::new(),
         };
@@ -392,7 +392,7 @@ impl App {
         let line = s.field.fit(&mut ui.text.fonts, NORMAL * ui.scale, 0.0);
         s.field_at = Rect::new(left, (bounds.y + (h - line) / 2.0).round(), x - left - ui.s(4.0), line);
         ui.hit(Rect { y: bounds.y, h, ..s.field_at }, Action::SearchField);
-        s.cursor_at = s.field.draw(ui, s.field_at, focused, blink, tr("Sök i terminalen", "Search the terminal"));
+        s.cursor_at = s.field.draw(ui, s.field_at, focused, blink, tr("Search the terminal"));
     }
 
     /// "make avslutades med kod 2 · Förklara". Nothing has been sent.
@@ -400,11 +400,11 @@ impl App {
         let Some(pane) = self.pane().filter(|p| p.offer) else { return };
         let Some(f) = pane.ran.back() else { return };
         let status = f.status.unwrap_or_default();
-        let mut text = if sv() { format!("{} avslutades med kod {status}", f.title()) } else { format!("{} ended with status {status}", f.title()) };
+        let mut text = fill("{name} ended with status {status}", &[("name", &f.title()), ("status", &status)]);
         if pane.took.as_secs() >= 5 {
             text += &format!(" ({})", commands::how_long(pane.took));
         }
-        let label = tr("Förklara", "Explain");
+        let label = tr("Explain");
         let (pad, gap, h) = (ui.s(10.0), ui.s(8.0), ui.s(42.0));
         let (icon, close) = (ui.s(18.0), ui.s(26.0));
         let button = ui.button_width(label);
@@ -573,7 +573,7 @@ impl App {
         let gap = ui.s(10.0);
         let bw = ((inner - gap) / 2.0).round();
         let y = bounds.bottom() - pad - bh;
-        ui.button(Rect::new(bounds.x + pad, y, bw, bh), tr("Avbryt", "Cancel"), Look::Plain, Action::CloseOverlay);
+        ui.button(Rect::new(bounds.x + pad, y, bw, bh), tr("Cancel"), Look::Plain, Action::CloseOverlay);
         ui.button(Rect::new(bounds.x + pad + bw + gap, y, bw, bh), go, Look::Danger, Action::Confirm);
     }
 
@@ -581,28 +581,28 @@ impl App {
         self.shade(ui, Action::CloseOverlay);
         let k = |names: &[&str]| self.keys.show_all(names);
         let mut rows = vec![
-            (k(&["commands"]), tr("Alla kommandon, att söka bland", "All commands, to search among")),
-            (k(&["explain"]), tr("Förklara: det markerade, senaste felet eller skärmen", "Explain: the selection, the last error or the screen")),
-            (k(&["agent"]), tr("Agenten", "The agent")),
-            (k(&["new-tab", "new-window"]), tr("Ny flik / nytt fönster", "New tab / new window")),
-            (k(&["split-right", "split-down"]), tr("Dela: ny ruta till höger / under", "Split: new pane to the right / below")),
-            (k(&["pane-left", "pane-right", "pane-up", "pane-down"]), tr("Gå mellan rutorna (med Alt: flytta kanten)", "Go between the panes (with Alt: move the edge)")),
-            (k(&["zoom-pane"]), tr("Visa bara en ruta, eller alla", "Show only one pane, or all")),
-            (k(&["close", "close-window"]), tr("Stäng rutan eller fliken / fönstret", "Close the pane or tab / the window")),
-            (k(&["reopen-tab"]), tr("Öppna en stängd flik igen", "Reopen a closed tab")),
-            (k(&["previous-tab", "next-tab"]), tr("Föregående / nästa flik", "Previous / next tab")),
-            (k(&["overview"]), tr("Översikt över flikarna", "Overview of the tabs")),
-            (k(&["copy", "paste"]), tr("Kopiera / klistra in", "Copy / paste")),
-            (k(&["copy-output"]), tr("Kopiera det senaste kommandots utskrift", "Copy what the last command printed")),
-            (k(&["previous-command", "next-command"]), tr("Föregående / nästa kommando", "Previous / next command")),
-            (k(&["page-up", "page-down"]), tr("Bläddra bakåt / framåt", "Scroll back / forward")),
-            (k(&["search"]), tr("Sök", "Search")),
-            (k(&["copy-mode"]), tr("Markera text med tangenterna", "Select text with the keys")),
-            (k(&["hints"]), tr("Välj en länk, sökväg eller hash med tangenterna", "Pick a link, path or hash with the keys")),
-            (k(&["larger-text", "smaller-text", "normal-text"]), tr("Textens storlek", "Size of the text")),
-            (tr("Ctrl+klick", "Ctrl+click").into(), tr("Öppna en länk", "Open a link")),
-            (tr("Alt+klick / dra", "Alt+click / drag").into(), tr("Flytta markören på kommandoraden / markera ett block", "Move the cursor on the command line / select a block")),
-            (tr("Shift+mus", "Shift+mouse").into(), tr("Markera när ett program använder musen", "Select when a program uses the mouse")),
+            (k(&["commands"]), tr("All commands, to search among")),
+            (k(&["explain"]), tr("Explain: the selection, the last error or the screen")),
+            (k(&["agent"]), tr("The agent")),
+            (k(&["new-tab", "new-window"]), tr("New tab / new window")),
+            (k(&["split-right", "split-down"]), tr("Split: new pane to the right / below")),
+            (k(&["pane-left", "pane-right", "pane-up", "pane-down"]), tr("Go between the panes (with Alt: move the edge)")),
+            (k(&["zoom-pane"]), tr("Show only one pane, or all")),
+            (k(&["close", "close-window"]), tr("Close the pane or tab / the window")),
+            (k(&["reopen-tab"]), tr("Reopen a closed tab")),
+            (k(&["previous-tab", "next-tab"]), tr("Previous / next tab")),
+            (k(&["overview"]), tr("Overview of the tabs")),
+            (k(&["copy", "paste"]), tr("Copy / paste")),
+            (k(&["copy-output"]), tr("Copy what the last command printed")),
+            (k(&["previous-command", "next-command"]), tr("Previous / next command")),
+            (k(&["page-up", "page-down"]), tr("Scroll back / forward")),
+            (k(&["search"]), tr("Search")),
+            (k(&["copy-mode"]), tr("Select text with the keys")),
+            (k(&["hints"]), tr("Pick a link, path or hash with the keys")),
+            (k(&["larger-text", "smaller-text", "normal-text"]), tr("Size of the text")),
+            (tr("Ctrl+click").into(), tr("Open a link")),
+            (tr("Alt+click / drag").into(), tr("Move the cursor on the command line / select a block")),
+            (tr("Shift+mouse").into(), tr("Select when a program uses the mouse")),
         ];
         rows.retain(|(keys, _)| !keys.is_empty());
         let r = self.window_rect();
@@ -612,7 +612,7 @@ impl App {
         let bounds = Rect::new((r.w - w) / 2.0, ((r.h - h) / 2.0).max(ui.s(8.0)), w, h).round();
         ui.popup(bounds);
         let inner = bounds.inset(pad, pad);
-        ui.label(Rect { h: ui.s(26.0), ..inner }, 0.0, 17.0, Span::new(tr("Kortkommandon", "Keyboard shortcuts"), theme::now().title).weight(700));
+        ui.label(Rect { h: ui.s(26.0), ..inner }, 0.0, 17.0, Span::new(tr("Keyboard shortcuts"), theme::now().title).weight(700));
         let mut y = inner.y + ui.s(36.0);
         let left = ui.s(196.0);
         for (keys, what) in rows {
