@@ -2,6 +2,7 @@
 //! of its own.
 
 use std::{
+    collections::VecDeque,
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -31,7 +32,8 @@ pub struct Pane {
     pub id: u64,
     pub session: Session,
     pub title: Option<String>,
-    pub last: Option<Finished>,
+    /// The commands that have ended, the last one last.
+    pub ran: VecDeque<Finished>,
     /// The last command failed, and nobody has said no to an explanation.
     pub offer: bool,
     /// Since when a command has been running.
@@ -212,7 +214,7 @@ impl App {
                     id,
                     session,
                     title: None,
-                    last: None,
+                    ran: VecDeque::new(),
                     offer: false,
                     running: None,
                     took: Duration::ZERO,
@@ -395,7 +397,7 @@ impl App {
             s.index = Default::default();
             s.index.look_for(&s.field.text(), s.expression);
         }
-        self.panel.attach = None;
+        self.panel.forget_commands();
         self.update_title();
         self.redraw();
     }

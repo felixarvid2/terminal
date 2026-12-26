@@ -187,6 +187,38 @@ pub struct Layout {
     glyphs: Vec<(CacheKey, f32, f32, Rgba)>,
     pub w: f32,
     pub h: f32,
+    /// For what is wrapped, so that it can be marked: the text, and where it
+    /// ended up.
+    pub text: String,
+    rows: Vec<Row>,
+}
+
+struct Row {
+    top: f32,
+    h: f32,
+    /// Where an empty row is in the text.
+    at: usize,
+    /// From one x to another, and what part of the text that is.
+    parts: Vec<(f32, f32, usize, usize)>,
+}
+
+impl Layout {
+    /// The place in the text that is nearest.
+    pub fn at(&self, x: f32, y: f32) -> usize {
+        let Some(row) = self.rows.iter().rfind(|r| r.top <= y).or(self.rows.first()) else { return 0 };
+        let next = row.parts.iter().find(|(a, b, ..)| x < (a + b) / 2.0);
+        next.map(|p| p.2).or(row.parts.last().map(|p| p.3)).unwrap_or(row.at)
+    }
+
+    /// What a part of the text covers.
+    pub fn covers(&self, from: usize, to: usize) -> impl Iterator<Item = Rect> {
+        self.rows.iter().filter_map(move |r| {
+            let mut parts = r.parts.iter().filter(|p| p.3 > from && p.2 < to);
+            let (a, b, ..) = *parts.next()?;
+            let (a, b) = parts.fold((a, b), |(a, b), p| (a.min(p.0), b.max(p.1)));
+            Some(Rect::new(a, r.top, b - a, r.h))
+        })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -570,8 +602,24 @@ impl Text {
             return l.clone();
         }
         let buffer = self.buffer(spans, size, line_height, fit);
-        let mut out = Layout { glyphs: Vec::new(), w: 0.0, h: 0.0 };
+        let mut out = Layout { glyphs: Vec::new(), w: 0.0, h: 0.0, text: String::new(), rows: Vec::new() };
+        // Where each line begins in the text.
+        let mut starts = Vec::new();
+        if matches!(fit, Fit::Wrap(_)) {
+            // The last one has an ending too, whether it was there or not.
+            let mut ending = "";
+            for line in &buffer.lines {
+                out.text.push_str(ending);
+                starts.push(out.text.len());
+                out.text.push_str(line.text());
+                ending = line.ending().as_str();
+            }
+        }
         for run in buffer.layout_runs() {
+            if let Some(at) = starts.get(run.line_i) {
+                let parts = run.glyphs.iter().map(|g| (g.x, g.x + g.w, at + g.start, at + g.end)).collect();
+                out.rows.push(Row { top: run.line_top, h: run.line_height, at: *at, parts });
+            }
             out.w = out.w.max(run.line_w);
             out.h = out.h.max(run.line_top + run.line_height);
             for g in run.glyphs {

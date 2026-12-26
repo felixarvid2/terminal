@@ -153,6 +153,8 @@ enum Drag {
     Panel(f32),
     Scrollbar(f32),
     Field,
+    /// In the agent's answers.
+    Transcript,
     SearchField,
 }
 
@@ -240,6 +242,8 @@ const BEAT: Duration = Duration::from_millis(400);
 const TOAST: Duration = Duration::from_secs(5);
 const FRAME: Duration = Duration::from_millis(6);
 const AUTOSCROLL: Duration = Duration::from_millis(40);
+/// Commands that each terminal remembers, for questions about them.
+const REMEMBERED: usize = 20;
 
 /// What can be done while the program connects to the screen.
 pub struct Early {
@@ -834,16 +838,23 @@ impl App {
             Action::Stop => self.agent.stop(),
             Action::NewConversation => {
                 self.agent.new_conversation();
-                self.panel.attach = None;
+                self.panel.forget_commands();
+                self.panel.unmark();
                 self.panel.scroll = 0.0;
                 self.focus(Focus::Panel);
             }
-            Action::ShowSent(i) => self.agent.toggle(i),
-            Action::Attach => {
-                if let Some(f) = self.pane().and_then(|t| t.last.as_ref()) {
-                    self.panel.attach = Some(!self.panel.attach.unwrap_or(f.failed()));
+            Action::ShowSent(i) => {
+                self.agent.toggle(i);
+                self.panel.unmark();
+            }
+            Action::Attach(id) => {
+                if let Some(t) = self.tabs.get(self.active) {
+                    self.panel.attach(id, &t.pane().ran);
                 }
             }
+            Action::MoreCommands => self.panel.show_more(),
+            Action::Review => self.review(),
+            Action::StopReview => self.panel.stop_review(),
             Action::Insert(command) => self.insert(&command),
             Action::Answer(choice) => {
                 // It came up under the mouse a moment ago: that click was
@@ -896,12 +907,37 @@ impl App {
         let Some(tab) = self.pane() else { return };
         let place = self.place();
         let marked = tab.session.term.lock().selection_to_string().filter(|t| !t.trim().is_empty());
-        let question = match (marked, tab.last.as_ref().filter(|f| f.failed())) {
+        let question = match (marked, tab.ran.back().filter(|f| f.failed())) {
             (Some(text), _) if !screen => question::explain_text(&text, true, &place),
             (_, Some(f)) if !screen => question::explain(f, &place),
             _ => question::explain_text(&view::screen_text(&*tab.session.term.lock()), false, &place),
         };
-        self.ask(question);
+        if self.config.agent.review {
+            self.open_panel();
+            self.look_over(question);
+        } else {
+            self.ask(question);
+        }
+    }
+
+    fn own_question(&self) -> Question {
+        let none = Default::default();
+        let ran = self.pane().map_or(&none, |t| &t.ran);
+        question::own(&self.panel.field.text(), &self.panel.attached(ran), &self.place())
+    }
+
+    /// The question in the field with all that goes along, to change before
+    /// it is sent.
+    fn review(&mut self) {
+        if self.panel.review.is_none() && !self.panel.field.text().trim().is_empty() {
+            self.look_over(self.own_question());
+        }
+    }
+
+    fn look_over(&mut self, question: Question) {
+        if self.panel.open && let Some(q) = self.agent.redacted(question) {
+            self.panel.start_review(q);
+        }
     }
 
     fn ask(&mut self, question: Question) -> bool {
@@ -914,9 +950,7 @@ impl App {
             return false;
         }
         self.agent.ask(question);
-        self.panel.scroll = 0.0;
-        // The conversation has the last command now.
-        self.panel.attach = Some(false);
+        self.panel.asked();
         if let Some(pane) = self.pane_mut() {
             pane.offer = false;
         }
@@ -928,10 +962,13 @@ impl App {
         if text.trim().is_empty() {
             return;
         }
-        let last = self.pane().and_then(|t| t.last.as_ref());
-        let question = question::own(&text, self.panel.attached(last), &self.place());
+        let question = match self.panel.reviewed() {
+            Some(q) => q,
+            None if self.config.agent.review => return self.review(),
+            None => self.own_question(),
+        };
         if self.ask(question) {
-            self.panel.field.set("");
+            self.panel.sent();
         }
     }
 
@@ -963,7 +1000,7 @@ impl App {
 
     pub fn copy(&mut self) {
         let text = match self.focus {
-            Focus::Panel => self.panel.field.marked(),
+            Focus::Panel => self.panel.field.marked().or_else(|| self.panel.marked()),
             Focus::Search => self.search.as_ref().and_then(|s| s.field.marked()),
             Focus::Terminal => None,
         };
@@ -977,6 +1014,10 @@ impl App {
     /// button, and on the clipboard too unless the user has turned that off.
     pub fn selected(&mut self) {
         let text = self.pane().and_then(|t| t.session.term.lock().selection_to_string());
+        self.marked(text);
+    }
+
+    fn marked(&mut self, text: Option<String>) {
         if let (Some(text), Some(c)) = (text, &mut self.clipboard) {
             // Marking an empty place must not cost what was copied before.
             if self.config.terminal.copy_on_select && !text.trim().is_empty() {
@@ -1125,8 +1166,11 @@ impl App {
             Focus::Panel => {
                 match event.logical_key {
                     Key::Named(NamedKey::Enter) if self.mods.shift_key() => self.panel.field.insert("\n"),
+                    Key::Named(NamedKey::Enter) if self.mods.control_key() => self.review(),
                     Key::Named(NamedKey::Enter) => self.send(),
+                    Key::Named(NamedKey::Escape) if self.panel.review.is_some() => self.panel.stop_review(),
                     Key::Named(NamedKey::Escape) => self.focus(Focus::Terminal),
+                    Key::Character(ref c) if self.mods.control_key() && c.eq_ignore_ascii_case("c") && self.panel.field.marked().is_none() => self.copy(),
                     Key::Named(NamedKey::PageUp) => self.panel.scroll_by(300.0),
                     Key::Named(NamedKey::PageDown) => self.panel.scroll_by(-300.0),
                     _ => drop(self.panel.field.key(fonts, &event, self.mods, clipboard)),
@@ -1372,6 +1416,10 @@ impl App {
                 self.win.iter_mut().for_each(|w| self.panel.field.drag(&mut w.text.fonts, x - at.x, y - at.y));
                 self.redraw();
             }
+            Drag::Transcript => {
+                self.panel.drag(x, y);
+                self.redraw();
+            }
             Drag::SearchField => {
                 if let (Some(w), Some(s)) = (&mut self.win, &mut self.search) {
                     s.field.drag(&mut w.text.fonts, x - s.field_at.x, y - s.field_at.y);
@@ -1443,6 +1491,7 @@ impl App {
             (_, Action::Terminal(_)) if self.link.is_some() => CursorIcon::Pointer,
             (_, Action::Terminal(_)) if self.hovered_pane().is_some_and(|p| !self.program_has_mouse(p)) => CursorIcon::Text,
             (_, Action::Field | Action::SearchField | Action::PaletteField) => CursorIcon::Text,
+            (_, Action::Transcript) if self.mouse.is_some_and(|(x, y)| self.panel.over_text(x, y)) => CursorIcon::Text,
             _ => CursorIcon::Default,
         };
         win.window.set_cursor(icon);
@@ -1528,8 +1577,14 @@ impl App {
                 self.drag = Drag::Scrollbar(grab);
                 self.drag_scrollbar(y - grab);
             }
+            (MouseButton::Left, Action::Transcript) => {
+                self.focus(Focus::Panel);
+                self.panel.press(x, y, clicks);
+                self.drag = Drag::Transcript;
+            }
             (MouseButton::Left, Action::Field) => {
                 self.focus(Focus::Panel);
+                self.panel.unmark();
                 let at = self.panel.field_at;
                 self.win.iter_mut().for_each(|w| self.panel.field.press(&mut w.text.fonts, x - at.x, y - at.y, clicks));
                 self.drag = Drag::Field;
@@ -1626,6 +1681,10 @@ impl App {
                 self.clicked_in_prompt();
                 self.selected();
             }
+            Drag::Transcript => {
+                let text = self.panel.marked();
+                self.marked(text);
+            }
             Drag::Report(n) => self.pane().into_iter().for_each(|p| self.report(p, n, MouseKind::Release)),
             _ => {}
         }
@@ -1638,6 +1697,9 @@ impl App {
             MouseScrollDelta::PixelDelta(p) => p.y as f32 / cell,
         };
         let action = self.action_at_mouse();
+        if action == Action::Field && self.panel.field.scroll_by(lines * cell) {
+            return self.redraw();
+        }
         if matches!(action, Action::Transcript | Action::Insert(_) | Action::CopyText(_) | Action::ShowSent(_) | Action::Answer(_) | Action::Explain | Action::ExplainScreen)
             && matches!(self.overlay, Overlay::None)
         {
@@ -1733,7 +1795,7 @@ impl App {
                 tab.offer = false;
                 self.redraw();
             }
-            SessionEvent::CommandEnded(finished) => {
+            SessionEvent::CommandEnded(mut finished) => {
                 let took = tab.running.take().map_or(Duration::ZERO, |t| t.elapsed());
                 (tab.took, tab.progress) = (took, None);
                 tab.offer = offers && finished.failed();
@@ -1742,11 +1804,15 @@ impl App {
                     self.notify_finished(&finished, took);
                 }
                 let Some(tab) = self.find_mut(id) else { return };
-                tab.last = Some(finished);
+                finished.id = tab.ran.back().map_or(1, |f| f.id + 1);
+                if tab.ran.len() == REMEMBERED {
+                    tab.ran.pop_front();
+                }
+                tab.ran.push_back(finished);
                 // It may have been cd.
                 self.to_save = true;
                 if active {
-                    self.panel.attach = None;
+                    self.panel.command_ended();
                 }
                 self.redraw();
             }

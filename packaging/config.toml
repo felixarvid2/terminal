@@ -60,6 +60,8 @@
 #enabled = true
 # Erbjud en förklaring när ett kommando misslyckas. Inget skickas förrän du ber om det.
 #offer_help = true
+# Visa allt som är på väg att skickas, så att du kan ändra det först.
+#review = false
 #panel_width = 400.0
 
 [colors]

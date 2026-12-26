@@ -95,6 +95,8 @@ pub struct AgentConfig {
     /// Offer an explanation when a command fails. Nothing is sent until you
     /// ask for it.
     pub offer_help: bool,
+    /// Show every question, with all that goes along, before it is sent.
+    pub review: bool,
     pub panel_width: f32,
 }
 
@@ -181,7 +183,7 @@ impl Default for Gpu {
 
 impl Default for AgentConfig {
     fn default() -> Self {
-        Self { enabled: true, offer_help: true, panel_width: 400.0 }
+        Self { enabled: true, offer_help: true, review: false, panel_width: 400.0 }
     }
 }
 

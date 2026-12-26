@@ -398,7 +398,7 @@ impl App {
     /// "make avslutades med kod 2 · Förklara". Nothing has been sent.
     fn offer(&self, ui: &mut Ui, r: Rect) {
         let Some(pane) = self.pane().filter(|p| p.offer) else { return };
-        let Some(f) = &pane.last else { return };
+        let Some(f) = pane.ran.back() else { return };
         let status = f.status.unwrap_or_default();
         let mut text = if sv() { format!("{} avslutades med kod {status}", f.title()) } else { format!("{} ended with status {status}", f.title()) };
         if pane.took.as_secs() >= 5 {
@@ -426,9 +426,10 @@ impl App {
 
     fn agent_panel(&mut self, ui: &mut Ui) {
         let Some(r) = self.panel_rect() else { return };
+        let none = Default::default();
         let cx = Context {
             agent: &self.agent,
-            last: self.tabs.get(self.active).and_then(|t| t.pane().last.as_ref()),
+            ran: self.tabs.get(self.active).map_or(&none, |t| &t.pane().ran),
             focused: self.focus == Focus::Panel && self.focused,
             cursor_on: self.blink_on(),
             beat: self.beat(),

@@ -86,22 +86,31 @@ impl Agent {
         self.ask_with(q, endpoint::redactor());
     }
 
-    fn ask_with(&mut self, q: Question, redactor: Result<redact::Redactor, String>) {
-        if self.busy() {
-            return;
-        }
-        let redactor = match redactor {
-            Ok(r) => r,
+    /// The question as it would be sent, for the user to look at. None: the
+    /// rules cannot be read.
+    pub fn redacted(&mut self, q: Question) -> Option<Question> {
+        self.redacted_with(q, endpoint::redactor())
+    }
+
+    fn redacted_with(&mut self, q: Question, redactor: Result<redact::Redactor, String>) -> Option<Question> {
+        match redactor {
+            Ok(r) => Some(Question { shown: r.redact(&q.shown), sent: r.redact(&q.sent) }),
             Err(e) => {
                 self.entries.push(Entry::Problem(format!(
                     "{} {e}",
                     tr("Inget skickades: sekretessreglerna går inte att läsa.",
                        "Nothing was sent: the privacy rules cannot be read.")
                 )));
-                return;
+                None
             }
-        };
-        let (shown, sent) = (redactor.redact(&q.shown), redactor.redact(&q.sent));
+        }
+    }
+
+    fn ask_with(&mut self, q: Question, redactor: Result<redact::Redactor, String>) {
+        if self.busy() {
+            return;
+        }
+        let Some(Question { shown, sent }) = self.redacted_with(q, redactor) else { return };
         self.entries.push(Entry::You { shown, sent: sent.clone(), open: false });
         match &self.status {
             Status::Idle => {
@@ -133,8 +142,9 @@ impl Agent {
         self.waiting = None;
         if matches!(self.status, Status::Idle | Status::Working) {
             self.status = Status::Connecting;
-            self.command(Command::NewSession);
         }
+        // Without a connection too: the old one is not to be opened again.
+        self.command(Command::NewSession);
     }
 
     pub fn answer(&mut self, choice: Choice) {
@@ -156,11 +166,14 @@ impl Agent {
 
     pub fn on_event(&mut self, event: Event) {
         match event {
-            Event::SessionStarted { reconnected } => {
+            Event::SessionStarted { reconnected, remembers } => {
                 if reconnected && !self.entries.is_empty() {
-                    self.entries.push(Entry::Note(tr(
-                        "Ansluten igen, i ett nytt samtal: agenten minns inte det som står ovanför.",
-                        "Connected again, in a new conversation: the agent does not remember what is above.").into()));
+                    self.entries.push(Entry::Note(if remembers {
+                        tr("Ansluten igen. Samtalet fortsätter där det var.", "Connected again. The conversation goes on where it was.")
+                    } else {
+                        tr("Ansluten igen, i ett nytt samtal: agenten minns inte det som står ovanför.",
+                           "Connected again, in a new conversation: the agent does not remember what is above.")
+                    }.into()));
                 }
                 match self.waiting.take() {
                     Some(prompt) => {
@@ -250,7 +263,7 @@ mod tests {
         let (mut a, mut rx) = agent();
         ask(&mut a, "varför? password=hunter2");
         assert!(rx.try_recv().is_err());
-        a.on_event(Event::SessionStarted { reconnected: false });
+        a.on_event(Event::SessionStarted { reconnected: false, remembers: false });
         assert!(matches!(rx.try_recv(), Ok(Command::Prompt(p)) if p == "varför? password=[REDACTED]"));
         assert!(matches!(&a.entries[0], Entry::You { shown, .. } if !shown.contains("hunter2")));
         // One question at a time.
@@ -266,7 +279,7 @@ mod tests {
     #[test]
     fn nothing_is_sent_when_the_rules_cannot_be_read() {
         let (mut a, mut rx) = agent();
-        a.on_event(Event::SessionStarted { reconnected: false });
+        a.on_event(Event::SessionStarted { reconnected: false, remembers: false });
         a.ask_with(Question { shown: "x".into(), sent: "x".into() }, Err("trasig".into()));
         assert!(rx.try_recv().is_err());
         assert!(matches!(&a.entries[..], [Entry::Problem(p)] if p.contains("trasig")));
@@ -292,10 +305,29 @@ mod tests {
         let (mut a, mut rx) = agent();
         ask(&mut a, "hej");
         a.on_event(Event::Disconnected("nere".into()));
-        a.on_event(Event::SessionStarted { reconnected: false });
+        a.on_event(Event::SessionStarted { reconnected: false, remembers: false });
         assert!(rx.try_recv().is_err());
         assert!(matches!(&a.entries[1], Entry::Problem(p) if p == "nere"));
         assert_eq!(a.status, Status::Idle);
+    }
+
+    #[test]
+    fn the_conversation_goes_on_after_a_break() {
+        let (mut a, mut rx) = agent();
+        a.on_event(Event::SessionStarted { reconnected: false, remembers: false });
+        ask(&mut a, "hej");
+        a.on_event(Event::Text("Hej!".into()));
+        a.on_event(Event::TurnEnded);
+        a.on_event(Event::Disconnected("nere".into()));
+        a.on_event(Event::SessionStarted { reconnected: true, remembers: true });
+        assert!(matches!(&a.entries[..], [Entry::You { .. }, Entry::Agent(_), Entry::Note(n)] if !n.contains("minns inte") && !n.contains("not remember")));
+        // A new conversation while there is no connection: the old one is
+        // not to come back.
+        a.on_event(Event::Disconnected("nere".into()));
+        while rx.try_recv().is_ok() {}
+        a.new_conversation();
+        assert!(matches!(rx.try_recv(), Ok(Command::NewSession)));
+        assert!(matches!(a.status, Status::Disconnected(_)));
     }
 
     #[test]

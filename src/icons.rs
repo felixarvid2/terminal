@@ -22,6 +22,7 @@ pub enum Icon {
     Tool,
     ChevronDown,
     Check,
+    Eye,
 }
 
 /// Filled, or drawn with a line this wide.
@@ -58,6 +59,7 @@ impl Icon {
             Icon::Tool => ("M4 7 H20 M4 12 H20 M4 17 H13", Line(2.0)),
             Icon::ChevronDown => ("M6 9 L12 15 L18 9", Line(2.2)),
             Icon::Check => ("M5 12.5 L10 17.5 L19.5 7", Line(2.4)),
+            Icon::Eye => ("M2.5 12 C6.5 5.5 17.5 5.5 21.5 12 C17.5 18.5 6.5 18.5 2.5 12 Z M12 9.6 A2.4 2.4 0 1 0 12 14.4 A2.4 2.4 0 1 0 12 9.6 Z", Line(2.0)),
         }
     }
 

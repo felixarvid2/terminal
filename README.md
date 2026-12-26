@@ -15,8 +15,12 @@ En terminal i Rust, ritad av grafikkortet, för [AI-native LFS](https://github.c
 När ett kommando misslyckas visas *Förklara* nere i fönstret. Tryck på den, eller Ctrl+Shift+E, så får agenten kommandot, felkoden och utskriften. Är något markerat gäller frågan det i stället. Ctrl+Shift+A öppnar panelen för egna frågor.
 
 - **Inget skickas förrän du ber om det.** *Visa det som skickades* visar exakt vad agenten fick.
+- **Granska först** med Ctrl+Enter eller ögat i panelen: då ser du allt som skulle skickas och kan ändra i det. Med `review = true` under `[agent]` sker det varje gång.
+- **Välj vad som följer med.** Pilen ovanför frågan visar de senaste kommandona, och de du kryssar i skickas tillsammans.
 - **Lösenord och nycklar stryks först**, med reglerna i `[privacy]` i `/etc/ai/agent.toml` och de inbyggda. Reglerna känner igen vanliga mönster, inte alla hemligheter.
 - **Inget kommando körs av sig självt.** *Infoga* lägger förslaget på prompten, och du trycker Enter. Kommandon som till exempel tar bort filer får en varning.
+- **Markera i svaren** med musen, så kopieras texten som i terminalen.
+- **Samtalet fortsätter** om anslutningen bryts, när `goose serve` kan läsa in det igen. Annars börjar ett nytt, och det står i panelen.
 - **Verktyg godkänner du.** Vill agenten göra något själv visas vad, med *Tillåt en gång*, *Tillåt alltid* och *Neka*.
 
 Terminalen behöver veta var ett kommando börjar och slutar. Det ordnar den själv i bash, zsh och fish, utan att ändra dina filer.

@@ -17,6 +17,11 @@ use crate::{
 pub struct Field {
     editor: Editor<'static>,
     lines: bool,
+    /// How far it is scrolled, and how far it can be.
+    scroll: (f32, f32),
+    most: f32,
+    /// The cursor has moved: it is to be seen.
+    follow: bool,
     /// What an input method is about to write.
     pub preedit: String,
 }
@@ -33,7 +38,7 @@ impl Field {
         let mut buffer = Buffer::new_empty(Metrics::new(15.0, 20.0));
         buffer.set_wrap(if lines { Wrap::WordOrGlyph } else { Wrap::None });
         buffer.set_text("", &Attrs::new().family(Family::Name(UI)), Shaping::Advanced, None);
-        Self { editor: Editor::new(buffer), lines, preedit: String::new() }
+        Self { editor: Editor::new(buffer), lines, scroll: (0.0, 0.0), most: 0.0, follow: true, preedit: String::new() }
     }
 
     pub fn text(&self) -> String {
@@ -49,6 +54,18 @@ impl Field {
         self.editor.with_buffer_mut(|b| b.set_text(text, &attrs, Shaping::Advanced, None));
         self.editor.set_selection(Selection::None);
         self.editor.set_cursor(Cursor::new(0, 0));
+        self.follow = true;
+    }
+
+    pub fn unmark(&mut self) {
+        self.editor.set_selection(Selection::None);
+    }
+
+    /// Whether there was anything to scroll.
+    pub fn scroll_by(&mut self, pixels: f32) -> bool {
+        self.follow = false;
+        self.scroll.1 = (self.scroll.1 - pixels).clamp(0.0, self.most);
+        self.most > 0.0
     }
 
     pub fn select_all(&mut self) {
@@ -66,11 +83,13 @@ impl Field {
             .collect();
         self.editor.delete_selection();
         self.editor.insert_string(&text, None);
+        self.follow = true;
     }
 
     /// Enter and Escape are for the owner.
     pub fn key(&mut self, fonts: &mut FontSystem, event: &KeyEvent, mods: ModifiersState, clipboard: &mut Clipboard) -> Did {
         let (ctrl, shift) = (mods.control_key(), mods.shift_key());
+        self.follow = true;
         let mut motion = |m: Motion| {
             match (shift, self.editor.selection()) {
                 (true, Selection::None) => self.editor.set_selection(Selection::Normal(self.editor.cursor())),
@@ -154,9 +173,14 @@ impl Field {
                 .unwrap_or((0.0, 0.0))
         });
         // Whatever does not fit is scrolled so that the cursor is seen.
-        let dx = (cx + ui.s(2.0) - r.w).max(0.0);
-        let dy = (cy + line - r.h).max(0.0);
-        let (x, y) = ((r.x - dx).round(), (r.y - dy).round());
+        let height = self.editor.with_buffer(|b| b.layout_runs().map(|r| r.line_top + r.line_height).fold(line, f32::max));
+        self.most = (height - r.h).max(0.0);
+        let mut dy = self.scroll.1;
+        if self.follow {
+            dy = dy.min(cy).max(cy + line - r.h);
+        }
+        self.scroll = ((cx + ui.s(2.0) - r.w).max(0.0).round(), dy.clamp(0.0, self.most).round());
+        let (x, y) = ((r.x - self.scroll.0).round(), (r.y - self.scroll.1).round());
         ui.scene.push_clip(r);
         if self.is_empty() && self.preedit.is_empty() {
             let x = r.x + ui.s(3.0);
@@ -181,7 +205,8 @@ impl Field {
 
     /// The mouse, relative to the field's upper left corner.
     pub fn press(&mut self, fonts: &mut FontSystem, x: f32, y: f32, clicks: u8) {
-        let (x, y) = (x as i32, y as i32);
+        self.follow = true;
+        let (x, y) = ((x + self.scroll.0) as i32, (y + self.scroll.1) as i32);
         self.editor.action(fonts, match clicks {
             1 => Do::Click { x, y },
             2 => Do::DoubleClick { x, y },
@@ -190,7 +215,8 @@ impl Field {
     }
 
     pub fn drag(&mut self, fonts: &mut FontSystem, x: f32, y: f32) {
-        self.editor.action(fonts, Do::Drag { x: x as i32, y: y as i32 });
+        self.follow = true;
+        self.editor.action(fonts, Do::Drag { x: (x + self.scroll.0) as i32, y: (y + self.scroll.1) as i32 });
     }
 
     pub fn marked(&self) -> Option<String> {

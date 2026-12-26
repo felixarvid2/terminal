@@ -43,13 +43,13 @@ Till och med 0.2 gick bara färgerna i rutnätet att ändra, och program som fr�
 
 ## 0.5: Agenten
 
-Agenten glömmer samtalet när anslutningen bryts. Svaren går inte att markera med musen.
+Till och med 0.4 glömde agenten samtalet när anslutningen bröts, och svaren gick inte att markera med musen.
 
-- [ ] Markera och kopiera text i svaren
-- [ ] Fortsätt samtalet efter ett avbrott, om `goose serve` kan läsa in det igen
-- [ ] Välj flera kommandon och fråga om dem tillsammans
-- [ ] Granska och ändra frågan innan den skickas
-- [ ] Fler mönster för hemligheter, med ett test för varje
+- [x] Markera och kopiera text i svaren
+- [x] Fortsätt samtalet efter ett avbrott, om `goose serve` säger att den kan läsa in det igen. Provat med en låtsasagent, inte med en riktig
+- [x] Välj flera kommandon och fråga om dem tillsammans
+- [x] Granska och ändra frågan innan den skickas
+- [x] Fler mönster för hemligheter, med ett test för varje
 
 **Klar när** ett samtal överlever att `goose serve` startas om.
 

@@ -110,7 +110,12 @@ pub enum Action {
     Stop,
     NewConversation,
     ShowSent(usize),
-    Attach,
+    /// Send this command along, or not.
+    Attach(u64),
+    MoreCommands,
+    /// Show what would be sent before it is, or go back.
+    Review,
+    StopReview,
     Insert(String),
     Answer(Choice),
 }

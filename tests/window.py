@@ -5,10 +5,10 @@ OpenGL) and in Wayland (weston). All on displays of their own.
 
 Pictures of what went wrong are left in DIRECTORY. NAME: x11, gl, wayland.
 Needs Xvfb, xdotool, xclip, ImageMagick, weston, wl-clipboard, dbus-daemon,
-python3-dbus, python3-gi, the font Fira Code, and a Vulkan and OpenGL driver
+python3-dbus, python3-gi, websockets for Python, the font Fira Code, and a Vulkan and OpenGL driver
 (mesa's do without a card). After a wanted change of looks:
 UPDATE=1 python3 tests/window.py ... x11"""
-import os, pathlib, shutil, subprocess, sys, tempfile, threading, time, traceback
+import os, pathlib, shutil, socket, subprocess, sys, tempfile, threading, time, traceback
 
 HERE = pathlib.Path(__file__).resolve().parent
 KINDS = ["x11", "gl", "wayland"]
@@ -238,10 +238,7 @@ def follows_the_desktop(d):
     until("no dbus", (d.dir / "bus").exists)
     d.env["DBUS_SESSION_BUS_ADDRESS"] = address
     try:
-        # The system's python3 has dbus, not always the one that runs this.
-        pythons = [sys.executable, *sorted(map(str, pathlib.Path("/usr/bin").glob("python3*[0-9]")))]
-        python = next(p for p in pythons if subprocess.run([p, "-c", "import dbus, gi"], capture_output=True).returncode == 0)
-        portal = d.start([python, str(HERE / "fake_portal.py"), str(says)])
+        portal = d.start([python_with("dbus", "gi"), str(HERE / "fake_portal.py"), str(says)])
         log = d.dir / f"{pathlib.Path(portal.args[0]).name}.log"
         until("no portal", lambda: "ready" in log.read_text())
         d.configure(colors='theme = "system"\nwhen_dark = "mine"')
@@ -257,6 +254,67 @@ def follows_the_desktop(d):
         until("the theme's file is not read again", lambda: d.color(300, 300) == "#203040", 5)
     finally:
         del d.env["DBUS_SESSION_BUS_ADDRESS"]
+
+
+def the_agent(d):
+    """Marks and copies an answer, looks at a question before it is sent, and
+    goes on with the conversation when goose has been started again."""
+    log = d.dir / "goose.txt"
+    log.write_text("")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    (d.dir / "agent.toml").write_text(f"[goose]\nport = {port}\n")
+    more = {"AI_AGENT_CONFIG": str(d.dir / "agent.toml"), "AI_ACP_SECRET": "test"}
+    goose = [python_with("websockets"), str(HERE / "fake_goose.py"), "--port", str(port), "--log", str(log), "--state", str(d.dir / "goose.json")]
+    d.env |= more
+    try:
+        running = d.start(goose)
+        until("no goose", lambda: subprocess.run([d.exe, "--check"], env=d.env, capture_output=True).returncode == 0)
+        d.open()
+        d.x("key", "ctrl+shift+a")
+        time.sleep(0.3)
+        d.x("type", "--delay", 20, "forsta fragan")
+        # With all that goes along, and one word more.
+        d.x("key", "ctrl+Return")
+        time.sleep(0.3)
+        d.x("type", "--delay", 20, "Extra ")
+        d.x("key", "Return")
+        until("the question was not sent", lambda: "0 before: Extra forsta fragan" in log.read_text())
+        time.sleep(1.5)
+        d.settled()
+        # The panel is the right part, and the answer's last line of code is
+        # above its buttons: the user would drag over all of it.
+        w, h = (1000, 700) if d.wayland else (800, 500)
+        d.x("mousemove", w - 30, h - 150, "mousedown", 1)
+        for y in (h // 2, 150, 110):
+            time.sleep(0.1)
+            d.x("mousemove", w - 385, y)
+        time.sleep(0.1)
+        d.x("mouseup", 1)
+        until("the answer was not copied", lambda: "rm -rf ~/finns" in d.clipboard())
+        if "- Stavade du fel?" not in d.clipboard():
+            raise Failed(f"copied: {d.clipboard()!r}")
+
+        running.terminate()
+        running.wait(5)
+        time.sleep(0.5)
+        d.start(goose)
+        until("the session was not opened again", lambda: "load: s" in log.read_text(), 15)
+        time.sleep(0.5)
+        d.x("type", "--delay", 20, "andra fragan")
+        d.x("key", "Return")
+        # The question and the answer from before.
+        until("the conversation did not go on", lambda: "2 before: andra fragan" in log.read_text())
+    finally:
+        for k in more:
+            del d.env[k]
+
+
+def python_with(*modules):
+    """The one that runs this, or one of the system's."""
+    pythons = [sys.executable, *sorted(map(str, pathlib.Path("/usr/bin").glob("python3*[0-9]")))]
+    return next(p for p in pythons if subprocess.run([p, "-c", f"import {', '.join(modules)}"], capture_output=True).returncode == 0)
 
 
 def ligatures(d):
@@ -351,7 +409,7 @@ def crashes(d):
         raise Failed("the user was not told of the crash")
 
 
-TESTS = [looks, follows_the_desktop, ligatures, marking_copies, marking_need_not_copy, pasting, typing, crashes]
+TESTS = [looks, follows_the_desktop, the_agent, ligatures, marking_copies, marking_need_not_copy, pasting, typing, crashes]
 
 
 def main():

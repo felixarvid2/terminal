@@ -619,6 +619,7 @@ impl Worker {
                                 screen.blocks.ends(line + u64::from(cursor.column > 0), status);
                             }
                             (self.notify)(SessionEvent::CommandEnded(Finished {
+                                id: 0,
                                 command: r.command,
                                 status,
                                 output: r.capture.text(),
@@ -819,7 +820,7 @@ mod tests {
     fn programs_are_told_of_a_new_theme() {
         let Some((tab, home)) = shell("bash", (".bashrc", "PS1='test> '\n")) else { return };
         // Asks, and then waits for the change.
-        tab.session.write(&b"read -rs -t 9 -d n -p $'\\e[?996n\\e[?2031h' a; echo klar; read -rs -t 9 -d n b; echo \"${a:3} ${b:3}\"\r"[..]);
+        tab.session.write(&b"stty -echo; read -rs -t 9 -d n -p $'\\e[?996n\\e[?2031h' a; echo klar; read -rs -t 9 -d n b; echo \"${a:3} ${b:3}\"; stty echo\r"[..]);
         let mut turned = false;
         let f = tab.wait("end", |e| {
             if !turned && tab.screen().lines().any(|l| l == "klar") {
