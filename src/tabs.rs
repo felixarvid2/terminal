@@ -17,6 +17,7 @@ use crate::{
     session::{Session, Size},
     shell::Launch,
     stream::Progress,
+    theme,
     ui::Action,
     view::View,
     words::tr,
@@ -205,19 +206,22 @@ impl App {
         let notify = move |e| drop(proxy.send_event(UserEvent::Session(id, e)));
         let name = launch.name().to_string();
         match Session::start(&self.config.terminal, launch, cwd, size, self.cell(), notify) {
-            Ok(session) => Some(Pane {
-                id,
-                session,
-                title: None,
-                last: None,
-                offer: false,
-                running: None,
-                took: Duration::ZERO,
-                bell: false,
-                progress: None,
-                view: View::new(),
-                around: Default::default(),
-            }),
+            Ok(session) => {
+                session.set_light(!theme::now().dark);
+                Some(Pane {
+                    id,
+                    session,
+                    title: None,
+                    last: None,
+                    offer: false,
+                    running: None,
+                    took: Duration::ZERO,
+                    bell: false,
+                    progress: None,
+                    view: View::new(),
+                    around: Default::default(),
+                })
+            }
             Err(e) => {
                 self.say(format!("{name}: {e}"));
                 None

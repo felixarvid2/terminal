@@ -29,7 +29,7 @@ impl App {
         if matches!(self.overlay, Overlay::Overview(_)) {
             // And where the tabs were.
             let top = self.header_height();
-            ui.scene.rect(Rect { y: top, h: window.bottom() - top, ..window }, theme::TAB_BAR);
+            ui.scene.rect(Rect { y: top, h: window.bottom() - top, ..window }, theme::now().tab_bar);
         } else {
             ui.scene.rect(body, self.theme.background.alpha(opacity));
         }
@@ -55,7 +55,7 @@ impl App {
         if !self.filling() {
             let radius = self.config.window.corner_radius * ui.scale;
             let line = ui.s(1.0);
-            ui.scene.bordered(window, radius, theme::TITLE.alpha(0.0), theme::TITLE.alpha(0.1), line);
+            ui.scene.bordered(window, radius, theme::now().title.alpha(0.0), theme::now().title.alpha(0.1), line);
             self.edges(ui, window);
         }
         ui.mouse = mouse;
@@ -101,7 +101,7 @@ impl App {
         }
         let w = self.window_rect().w;
         let bar = Rect::new(0.0, 0.0, w, h);
-        ui.scene.rect(bar, theme::HEADER);
+        ui.scene.rect(bar, theme::now().title_bar);
         ui.hit(bar, Action::Titlebar);
 
         let overview = matches!(self.overlay, Overlay::Overview(_));
@@ -110,7 +110,7 @@ impl App {
             Some(t) => t.title(),
             None => String::new(),
         };
-        let color = if self.focused { theme::TITLE } else { theme::DIM };
+        let color = if self.focused { theme::now().title } else { theme::now().dim };
         let side = ui.s(if w > ui.s(620.0) { 222.0 } else { 80.0 });
         if w > ui.s(470.0) {
             ui.label(bar.inset(side, 0.0), 0.5, NORMAL, Span::new(title, color).weight(700));
@@ -126,7 +126,7 @@ impl App {
         let menu = |kind: &MenuKind| matches!(&self.overlay, Overlay::Menu(k, _) if k == kind);
         ui.icon_button(Icon::NewTab, at(ui.s(22.4)), 17.0, false, Action::NewTab);
         let line = ui.s(1.0);
-        ui.scene.rect(Rect::new(ui.s(40.0), ui.s(12.0), line, h - 2.0 * ui.s(12.0)), Rgba::new(0x2a2a3a));
+        ui.scene.rect(Rect::new(ui.s(40.0), ui.s(12.0), line, h - 2.0 * ui.s(12.0)), theme::now().separator);
         let down = Rect { x: ui.s(44.0), w: ui.s(26.0), ..at(0.0) };
         ui.icon_button(Icon::Down, down, 15.0, menu(&MenuKind::New), Action::Menu(MenuKind::New));
 
@@ -134,26 +134,26 @@ impl App {
             let r = at(w - ui.s(197.6));
             ui.icon_button(Icon::Agent, r, 18.0, self.panel.open, Action::Panel);
             if self.agent.permission.is_some() || self.agent.busy() {
-                let color = if self.agent.permission.is_some() { theme::YELLOW } else { theme::BLUE };
+                let color = if self.agent.permission.is_some() { theme::now().yellow } else { theme::now().blue };
                 ui.scene.circle(r.right() - ui.s(7.0), r.y + ui.s(7.0), 3.5 * ui.scale, color);
             }
         }
         ui.icon_button(Icon::Grid, at(w - ui.s(161.6)), 17.0, overview, Action::Overview);
         ui.icon_button(Icon::Menu, at(w - ui.s(125.6)), 18.0, menu(&MenuKind::Main), Action::Menu(MenuKind::Main));
         let y = h / 2.0;
-        let shade = |c: Rgba| if self.focused { c } else { c.mix(theme::HEADER, 0.45) };
+        let shade = |c: Rgba| if self.focused { c } else { c.mix(theme::now().title_bar, 0.45) };
         let big = if self.shape.maximized { Icon::Restore } else { Icon::Maximize };
-        ui.close_circle(w - 83.2 * ui.scale, y, shade(theme::YELLOW), Icon::Minimize, Action::Minimize);
-        ui.close_circle(w - 53.3 * ui.scale, y, shade(theme::GREEN), big, Action::Maximize);
-        ui.close_circle(w - 23.2 * ui.scale, y, shade(theme::RED), Icon::Close, Action::CloseWindow);
+        ui.close_circle(w - 83.2 * ui.scale, y, shade(theme::now().minimize), Icon::Minimize, Action::Minimize);
+        ui.close_circle(w - 53.3 * ui.scale, y, shade(theme::now().maximize), big, Action::Maximize);
+        ui.close_circle(w - 23.2 * ui.scale, y, shade(theme::now().close), Icon::Close, Action::CloseWindow);
     }
 
     fn tab_strip(&self, ui: &mut Ui) {
         let Some(bar) = self.tab_bar() else { return };
-        ui.scene.rect(bar, theme::TAB_BAR);
+        ui.scene.rect(bar, theme::now().tab_bar);
         ui.hit(bar, Action::Titlebar);
         let line = ui.s(1.0);
-        ui.scene.rect(Rect::new(bar.x, bar.bottom() - line, bar.w, line), theme::LINE);
+        ui.scene.rect(Rect::new(bar.x, bar.bottom() - line, bar.w, line), theme::now().line);
 
         let n = self.tabs.len() as f32;
         let (side, gap, least) = (ui.s(11.0), ui.s(7.0), ui.s(90.0));
@@ -170,13 +170,13 @@ impl App {
             let active = i == self.active;
             let radius = ui.s(6.0);
             if active || hover[i] {
-                ui.scene.rounded(r, radius, if active { theme::TAB_ACTIVE } else { theme::TAB_HOVER });
+                ui.scene.rounded(r, radius, if active { theme::now().tab_active } else { theme::now().tab_hover });
             } else if i > 0 && i - 1 != self.active && !hover[i - 1] {
                 let x = (r.x - (gap + line) / 2.0).round();
-                ui.scene.rect(Rect::new(x, r.y + ui.s(9.0), line, r.h - ui.s(18.0)), theme::LINE);
+                ui.scene.rect(Rect::new(x, r.y + ui.s(9.0), line, r.h - ui.s(18.0)), theme::now().line);
             }
             ui.hit(r, Action::Tab(tab.id));
-            let color = if active { theme::TAB_TEXT_ACTIVE } else { theme::TAB_TEXT };
+            let color = if active { theme::now().tab_text_active } else { theme::now().tab_text };
             // Centered in the tab, if it can be without touching the button.
             let pad = ui.s(if w > ui.s(150.0) { 34.0 } else { 26.0 });
             let close = active || hover[i];
@@ -186,7 +186,7 @@ impl App {
                 progress_bar(ui, Rect::new(r.x + radius, r.bottom() - line, r.w - 2.0 * radius, line), p, self.beat());
             }
             if tab.bell() {
-                ui.scene.circle(r.x + ui.s(14.0), r.y + r.h / 2.0, 3.5 * ui.scale, theme::YELLOW);
+                ui.scene.circle(r.x + ui.s(14.0), r.y + r.h / 2.0, 3.5 * ui.scale, theme::now().yellow);
                 place = Rect { x: place.x + ui.s(6.0), w: place.w - ui.s(12.0), ..place };
             }
             ui.label(place, 0.5, NORMAL, Span::new(tab.title(), color).weight(460));
@@ -194,9 +194,9 @@ impl App {
                 let b = ui.s(24.0);
                 let button = Rect::new(r.right() - ui.s(18.2) - b / 2.0, r.y + (r.h - b) / 2.0, b, b).round();
                 if ui.hover(button) {
-                    ui.scene.rounded(button, b / 2.0, theme::TITLE.alpha(0.14));
+                    ui.scene.rounded(button, b / 2.0, theme::now().title.alpha(0.14));
                 }
-                ui.icon(Icon::Close, button, 13.0, Rgba::new(0xb9bbc0));
+                ui.icon(Icon::Close, button, 13.0, theme::now().tab_close);
                 ui.hit(button, Action::CloseTab(tab.id));
             }
         }
@@ -247,12 +247,12 @@ impl App {
         if in_use && !self.preedit.is_empty() {
             let at = self.cursor_at;
             let size = (self.config.font.size + self.zoom) * crate::text::POINT;
-            let span = Span::new(&self.preedit, theme::TITLE).mono();
+            let span = Span::new(&self.preedit, theme::now().title).mono();
             let w = ui.width(size, span.clone());
             let line = ui.s(1.0);
-            ui.scene.rect(Rect::new(at.x, at.y, w, at.h), theme::SURFACE);
+            ui.scene.rect(Rect::new(at.x, at.y, w, at.h), theme::now().surface);
             ui.label(Rect::new(at.x, at.y, w + 2.0, at.h), 0.0, size, span);
-            ui.scene.rect(Rect::new(at.x, at.bottom() - line, w, line), theme::TITLE);
+            ui.scene.rect(Rect::new(at.x, at.bottom() - line, w, line), theme::now().title);
         }
         let Some(pane) = self.find(id) else { return };
         self.failures(ui, pane, r, y);
@@ -261,18 +261,18 @@ impl App {
             let size = (self.config.font.size + self.zoom) * crate::text::POINT;
             let bar = Rect::new(r.x, r.y, r.w, y - r.y + cell.h + ui.s(3.0)).round();
             let line = ui.s(1.0);
-            ui.scene.rect(bar, theme::TAB_BAR);
-            ui.scene.rect(Rect::new(bar.x, bar.bottom() - line, bar.w, line), theme::LINE);
-            let color = if failed { theme::RED } else { theme::GREEN };
+            ui.scene.rect(bar, theme::now().tab_bar);
+            ui.scene.rect(Rect::new(bar.x, bar.bottom() - line, bar.w, line), theme::now().line);
+            let color = if failed { theme::now().red } else { theme::now().green };
             let mark = ui.label(Rect::new(x, y, bar.w, cell.h), 0.0, size, Span::new("❯ ", color).mono());
-            ui.label(Rect::new(x + mark, y, bar.w - mark - ui.s(16.0), cell.h), 0.0, size, Span::new(text, theme::TEXT).mono());
+            ui.label(Rect::new(x + mark, y, bar.w - mark - ui.s(16.0), cell.h), 0.0, size, Span::new(text, theme::now().text).mono());
         }
         if let Some((track, thumb)) = self.scrollbar(pane, r) {
             let hover = ui.hover(track);
             if hover || scrolled {
                 let w = ui.s(if hover { 7.0 } else { 4.0 });
                 let bar = Rect::new(track.right() - w - ui.s(3.0), thumb.y + ui.s(2.0), w, thumb.h - ui.s(4.0));
-                ui.scene.rounded(bar, w / 2.0, theme::TITLE.alpha(if hover { 0.45 } else { 0.25 }));
+                ui.scene.rounded(bar, w / 2.0, theme::now().title.alpha(if hover { 0.45 } else { 0.25 }));
             }
         }
     }
@@ -293,7 +293,7 @@ impl App {
             let Some(end) = b.end.filter(|_| b.failed()) else { continue };
             let (from, to) = (b.prompt.max(first) - first, end.min(last + 1).saturating_sub(first));
             if to > from {
-                ui.scene.rect(Rect::new(r.x, y + from as f32 * cell.h, w, (to - from) as f32 * cell.h), theme::RED.alpha(0.8));
+                ui.scene.rect(Rect::new(r.x, y + from as f32 * cell.h, w, (to - from) as f32 * cell.h), theme::now().red.alpha(0.8));
             }
         }
         let Some((track, _)) = self.scrollbar_of(&screen, r).filter(|(t, _)| offset > 0 || ui.hover(*t)) else { return };
@@ -301,7 +301,7 @@ impl App {
         let (w, h) = (ui.s(8.0), ui.s(2.0));
         for b in screen.blocks.all().filter(|b| b.failed() && b.prompt >= oldest) {
             let at = track.y + (b.prompt - oldest) as f32 / all * (track.h - h);
-            ui.scene.rect(Rect::new(track.right() - w - ui.s(2.0), at.round(), w, h), theme::RED);
+            ui.scene.rect(Rect::new(track.right() - w - ui.s(2.0), at.round(), w, h), theme::now().red);
         }
     }
 
@@ -340,7 +340,7 @@ impl App {
         let line = ui.s(1.0);
         for d in dividers {
             let (x, y) = d.rect.center();
-            let color = if broadcast { theme::YELLOW } else if ui.hover(d.rect) { theme::DIM } else { theme::SURFACE };
+            let color = if broadcast { theme::now().yellow } else if ui.hover(d.rect) { theme::now().dim } else { theme::now().surface };
             let r = if d.beside { Rect { x: x.floor(), w: line, ..d.rect } } else { Rect { y: y.floor(), h: line, ..d.rect } };
             ui.scene.rect(r, color);
             ui.hit(d.rect, Action::Divider(d));
@@ -373,21 +373,21 @@ impl App {
         let at = Rect::new(x, y, button, button);
         if s.expression || ui.hover(at) {
             let radius = ui.s(7.0);
-            ui.scene.rounded(at, radius, theme::TITLE.alpha(if s.expression { 0.14 } else { 0.08 }));
+            ui.scene.rounded(at, radius, theme::now().title.alpha(if s.expression { 0.14 } else { 0.08 }));
         }
-        ui.label(at, 0.5, SMALL, Span::new(".*", if s.expression { theme::TITLE } else { theme::DIM }).mono());
+        ui.label(at, 0.5, SMALL, Span::new(".*", if s.expression { theme::now().title } else { theme::now().dim }).mono());
         ui.hit(at, Action::SearchExpression);
         x -= ui.s(8.0);
         if !s.field.is_empty() {
             let (current, all) = s.index.count();
             let text = current.map_or_else(|| all.to_string(), |c| format!("{c}/{all}"));
-            let span = Span::new(&text, if s.missing { theme::RED } else { theme::DIM });
+            let span = Span::new(&text, if s.missing { theme::now().red } else { theme::now().dim });
             let w = ui.width(SMALL, span.clone());
             ui.label(Rect::new(x - w, bounds.y, w + 1.0, h), 0.0, SMALL, span);
             x -= w + ui.s(4.0);
         }
         let find = Rect::new(bounds.x + pad, bounds.y, ui.s(20.0), h);
-        ui.icon(Icon::Search, find, 16.0, if s.missing { theme::RED } else { theme::DIM });
+        ui.icon(Icon::Search, find, 16.0, if s.missing { theme::now().red } else { theme::now().dim });
         let left = find.right() + ui.s(6.0);
         let line = s.field.fit(&mut ui.text.fonts, NORMAL * ui.scale, 0.0);
         s.field_at = Rect::new(left, (bounds.y + (h - line) / 2.0).round(), x - left - ui.s(4.0), line);
@@ -409,12 +409,12 @@ impl App {
         let (icon, close) = (ui.s(18.0), ui.s(26.0));
         let button = ui.button_width(label);
         let fixed = 2.0 * pad + icon + button + close + 3.0 * gap;
-        let span = Span::new(text, theme::TEXT);
+        let span = Span::new(text, theme::now().text);
         let w = (ui.width(SMALL, span.clone()) + 2.0).min(r.w - ui.s(32.0) - fixed).max(0.0);
         let bounds = Rect::new(r.right() - ui.s(16.0) - w - fixed, r.bottom() - ui.s(14.0) - h, w + fixed, h).round();
         ui.popup(bounds);
         let mut x = bounds.x + pad;
-        ui.icon(Icon::Warning, Rect::new(x, bounds.y, icon, h), 15.0, theme::RED);
+        ui.icon(Icon::Warning, Rect::new(x, bounds.y, icon, h), 15.0, theme::now().red);
         x += icon + gap;
         ui.label(Rect::new(x, bounds.y, w, h), 0.0, SMALL, span);
         x += w + gap;
@@ -441,7 +441,7 @@ impl App {
         let r = self.window_rect();
         let (pad, size) = (ui.s(14.0), SMALL * ui.scale);
         let most = (r.w - ui.s(48.0) - 2.0 * pad).min(ui.s(520.0));
-        let l = ui.text.layout(&[Span::new(text, theme::TITLE)], size, (size * 1.4).round(), crate::text::Fit::Wrap(most));
+        let l = ui.text.layout(&[Span::new(text, theme::now().title)], size, (size * 1.4).round(), crate::text::Fit::Wrap(most));
         let (w, h) = (l.w + 2.0 * pad, l.h + 1.4 * pad);
         let bounds = Rect::new((r.w - w) / 2.0, r.h - h - ui.s(24.0), w, h).round();
         ui.popup(bounds);
@@ -475,7 +475,7 @@ impl App {
             let card = Rect::new(cx - gw * scale / 2.0, cy - gh * scale / 2.0, gw * scale, gh * scale).round();
             let hover = ui.hover(card);
             let (edge, radius) = (ui.s(8.0), ui.s(10.0));
-            let border = if i == marked { theme::BLUE } else if hover { theme::DIM } else { theme::LINE };
+            let border = if i == marked { theme::now().blue } else if hover { theme::now().dim } else { theme::now().line };
             let line = ui.s(if i == marked { 2.0 } else { 1.0 });
             ui.scene.on(Layer::Below);
             ui.scene.bordered(card.inset(-edge, -edge), radius, self.theme.background, border, line);
@@ -490,19 +490,19 @@ impl App {
             }
             for d in dividers {
                 let r = d.rect;
-                ui.scene.rect(Rect::new(card.x + r.x * scale, card.y + r.y * scale, r.w * scale, r.h * scale).round(), theme::LINE);
+                ui.scene.rect(Rect::new(card.x + r.x * scale, card.y + r.y * scale, r.w * scale, r.h * scale).round(), theme::now().line);
             }
             ui.scene.pop_clip();
             ui.scene.on(Layer::Above);
             ui.hit(card.inset(-edge, -edge), Action::Tab(tab.id));
             let name = Rect::new(place.x, card.bottom() + edge, place.w, label);
-            let color = if i == self.active { theme::TITLE } else { theme::TAB_TEXT };
+            let color = if i == self.active { theme::now().title } else { theme::now().tab_text };
             ui.label(name, 0.5, NORMAL, Span::new(tab.title(), color));
             if hover {
                 let b = ui.s(28.0);
                 let button = Rect::new(card.right() - b, card.y, b, b);
-                ui.scene.rounded(button, b / 2.0, theme::SURFACE_HIGH);
-                ui.icon(Icon::Close, button, 13.0, theme::TITLE);
+                ui.scene.rounded(button, b / 2.0, theme::now().surface_high);
+                ui.icon(Icon::Close, button, 13.0, theme::now().title);
                 ui.hit(button, Action::CloseTab(tab.id));
             }
         }
@@ -533,24 +533,24 @@ impl App {
             y += r.h;
             let Some(action) = item.action else {
                 let thin = ui.s(1.0);
-                ui.scene.rect(Rect::new(r.x + ui.s(6.0), (r.y + r.h / 2.0).round(), r.w - ui.s(12.0), thin), theme::SURFACE_HIGH);
+                ui.scene.rect(Rect::new(r.x + ui.s(6.0), (r.y + r.h / 2.0).round(), r.w - ui.s(12.0), thin), theme::now().surface_high);
                 continue;
             };
             if marked.map_or(ui.hover(r), |m| m == n) {
                 let radius = ui.s(7.0);
-                ui.scene.rounded(r, radius, theme::SURFACE_HIGH);
+                ui.scene.rounded(r, radius, theme::now().surface_high);
             }
             n += 1;
             let text = r.inset(ui.s(10.0), 0.0);
-            let keys = ui.label(text, 1.0, 12.0, Span::new(item.keys, theme::DIM));
-            ui.label(Rect { w: text.w - keys - ui.s(8.0), ..text }, 0.0, NORMAL, Span::new(item.label, theme::TEXT));
+            let keys = ui.label(text, 1.0, 12.0, Span::new(item.keys, theme::now().dim));
+            ui.label(Rect { w: text.w - keys - ui.s(8.0), ..text }, 0.0, NORMAL, Span::new(item.label, theme::now().text));
             ui.hit(r, action);
         }
     }
 
     fn shade(&self, ui: &mut Ui, action: Action) {
         let r = self.window_rect();
-        ui.scene.rect(r, theme::CRUST.alpha(0.55));
+        ui.scene.rect(r, theme::now().shade.alpha(0.55));
         ui.hit(r, action);
     }
 
@@ -562,12 +562,12 @@ impl App {
         let w = ui.s(420.0).min(r.w - ui.s(32.0));
         let inner = w - 2.0 * pad;
         let size = NORMAL * ui.scale;
-        let l = ui.text.layout(&[Span::new(text, theme::TAB_TEXT)], size, (size * 1.4).round(), crate::text::Fit::Wrap(inner));
+        let l = ui.text.layout(&[Span::new(text, theme::now().tab_text)], size, (size * 1.4).round(), crate::text::Fit::Wrap(inner));
         let (head, bh) = (ui.s(30.0), ui.s(36.0));
         let h = 2.0 * pad + head + l.h + ui.s(18.0) + bh;
         let bounds = Rect::new((r.w - w) / 2.0, (r.h - h) / 2.0, w, h).round();
         ui.popup(bounds);
-        ui.label(Rect::new(bounds.x + pad, bounds.y + pad - ui.s(4.0), inner, head), 0.0, 17.0, Span::new(title, theme::TITLE).weight(700));
+        ui.label(Rect::new(bounds.x + pad, bounds.y + pad - ui.s(4.0), inner, head), 0.0, 17.0, Span::new(title, theme::now().title).weight(700));
         ui.text.draw(ui.scene, &l, bounds.x + pad, bounds.y + pad + head);
         let gap = ui.s(10.0);
         let bw = ((inner - gap) / 2.0).round();
@@ -611,16 +611,16 @@ impl App {
         let bounds = Rect::new((r.w - w) / 2.0, ((r.h - h) / 2.0).max(ui.s(8.0)), w, h).round();
         ui.popup(bounds);
         let inner = bounds.inset(pad, pad);
-        ui.label(Rect { h: ui.s(26.0), ..inner }, 0.0, 17.0, Span::new(tr("Kortkommandon", "Keyboard shortcuts"), theme::TITLE).weight(700));
+        ui.label(Rect { h: ui.s(26.0), ..inner }, 0.0, 17.0, Span::new(tr("Kortkommandon", "Keyboard shortcuts"), theme::now().title).weight(700));
         let mut y = inner.y + ui.s(36.0);
         let left = ui.s(196.0);
         for (keys, what) in rows {
-            ui.label(Rect::new(inner.x, y, left, row), 0.0, SMALL, Span::new(keys, theme::BLUE).weight(500));
-            ui.label(Rect::new(inner.x + left, y, inner.w - left, row), 0.0, SMALL, Span::new(what, theme::TEXT));
+            ui.label(Rect::new(inner.x, y, left, row), 0.0, SMALL, Span::new(keys, theme::now().blue).weight(500));
+            ui.label(Rect::new(inner.x + left, y, inner.w - left, row), 0.0, SMALL, Span::new(what, theme::now().text));
             y += row;
         }
         let about = format!("ai-terminal {} · {}", env!("CARGO_PKG_VERSION"), self.gpu_name);
-        ui.label(Rect::new(inner.x, y + ui.s(10.0), inner.w, row), 0.0, 12.0, Span::new(about, theme::DIM));
+        ui.label(Rect::new(inner.x, y + ui.s(10.0), inner.w, row), 0.0, 12.0, Span::new(about, theme::now().dim));
     }
 }
 
@@ -661,16 +661,16 @@ pub fn command_line_above<T: EventListener>(screen: &Screen<T>) -> Option<u64> {
 fn progress_bar(ui: &mut Ui, r: Rect, p: Progress, beat: usize) {
     let (color, from, to) = match p {
         Progress::None => return,
-        Progress::Normal(n) => (theme::BLUE, 0.0, f32::from(n) / 100.0),
-        Progress::Error(n) => (theme::RED, 0.0, if n == 0 { 1.0 } else { f32::from(n) / 100.0 }),
-        Progress::Paused(n) => (theme::YELLOW, 0.0, if n == 0 { 1.0 } else { f32::from(n) / 100.0 }),
+        Progress::Normal(n) => (theme::now().blue, 0.0, f32::from(n) / 100.0),
+        Progress::Error(n) => (theme::now().red, 0.0, if n == 0 { 1.0 } else { f32::from(n) / 100.0 }),
+        Progress::Paused(n) => (theme::now().yellow, 0.0, if n == 0 { 1.0 } else { f32::from(n) / 100.0 }),
         // Back and forth.
         Progress::Busy => {
             let at = [0, 1, 2, 3, 2, 1][beat % 6] as f32 * 0.25;
-            (theme::BLUE, at, at + 0.25)
+            (theme::now().blue, at, at + 0.25)
         }
     };
     let radius = r.h / 2.0;
-    ui.scene.rounded(r, radius, theme::TITLE.alpha(0.08));
+    ui.scene.rounded(r, radius, theme::now().title.alpha(0.08));
     ui.scene.rounded(Rect::new(r.x + r.w * from, r.y, (r.w * (to - from)).max(r.h), r.h), radius, color);
 }

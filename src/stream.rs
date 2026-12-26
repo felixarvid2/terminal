@@ -349,6 +349,8 @@ pub struct Stream {
     /// Modes of ours.
     pub tell_size: bool,
     pub tell_theme: bool,
+    /// The colours are light.
+    pub light: bool,
 }
 
 enum End {
@@ -364,7 +366,7 @@ impl Stream {
     pub fn new() -> Self {
         Self {
             vte: Processor::new(), carry: Vec::new(), string: None, osc: Vec::new(), long: Vec::new(), reader: Reader::default(), picture: None, last: None, sync: None, done: false,
-            tell_size: false, tell_theme: false,
+            tell_size: false, tell_theme: false, light: false,
         }
     }
 
@@ -742,8 +744,8 @@ impl Stream {
             (b">" | b">0", b'q') => {
                 return Some(Piece::Reply(concat!("\x1bP>|ai-terminal ", env!("CARGO_PKG_VERSION"), "\x1b\\").into()));
             }
-            // This program is dark, whatever the desktop is.
-            (b"?996", b'n') => return Some(Piece::Reply(DARK.into())),
+            // This program's colours, whatever the desktop's are.
+            (b"?996", b'n') => return Some(Piece::Reply(scheme(self.light).into())),
             ([b'?', numbers @ .., b'$'], b'p') => {
                 let on = match numbers {
                     b"2026" => self.sync.is_some(),
@@ -817,8 +819,10 @@ impl Stream {
     }
 }
 
-/// CSI ? 997 ; 1 n: the colours are dark.
-pub const DARK: &str = "\x1b[?997;1n";
+/// Whether the colours are dark (1) or light (2).
+pub fn scheme(light: bool) -> &'static str {
+    if light { "\x1b[?997;2n" } else { "\x1b[?997;1n" }
+}
 
 fn progress(rest: &[u8]) -> Option<Piece<'static>> {
     let mut numbers = rest.split(|b| *b == b';').skip(1).map(|n| std::str::from_utf8(n).ok()?.parse::<u8>().ok());

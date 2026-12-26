@@ -36,6 +36,8 @@ zeno = "0.3"
 unicode-script = "0.5"
 # As alacritty_terminal measures characters.
 unicode-width = "0.2"
+# The desktop tells whether it is light or dark over D-Bus.
+zbus = { version = "5.19", default-features = false, features = ["tokio"] }
 
 [profile.release]
 opt-level = 3

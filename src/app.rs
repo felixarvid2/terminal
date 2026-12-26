@@ -5,7 +5,7 @@ use std::{
     os::unix::process::CommandExt,
     path::PathBuf,
     process::Stdio,
-    sync::Arc,
+    sync::{Arc, mpsc::{Receiver, channel}},
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -57,7 +57,7 @@ use crate::{
     stream::{Progress, Screen},
     tabs::{Closed, Pane, STALE, Tab},
     text::{Cell, Fonts, POINT, Text},
-    theme::Theme,
+    theme::{self, Theme},
     ui::{Action, Hit, MenuKind, Ui},
     view,
     words::{sv, tr},
@@ -76,6 +76,8 @@ pub enum UserEvent {
     Fonts(Box<Fonts>),
     /// config.toml has been written.
     Config,
+    /// The desktop is light, or dark.
+    Light(bool),
 }
 
 /// What the command line asked for.
@@ -158,6 +160,10 @@ pub struct App {
     pub proxy: EventLoopProxy<UserEvent>,
     pub config: Config,
     pub theme: Theme,
+    /// Whether the desktop is, if somebody has asked.
+    light: bool,
+    /// The first answer to that, while the window opens.
+    asked: Option<Receiver<bool>>,
     options: Options,
     pub win: Option<Win>,
     pub shape: Shape,
@@ -259,9 +265,11 @@ impl App {
         let Early { config, problem, fonts, gpu } = early;
         let config_read = problem.is_none();
         let now = Instant::now();
-        Self {
+        let mut app = Self {
             proxy,
-            theme: theme(&config),
+            theme: Theme::choose(&config.colors, false).0,
+            light: false,
+            asked: None,
             watching: false,
             options,
             win: None,
@@ -313,7 +321,9 @@ impl App {
             error: None,
             trace: std::env::var_os("AI_TERMINAL_TRACE").is_some(),
             config,
-        }
+        };
+        app.ask_desktop();
+        app
     }
 
     /// Why the window could not be opened.
@@ -322,6 +332,13 @@ impl App {
     }
 
     fn open_window(&mut self, events: &ActiveEventLoop) -> Result<(), String> {
+        // Not dark for a moment and then light.
+        if let Some(light) = self.asked.as_ref().and_then(|a| a.recv_timeout(Duration::from_millis(150)).ok()) {
+            self.light = light;
+        }
+        if let Some(p) = self.set_theme() && self.toast.is_none() {
+            self.toast = Some((p, Instant::now() + 3 * TOAST));
+        }
         let c = &self.config.window;
         let mut attributes = Window::default_attributes()
             .with_title("Terminal")
@@ -545,12 +562,15 @@ impl App {
             // The old ones are better than the defaults.
             return self.say(p);
         }
-        if config == self.config {
+        let old = std::mem::replace(&mut self.config, config);
+        // A theme in a file of its own may be what has been written.
+        let before = (self.theme.clone(), theme::now());
+        self.ask_desktop();
+        let problem = self.set_theme();
+        if self.config == old && problem.is_none() && before == (self.theme.clone(), theme::now()) {
             return;
         }
-        let old = std::mem::replace(&mut self.config, config);
         let config = &self.config;
-        self.theme = theme(config);
         self.keys = Keys::new(&config.keys).unwrap_or_else(|_| Keys::usual());
         if config.terminal != old.terminal {
             self.tabs.iter().flat_map(|t| &t.panes).for_each(|p| p.session.set_options(&config.terminal));
@@ -561,6 +581,7 @@ impl App {
                 w.text = Text::new(Fonts::find(&config.font), &config.font, self.shape.scale);
                 w.text.generation = glyphs;
             }
+            w.text.ligatures = config.font.ligatures;
             // Everything is drawn anew, with the new colours.
             w.text.generation += 1;
         }
@@ -584,7 +605,37 @@ impl App {
         // Not smaller or larger than it can be, whatever it was zoomed from.
         self.zoom = self.zoom.clamp(5.0 - size, 60.0 - size);
         self.set_font_size();
-        self.say(tr("Inställningarna har lästs in.", "The settings have been read."));
+        self.say(problem.unwrap_or_else(|| tr("Inställningarna har lästs in.", "The settings have been read.").into()));
+    }
+
+    /// Follow the desktop, the first time a theme does.
+    fn ask_desktop(&mut self) {
+        if self.asked.is_some() || self.config.colors.theme != "system" {
+            return;
+        }
+        let (first, answer) = channel();
+        let proxy = self.proxy.clone();
+        crate::desktop::watch(move |light| {
+            let _ = first.send(light);
+            proxy.send_event(UserEvent::Light(light)).is_ok()
+        });
+        self.asked = Some(answer);
+    }
+
+    /// The colours as the settings and the desktop want them, and what was
+    /// wrong if something was.
+    fn set_theme(&mut self) -> Option<String> {
+        let (mut theme, window, problem) = Theme::choose(&self.config.colors, self.light);
+        theme.contrast = self.config.terminal.minimum_contrast;
+        if self.theme != theme || theme::now() != window {
+            self.theme = theme;
+            theme::set(window);
+            self.tabs.iter().flat_map(|t| &t.panes).for_each(|p| p.session.set_light(!window.dark));
+            // Every row is made anew.
+            self.win.iter_mut().for_each(|w| w.text.generation += 1);
+            self.redraw();
+        }
+        problem
     }
 
     fn set_zoom(&mut self, step: i8) {
@@ -1871,12 +1922,6 @@ impl App {
     }
 }
 
-fn theme(config: &Config) -> Theme {
-    let mut theme = Theme::new(&config.colors);
-    theme.contrast = config.terminal.minimum_contrast;
-    theme
-}
-
 /// How long this thread has worked.
 fn cpu() -> Duration {
     let t = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
@@ -1902,6 +1947,10 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Session(id, e) => self.session_event(id, e),
             UserEvent::Agent(e) => self.agent_event(e),
             UserEvent::Config => self.reload(),
+            UserEvent::Light(light) => {
+                self.light = light;
+                self.set_theme();
+            }
             UserEvent::Fonts(fonts) => {
                 if self.win.as_mut().is_some_and(|w| w.text.complete(*fonts)) {
                     self.redraw();

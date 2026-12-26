@@ -31,7 +31,7 @@ use crate::{
     blocks,
     config::{self, CursorShape},
     marks::{Capture, Mark},
-    stream::{Piece, Progress, Screen, Stream},
+    stream::{Piece, Progress, Screen, Stream, scheme},
     shell::{self, Launch},
     words::tr,
 };
@@ -68,6 +68,8 @@ type Notify = Arc<dyn Fn(SessionEvent) + Send + Sync>;
 enum Msg {
     Write(Cow<'static, [u8]>),
     Resize(WindowSize),
+    /// The colours have changed.
+    Theme,
     Quit,
 }
 
@@ -82,6 +84,9 @@ struct Shared {
     just_drawn: Condvar,
     /// The program asked to be told whenever the size changes.
     tell_size: AtomicBool,
+    /// Or the colours (mode 2031).
+    tell_theme: AtomicBool,
+    light: AtomicBool,
     /// Nobody will see what is left.
     closing: AtomicBool,
 }
@@ -133,6 +138,8 @@ impl Shared {
             drawn: Mutex::new(Instant::now()),
             just_drawn: Condvar::new(),
             tell_size: AtomicBool::new(false),
+            tell_theme: AtomicBool::new(false),
+            light: AtomicBool::new(false),
             closing: AtomicBool::new(false),
         })
     }
@@ -275,6 +282,12 @@ impl Session {
     /// The settings have changed.
     pub fn set_options(&self, config: &config::Terminal) {
         self.term.lock().set_options(options_for(config), config.scrollback);
+    }
+
+    pub fn set_light(&self, light: bool) {
+        if self.shared.light.swap(light, Ordering::Relaxed) != light {
+            self.shared.send(Msg::Theme);
+        }
     }
 
     pub fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
@@ -420,6 +433,11 @@ impl Worker {
                             unwritten.extend(size_report(size).bytes());
                         }
                     }
+                    Msg::Theme => {
+                        if shared.tell_theme.load(Ordering::Relaxed) {
+                            unwritten.extend(scheme(shared.light.load(Ordering::Relaxed)).as_bytes());
+                        }
+                    }
                     Msg::Quit => {
                         let _ = pty.deregister(&shared.poller);
                         return pipe.close();
@@ -554,6 +572,7 @@ impl Worker {
     }
 
     fn turn(&mut self, bytes: &[u8]) -> usize {
+        self.stream.light = self.shared.light.load(Ordering::Relaxed);
         let mut screen = self.term.lock();
         let (running, prompt_end) = (&mut self.running, &mut self.prompt_end);
         let used = self.stream.feed(&mut screen, bytes, |screen, piece| match piece {
@@ -629,6 +648,7 @@ impl Worker {
         });
         screen.held = self.stream.sync.is_some();
         self.shared.tell_size.store(self.stream.tell_size, Ordering::Relaxed);
+        self.shared.tell_theme.store(self.stream.tell_theme, Ordering::Relaxed);
         used
     }
 }
@@ -792,6 +812,24 @@ mod tests {
         assert!(tab.run("hej").output.contains("hej"));
         drop(tab);
         // Not always possible: the shell may be writing its history there.
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn programs_are_told_of_a_new_theme() {
+        let Some((tab, home)) = shell("bash", (".bashrc", "PS1='test> '\n")) else { return };
+        // Asks, and then waits for the change.
+        tab.session.write(&b"read -rs -t 9 -d n -p $'\\e[?996n\\e[?2031h' a; echo klar; read -rs -t 9 -d n b; echo \"${a:3} ${b:3}\"\r"[..]);
+        let mut turned = false;
+        let f = tab.wait("end", |e| {
+            if !turned && tab.screen().lines().any(|l| l == "klar") {
+                turned = true;
+                tab.session.set_light(true);
+            }
+            match e { SessionEvent::CommandEnded(f) => Some(f), _ => None }
+        });
+        assert_eq!(f.output.lines().last(), Some("997;1 997;2"));
+        drop(tab);
         let _ = std::fs::remove_dir_all(home);
     }
 

@@ -33,11 +33,11 @@ Till och med 0.2.0 var allt provat med programvarurendering och en låtsasagent.
 
 ## 0.4: Utseende
 
-Färgerna i rutnätet går att ändra. Rubrikraden, flikarna och panelen har fasta färger. Program som frågar får alltid svaret att temat är mörkt.
+Till och med 0.2 gick bara färgerna i rutnätet att ändra, och program som frågade fick alltid svaret att temat var mörkt.
 
-- [ ] Ljust tema, och ett val som följer skrivbordets
-- [ ] Teman i egna filer som även färgar rubrikraden, flikarna och panelen
-- [ ] Ligaturer för typsnitt som har dem, avstängda från början
+- [x] Ljust tema, och ett val som följer skrivbordets. Program som frågar får veta vilket det är, även när det ändras
+- [x] Teman i [egna filer](themes.md) som även färgar rubrikraden, flikarna och panelen
+- [x] Ligaturer för typsnitt som har dem, avstängda från början
 
 **Klar när** det ljusa temat är läsbart i alla menyer och `src/bench.rs` inte visar att ritningen blivit långsammare.
 

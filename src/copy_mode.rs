@@ -304,7 +304,7 @@ impl App {
             tr("Flytta med pilarna eller som i vi. v: markera, V: hela rader, Ctrl+v: block. Esc: avsluta.",
                "Move with the arrows or as in vi. v: select, V: whole lines, Ctrl+v: a block. Esc: leave.")
         };
-        let span = Span::new(help, theme::TITLE);
+        let span = Span::new(help, theme::now().title);
         let w = (ui.width(SMALL, span.clone()) + ui.s(26.0)).min(r.w - ui.s(16.0));
         // Not where the cursor is.
         let y = if low { r.y + ui.s(12.0) } else { r.bottom() - ui.s(44.0) };

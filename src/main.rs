@@ -12,6 +12,7 @@ mod config;
 mod copy_mode;
 mod crash;
 mod custom_glyphs;
+mod desktop;
 mod field;
 mod frame;
 mod gfx;

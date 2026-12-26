@@ -28,6 +28,8 @@ pub struct Font {
     pub size: f32,
     /// 1.0 is the font's own line height.
     pub line_height: f32,
+    /// => and != as one sign, in fonts that have such.
+    pub ligatures: bool,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq)]
@@ -96,9 +98,15 @@ pub struct AgentConfig {
     pub panel_width: f32,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Colors {
+    /// "dark", "light", "system" (as the desktop), or the name of a file in
+    /// themes/. The colours below go before those of the theme.
+    pub theme: String,
+    /// The themes for "system".
+    pub when_dark: String,
+    pub when_light: String,
     pub background: Option<String>,
     pub foreground: Option<String>,
     pub cursor: Option<String>,
@@ -107,9 +115,37 @@ pub struct Colors {
     pub palette: Vec<String>,
 }
 
+/// themes/NAME.toml. What is not there is chosen to go with the rest.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ThemeFile {
+    pub background: Option<String>,
+    pub foreground: Option<String>,
+    pub cursor: Option<String>,
+    pub selection: Option<String>,
+    pub palette: Vec<String>,
+    /// The header, the tabs, the menus and the panel (theme.rs).
+    pub window: BTreeMap<String, String>,
+}
+
+impl Default for Colors {
+    fn default() -> Self {
+        Self {
+            theme: "dark".into(),
+            when_dark: "dark".into(),
+            when_light: "light".into(),
+            background: None,
+            foreground: None,
+            cursor: None,
+            selection: None,
+            palette: Vec::new(),
+        }
+    }
+}
+
 impl Default for Font {
     fn default() -> Self {
-        Self { family: "Ubuntu Sans Mono".into(), size: 11.0, line_height: 1.0 }
+        Self { family: "Ubuntu Sans Mono".into(), size: 11.0, line_height: 1.0, ligatures: false }
     }
 }
 
@@ -157,6 +193,18 @@ pub fn path() -> Option<PathBuf> {
     Some(dir.join("ai-terminal/config.toml"))
 }
 
+/// A theme of the user's own.
+pub fn theme_file(name: &str) -> Result<ThemeFile, String> {
+    if name.is_empty() || name.starts_with('.') || name.contains('/') {
+        return Err(tr("det är inget namn på en fil i themes/", "that is not the name of a file in themes/").into());
+    }
+    let path = path().ok_or("$HOME?")?.with_file_name("themes").join(format!("{name}.toml"));
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let file: ThemeFile = toml::from_str(&text).map_err(|e| said(&e, &text))?;
+    check(&[&file.background, &file.foreground, &file.cursor, &file.selection], &file.palette)?;
+    Ok(file)
+}
+
 /// The configuration, and what was wrong with it if something was.
 pub fn load() -> (Config, Option<String>) {
     let Some(path) = path() else { return Default::default() };
@@ -183,12 +231,16 @@ pub fn watch(tell: impl Fn() + Send + 'static) -> bool {
     };
     let Some(path) = path() else { return false };
     let Ok(fd) = inotify::init(CreateFlags::CLOEXEC) else { return false };
+    const WRITTEN: WatchFlags = WatchFlags::CLOSE_WRITE.union(WatchFlags::MOVED_TO);
+    // Any file in themes/ may be the one in use. The directory may come later.
+    let themes = path.with_file_name("themes");
+    let _ = inotify::add_watch(&fd, &themes, WRITTEN);
     // The file may be a link to one that is kept somewhere else.
     let mut names = Vec::new();
     for p in [Some(path.clone()), path.canonicalize().ok()].into_iter().flatten() {
         let (Some(dir), Some(name)) = (p.parent(), p.file_name()) else { continue };
         // Editors write a new file and move it into place, or write in the old one.
-        if inotify::add_watch(&fd, dir, WatchFlags::CLOSE_WRITE | WatchFlags::MOVED_TO).is_ok() {
+        if inotify::add_watch(&fd, dir, WRITTEN | WatchFlags::CREATE).is_ok() {
             names.push(name.to_owned());
         }
     }
@@ -197,11 +249,19 @@ pub fn watch(tell: impl Fn() + Send + 'static) -> bool {
     }
     let look = move || {
         let mut buf = [std::mem::MaybeUninit::uninit(); 4096];
-        let mut events = inotify::Reader::new(fd, &mut buf);
+        let mut events = inotify::Reader::new(&fd, &mut buf);
         loop {
             match events.next() {
-                Ok(e) if e.file_name().is_some_and(|n| names.iter().any(|name| name.as_encoded_bytes() == n.to_bytes())) => tell(),
-                Ok(_) | Err(Errno::INTR) => {}
+                Ok(e) => {
+                    let name = e.file_name().map_or(&b""[..], |n| n.to_bytes());
+                    let new = name == b"themes" && inotify::add_watch(&fd, &themes, WRITTEN).is_ok();
+                    // A new file has nothing in it yet.
+                    let written = e.events().intersects(inotify::ReadFlags::CLOSE_WRITE | inotify::ReadFlags::MOVED_TO);
+                    if new || written && (name.ends_with(b".toml") || names.iter().any(|n| n.as_encoded_bytes() == name)) {
+                        tell();
+                    }
+                }
+                Err(Errno::INTR) => {}
                 Err(_) => return,
             }
         }
@@ -210,13 +270,7 @@ pub fn watch(tell: impl Fn() + Send + 'static) -> bool {
 }
 
 fn parse(text: &str) -> Result<Config, String> {
-    let mut c: Config = toml::from_str(text).map_err(|e| {
-        let line = e.span().map(|s| text[..s.start].matches('\n').count() + 1);
-        match line {
-            Some(n) => format!("{} {n}: {}", tr("Rad", "Line"), e.message()),
-            None => e.message().to_string(),
-        }
-    })?;
+    let mut c: Config = toml::from_str(text).map_err(|e| said(&e, text))?;
     c.font.size = c.font.size.clamp(5.0, 60.0);
     c.font.line_height = c.font.line_height.clamp(0.8, 3.0);
     c.window.width = c.window.width.clamp(360.0, 10_000.0);
@@ -227,19 +281,25 @@ fn parse(text: &str) -> Result<Config, String> {
     c.terminal.minimum_contrast = c.terminal.minimum_contrast.clamp(1.0, 21.0);
     crate::keys::Keys::new(&c.keys)?;
     c.terminal.scrollback = c.terminal.scrollback.min(1_000_000);
-    if !matches!(c.colors.palette.len(), 0 | 16) {
-        return Err(format!("[colors] palette: 16, {} {}", tr("inte", "not"), c.colors.palette.len()));
-    }
-    for color in [&c.colors.background, &c.colors.foreground, &c.colors.cursor, &c.colors.selection]
-        .into_iter()
-        .flatten()
-        .chain(&c.colors.palette)
-    {
-        if crate::theme::hex(color).is_none() {
-            return Err(format!("[colors] {color:?}: #rrggbb"));
-        }
-    }
+    check(&[&c.colors.background, &c.colors.foreground, &c.colors.cursor, &c.colors.selection], &c.colors.palette)?;
     Ok(c)
+}
+
+fn said(e: &toml::de::Error, text: &str) -> String {
+    match e.span().map(|s| text[..s.start].matches('\n').count() + 1) {
+        Some(n) => format!("{} {n}: {}", tr("Rad", "Line"), e.message()),
+        None => e.message().to_string(),
+    }
+}
+
+fn check(colors: &[&Option<String>], palette: &[String]) -> Result<(), String> {
+    if !matches!(palette.len(), 0 | 16) {
+        return Err(format!("palette: 16, {} {}", tr("inte", "not"), palette.len()));
+    }
+    match colors.iter().copied().flatten().chain(palette).find(|c| crate::theme::hex(c).is_none()) {
+        Some(color) => Err(format!("{color:?}: #rrggbb")),
+        None => Ok(()),
+    }
 }
 
 /// The file as it is written the first time it is opened from the menu.

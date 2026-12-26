@@ -140,7 +140,7 @@ impl Palette {
         ui.popup(bounds);
 
         let icon = Rect::new(bounds.x + pad, bounds.y, ui.s(28.0), head);
-        ui.icon(if self.rename.is_some() { Icon::Tool } else { Icon::Search }, icon, 16.0, theme::DIM);
+        ui.icon(if self.rename.is_some() { Icon::Tool } else { Icon::Search }, icon, 16.0, theme::now().dim);
         let line = self.field.fit(&mut ui.text.fonts, NORMAL * ui.scale, 0.0);
         let left = icon.right() + ui.s(6.0);
         let at = Rect::new(left, (bounds.y + (head - line) / 2.0).round(), bounds.right() - 2.0 * pad - left, line);
@@ -152,11 +152,11 @@ impl Palette {
         }
 
         let thin = ui.s(1.0);
-        ui.scene.rect(Rect::new(bounds.x + thin, bounds.y + head - thin, bounds.w - 2.0 * thin, thin), theme::SURFACE_HIGH);
+        ui.scene.rect(Rect::new(bounds.x + thin, bounds.y + head - thin, bounds.w - 2.0 * thin, thin), theme::now().surface_high);
         let mut y = bounds.y + head + pad / 2.0;
         if self.rows.is_empty() {
             let r = Rect::new(bounds.x + 2.0 * pad, y, w - 4.0 * pad, row);
-            ui.label(r, 0.0, NORMAL, Span::new(tr("Inget kommando heter så.", "There is no such command."), theme::DIM));
+            ui.label(r, 0.0, NORMAL, Span::new(tr("Inget kommando heter så.", "There is no such command."), theme::now().dim));
         }
         // The marked one is always seen.
         let first = (self.marked + 1).saturating_sub(shown);
@@ -166,11 +166,11 @@ impl Palette {
             let hover = ui.hover(r);
             if i == self.marked || hover {
                 let radius = ui.s(7.0);
-                ui.scene.rounded(r, radius, if i == self.marked { theme::SURFACE_HIGH } else { theme::SURFACE });
+                ui.scene.rounded(r, radius, if i == self.marked { theme::now().surface_high } else { theme::now().surface });
             }
             let text = r.inset(ui.s(10.0), 0.0);
-            let keys = ui.label(text, 1.0, SMALL, Span::new(&item.keys, theme::DIM));
-            ui.label(Rect { w: text.w - keys - ui.s(10.0), ..text }, 0.0, NORMAL, Span::new(&item.label, theme::TEXT));
+            let keys = ui.label(text, 1.0, SMALL, Span::new(&item.keys, theme::now().dim));
+            ui.label(Rect { w: text.w - keys - ui.s(10.0), ..text }, 0.0, NORMAL, Span::new(&item.label, theme::now().text));
             ui.hit(r, Action::Pick(i));
         }
     }

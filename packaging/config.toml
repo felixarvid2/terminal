@@ -8,6 +8,8 @@
 #size = 11.0
 # 1.0 är typsnittets eget radavstånd.
 #line_height = 1.0
+# Rita till exempel => och != som ett tecken, i typsnitt som har sådana.
+#ligatures = false
 
 [terminal]
 # Tomt: $SHELL. Annars programmet och dess argument, till exempel ["/usr/bin/fish"].
@@ -61,6 +63,13 @@
 #panel_width = 400.0
 
 [colors]
+# "dark", "light", "system" (som skrivbordet) eller namnet på en egen fil:
+# "gruvbox" är ~/.config/ai-terminal/themes/gruvbox.toml. Se docs/themes.md.
+#theme = "dark"
+# Temana för "system".
+#when_dark = "dark"
+#when_light = "light"
+# Färgerna nedan går före temats. De här är de mörka.
 #background = "#1e1e2e"
 #foreground = "#cdd6f4"
 #cursor = "#f5e0dc"

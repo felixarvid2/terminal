@@ -88,6 +88,8 @@ Alla tangenter kan bytas under `[keys]` i inställningarna. `ai-terminal --keys`
 - **Det du markerar kopieras direkt**, utan Ctrl+Shift+C. Stäng av med `copy_on_select = false`.
 - **Markera med tangenterna** (Ctrl+Shift+X): pilarna eller vi:s tangenter flyttar, `v` markerar och Enter kopierar.
 - **Bilder** från till exempel `chafa`, `timg`, `kitten icat` och `yazi` visas, med [kittys protokoll](https://sw.kovidgoyal.net/kitty/graphics-protocol/) eller sixel. Rörliga bilder står stilla. Program får inte be terminalen att öppna filer; de skickar bilden i stället.
+- **Ljust eller mörkt**: `theme = "light"`, eller `"system"` för att följa skrivbordet. Du kan också [göra egna teman](docs/themes.md).
+- **Ligaturer**, så att `=>` och `!=` ritas som ett tecken, slås på med `ligatures = true`. De följer inte med typsnittet som är valt från början; Fira Code och JetBrains Mono har dem.
 - **Om terminalen kraschar** sparas en rapport i `~/.local/state/ai-terminal/`, och nästa gång du öppnar den får du veta var. Rapporten skickas aldrig någonstans.
 
 `ai-terminal -e KOMMANDO …` kör ett kommando i stället för skalet. Inställningarna ligger i `~/.config/ai-terminal/config.toml`; [packaging/config.toml](packaging/config.toml) visar alla med sina standardvärden. De gäller så snart filen sparas.
@@ -105,6 +107,7 @@ Vad som är tänkt härnäst står i [färdplanen till 2.0.0](docs/ROADMAP.md).
 | `src/view.rs`, `text.rs`, `custom_glyphs.rs` | Rutnätet, texten och ramtecknen |
 | `src/saved.rs` | Flikarna och rutorna från förra gången |
 | `src/crash.rs` | Rapporten när något gått fel |
+| `src/theme.rs`, `desktop.rs` | Färgerna, och om skrivbordet är ljust eller mörkt |
 | `src/copy_mode.rs` | Markera text med tangenterna |
 | `src/pictures.rs` | Bilder i terminalen: kittys protokoll och sixel |
 | `src/gfx.rs`, `gfx.wgsl` | Grafikkortet |

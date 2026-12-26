@@ -186,25 +186,25 @@ impl Ui<'_> {
     pub fn icon_button(&mut self, icon: Icon, r: Rect, size: f32, on: bool, action: Action) {
         let hover = self.hover(r);
         if on || hover {
-            let shade = theme::TITLE.alpha(if on { 0.14 } else { 0.08 });
+            let shade = theme::now().title.alpha(if on { 0.14 } else { 0.08 });
             let radius = self.s(7.0);
             self.scene.rounded(r, radius, shade);
         }
-        self.icon(icon, r, size, if on || hover { theme::TITLE } else { theme::ICON });
+        self.icon(icon, r, size, if on || hover { theme::now().title } else { theme::now().icon });
         self.hit(r, action);
     }
 
     pub fn button_width(&mut self, label: &str) -> f32 {
-        self.width(SMALL, Span::new(label, theme::TEXT).weight(500)) + self.s(24.0)
+        self.width(SMALL, Span::new(label, theme::now().text).weight(500)) + self.s(24.0)
     }
 
     pub fn button(&mut self, r: Rect, label: &str, look: Look, action: Action) {
         let (back, front) = match look {
-            Look::Plain => (theme::SURFACE, theme::TEXT),
-            Look::Strong => (theme::BLUE, theme::CRUST),
-            Look::Danger => (theme::RED, theme::CRUST),
+            Look::Plain => (theme::now().surface, theme::now().text),
+            Look::Strong => (theme::now().blue, theme::now().on_color),
+            Look::Danger => (theme::now().red, theme::now().on_color),
         };
-        let back = if self.hover(r) { back.mix(Rgba::new(0xffffff), 0.12) } else { back };
+        let back = if self.hover(r) { theme::now().lit(back) } else { back };
         let radius = self.s(7.0);
         self.scene.rounded(r, radius, back);
         self.label(r, 0.5, SMALL, Span::new(label, front).weight(500));
@@ -215,7 +215,7 @@ impl Ui<'_> {
     pub fn popup(&mut self, r: Rect) {
         let (radius, reach, line) = (self.s(12.0), self.s(18.0), self.s(1.0));
         self.scene.shadow(r, radius, reach);
-        self.scene.bordered(r, radius, theme::POPUP, theme::SURFACE_HIGH, line);
+        self.scene.bordered(r, radius, theme::now().popup, theme::now().surface_high, line);
         self.hit(r, Action::Nothing);
     }
 
@@ -225,7 +225,7 @@ impl Ui<'_> {
         let hover = self.hover(near);
         self.scene.circle(x, y, 8.0 * self.scale, color);
         if hover {
-            self.icon(icon, Rect::new(x - r, y - r, 2.0 * r, 2.0 * r), 12.0, theme::CRUST.alpha(0.75));
+            self.icon(icon, Rect::new(x - r, y - r, 2.0 * r, 2.0 * r), 12.0, theme::now().found_text.alpha(0.75));
         }
         self.hit(near, action);
     }

@@ -160,20 +160,20 @@ impl Field {
         ui.scene.push_clip(r);
         if self.is_empty() && self.preedit.is_empty() {
             let x = r.x + ui.s(3.0);
-            ui.label(Rect::new(x, r.y, r.w, line), 0.0, size / ui.scale, Span::new(hint, theme::DIM.alpha(0.8)));
+            ui.label(Rect::new(x, r.y, r.w, line), 0.0, size / ui.scale, Span::new(hint, theme::now().dim.alpha(0.8)));
         }
         let marked = self.editor.selection_bounds().filter(|_| focused);
-        self.editor.with_buffer(|b| ui.text.draw_buffer(ui.scene, b, x, y, theme::TEXT, marked));
+        self.editor.with_buffer(|b| ui.text.draw_buffer(ui.scene, b, x, y, theme::now().text, marked));
         let mut at = Rect::new(x + cx, y + cy, ui.s(1.5).max(1.0), line);
         if focused && !self.preedit.is_empty() {
-            let w = ui.width(size / ui.scale, Span::new(&self.preedit, theme::TEXT));
+            let w = ui.width(size / ui.scale, Span::new(&self.preedit, theme::now().text));
             let p = Rect::new(at.x, at.y, w, line);
-            ui.scene.rect(p, theme::SURFACE_HIGH);
-            ui.label(Rect::new(p.x, p.y, p.w + 2.0, p.h), 0.0, size / ui.scale, Span::new(&self.preedit, theme::TEXT));
+            ui.scene.rect(p, theme::now().surface_high);
+            ui.label(Rect::new(p.x, p.y, p.w + 2.0, p.h), 0.0, size / ui.scale, Span::new(&self.preedit, theme::now().text));
             at.x += w;
         }
         if focused && cursor_on {
-            ui.scene.rect(at.round(), theme::TEXT);
+            ui.scene.rect(at.round(), theme::now().text);
         }
         ui.scene.pop_clip();
         at

@@ -4,8 +4,9 @@ OpenGL) and in Wayland (weston). All on displays of their own.
   python3 tests/window.py target/debug/ai-terminal [DIRECTORY] [NAME...]
 
 Pictures of what went wrong are left in DIRECTORY. NAME: x11, gl, wayland.
-Needs Xvfb, xdotool, xclip, ImageMagick, weston, wl-clipboard and a Vulkan and
-OpenGL driver (mesa's do without a card). After a wanted change of looks:
+Needs Xvfb, xdotool, xclip, ImageMagick, weston, wl-clipboard, dbus-daemon,
+python3-dbus, python3-gi, the font Fira Code, and a Vulkan and OpenGL driver
+(mesa's do without a card). After a wanted change of looks:
 UPDATE=1 python3 tests/window.py ... x11"""
 import os, pathlib, shutil, subprocess, sys, tempfile, threading, time, traceback
 
@@ -73,12 +74,12 @@ class Desk:
     def x(self, *argv):
         return subprocess.run(["xdotool", *map(str, argv)], env=self.env, capture_output=True, text=True, timeout=20).stdout
 
-    def configure(self, terminal=""):
+    def configure(self, terminal="", font="", colors=""):
         d = self.dir / "config/ai-terminal"
         d.mkdir(parents=True, exist_ok=True)
         api = "gl" if self.kind == "gl" else "vulkan"
         new = d / "new"
-        new.write_text(f'[terminal]\n{terminal}\n[gpu]\napi = "{api}"\n[window]\nwidth = 800.0\nheight = 500.0\nhide_mouse = false\n[keys]\n"f5" = "select-all"\n')
+        new.write_text(f'[terminal]\n{terminal}\n[gpu]\napi = "{api}"\n[window]\nwidth = 800.0\nheight = 500.0\nhide_mouse = false\n[font]\n{font}\n[colors]\n{colors}\n[keys]\n"f5" = "select-all"\n')
         new.rename(d / "config.toml")
 
     def open(self, **env):
@@ -137,6 +138,11 @@ class Desk:
             before, last[0] = last[0], now
             return before == now and now[1] > 20
         until("nothing is drawn, or it never stops", same)
+
+    def color(self, x, y):
+        self.alive()
+        out = subprocess.run(["convert", self.picture(), "-format", f"%[hex:p{{{x},{y}}}]", "info:"], capture_output=True, text=True, check=True).stdout
+        return "#" + out[:6]
 
     def colors(self):
         return int(subprocess.run(["identify", "-format", "%k", self.dir / "now.png"], capture_output=True, text=True, check=True).stdout)
@@ -197,10 +203,20 @@ class Desk:
 
 def looks(d):
     d.open()
+    compare(d, "window")
+    # Another theme, as soon as the settings are saved.
+    d.configure(colors='theme = "light"')
+    until("the light theme did not come", lambda: d.color(300, 300) == "#EFF1F5", 5)
+    # When it has been said that the settings have been read.
+    until("the message stays", lambda: d.color(400, 466) == "#EFF1F5", 10)
+    compare(d, "window-light")
+
+
+def compare(d, name):
     # In weston there is no header, and nothing to compare with.
     if d.wayland:
         return
-    want = HERE / "window.png"
+    want = HERE / f"{name}.png"
     got = d.picture("looks")
     if os.environ.get("UPDATE"):
         shutil.copy(got, want)
@@ -210,7 +226,50 @@ def looks(d):
     r = subprocess.run(["compare", *part, "-metric", "AE", "-fuzz", "12%", want, got, d.dir / "difference.png"], capture_output=True, text=True)
     n = float(r.stderr.split()[0])
     if n > 40:
-        raise Failed(f"{n:.0f} pixels are not as in tests/window.png")
+        raise Failed(f"{n:.0f} pixels are not as in tests/{name}.png")
+
+
+def follows_the_desktop(d):
+    """Light or dark, as xdg-desktop-portal says, and themes in files."""
+    says = d.dir / "portal"
+    says.write_text("2")
+    address = f"unix:path={d.dir}/bus"
+    d.start(["dbus-daemon", "--session", "--nofork", "--address", address])
+    until("no dbus", (d.dir / "bus").exists)
+    d.env["DBUS_SESSION_BUS_ADDRESS"] = address
+    try:
+        # The system's python3 has dbus, not always the one that runs this.
+        pythons = [sys.executable, *sorted(map(str, pathlib.Path("/usr/bin").glob("python3*[0-9]")))]
+        python = next(p for p in pythons if subprocess.run([p, "-c", "import dbus, gi"], capture_output=True).returncode == 0)
+        portal = d.start([python, str(HERE / "fake_portal.py"), str(says)])
+        log = d.dir / f"{pathlib.Path(portal.args[0]).name}.log"
+        until("no portal", lambda: "ready" in log.read_text())
+        d.configure(colors='theme = "system"\nwhen_dark = "mine"')
+        d.open()
+        until("not light like the desktop", lambda: d.color(300, 300) == "#EFF1F5", 5)
+        themes = d.dir / "config/ai-terminal/themes"
+        themes.mkdir()
+        time.sleep(0.2)
+        (themes / "mine.toml").write_text("background = '#102030'\n")
+        says.write_text("1")
+        until("not dark like the desktop", lambda: d.color(300, 300) == "#102030", 5)
+        (themes / "mine.toml").write_text("background = '#203040'\n")
+        until("the theme's file is not read again", lambda: d.color(300, 300) == "#203040", 5)
+    finally:
+        del d.env["DBUS_SESSION_BUS_ADDRESS"]
+
+
+def ligatures(d):
+    pictures = []
+    for on in ("false", "true"):
+        d.configure(font=f'family = "Fira Code"\nligatures = {on}')
+        d.open()
+        d.x("type", "--delay", 20, "a => b != c")
+        d.settled()
+        pictures.append(d.picture(f"ligatures-{on}").read_bytes())
+        d.close()
+    if pictures[0] == pictures[1]:
+        raise Failed("=> is drawn as before")
 
 
 def marking_copies(d):
@@ -292,7 +351,7 @@ def crashes(d):
         raise Failed("the user was not told of the crash")
 
 
-TESTS = [looks, marking_copies, marking_need_not_copy, pasting, typing, crashes]
+TESTS = [looks, follows_the_desktop, ligatures, marking_copies, marking_need_not_copy, pasting, typing, crashes]
 
 
 def main():
@@ -341,4 +400,5 @@ def main():
     sys.exit(bool(wrong))
 
 
-main()
+if __name__ == "__main__":
+    main()

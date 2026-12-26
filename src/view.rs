@@ -79,7 +79,7 @@ pub struct View {
 impl View {
     pub fn new() -> Self {
         Self {
-            grid: Rc::default(), extras: Vec::new(), holders: Vec::new(), pictures: Vec::new(), marks: Vec::new(), cursor: None, cursor_at: None, cursor_color: theme::TITLE,
+            grid: Rc::default(), extras: Vec::new(), holders: Vec::new(), pictures: Vec::new(), marks: Vec::new(), cursor: None, cursor_at: None, cursor_color: theme::now().title,
             made_for: (u64::MAX, 0, 0), top: 0, row: Vec::new(),
         }
     }
@@ -221,8 +221,8 @@ impl View {
                     continue;
                 }
                 match mark {
-                    Mark::Match => (fg, bg, solid) = (theme::CRUST, theme::YELLOW, true),
-                    Mark::Current => (fg, bg, solid) = (theme::CRUST, theme::PEACH, true),
+                    Mark::Match => (fg, bg, solid) = (theme::now().found_text, theme::now().found, true),
+                    Mark::Current => (fg, bg, solid) = (theme::now().found_text, theme::now().found_current, true),
                     Mark::Selected => (bg, solid) = (theme.selection, true),
                     Mark::Link => linked = true,
                     Mark::Cursor => (fg, bg, solid) = (theme.background, self.cursor_color, true),
@@ -247,9 +247,7 @@ impl View {
             }
             let wide = flags.contains(Flags::WIDE_CHAR);
             if !matches!(c.c, ' ' | '\t' | '\0') {
-                let style = if flags.contains(Flags::BOLD) { BOLD } else { 0 }
-                    | if flags.contains(Flags::ITALIC) { ITALIC } else { 0 }
-                    | if wide { WIDE } else { 0 };
+                let style = style(flags) | if wide { WIDE } else { 0 };
                 let glyph = text.cell_glyph(c.c, c.zerowidth().unwrap_or(&[]), style);
                 (out.uv, out.offset, out.kind) = (glyph.uv, glyph.offset, glyph.kind);
                 extras.extend(glyph.more.iter().map(|&(sprite, x, y)| Extra::Glyph { column, sprite, x, y, color: fg }));
@@ -270,6 +268,9 @@ impl View {
                     _ => extras.push(Extra::Line { column, count: more, flags, color, fg }),
                 }
             }
+        }
+        if text.ligatures {
+            ligatures(cells, marks, text, &mut self.row, &mut extras);
         }
         let mut grid = self.grid.borrow_mut();
         grid.set(row, &self.row);
@@ -319,6 +320,45 @@ impl View {
         let w = if wide { 2.0 * cell.w } else { cell.w };
         Some(Rect::new(x + column as f32 * cell.w, y + row as f32 * cell.h, w, cell.h))
     }
+}
+
+fn style(flags: Flags) -> u8 {
+    let bold = if flags.contains(Flags::BOLD) { BOLD } else { 0 };
+    bold | if flags.contains(Flags::ITALIC) { ITALIC } else { 0 }
+}
+
+/// Puts one sign in the place of several, where the font has it.
+fn ligatures(cells: &[Cell], marks: &[(Mark, usize, usize)], text: &mut Text, row: &mut [gfx::Cell], extras: &mut Vec<Extra>) {
+    let mut from = 0;
+    while from < cells.len() {
+        let to = join(cells, from, marks).max(from + 1);
+        if to > from + 1 && !cells[from].flags.contains(Flags::HIDDEN) {
+            let run: String = cells[from..to].iter().map(|c| c.c).collect();
+            if let Some(glyphs) = text.ligature(&run, style(cells[from].flags)) {
+                for out in &mut row[from..to] {
+                    *out = gfx::Cell { at: out.at, bg: out.bg, fg: out.fg, ..Default::default() };
+                }
+                extras.extend(glyphs.iter().map(|&(at, (sprite, x, y))| {
+                    let column = from + at;
+                    Extra::Glyph { column, sprite, x, y, color: Rgba(row[column].fg) }
+                }));
+            }
+        }
+        from = to;
+    }
+}
+
+/// Up to where the characters from a column on may be one sign (=>, !=): they
+/// look the same, and neither the cursor nor a selection ends among them.
+fn join(cells: &[Cell], from: usize, marks: &[(Mark, usize, usize)]) -> usize {
+    let first = &cells[from];
+    let same = |(i, c): &(usize, &Cell)| {
+        matches!(c.c, '!'..='/' | ':'..='@' | '['..='`' | '{'..='~')
+            && (c.fg, c.bg, c.flags & !Flags::WRAPLINE) == (first.fg, first.bg, first.flags & !Flags::WRAPLINE)
+            && c.extra.is_none()
+            && (*i == from || !marks.iter().any(|(_, a, b)| a == i || b + 1 == *i))
+    };
+    cells.iter().enumerate().skip(from).take(32).take_while(same).last().map_or(from, |(i, _)| i + 1)
 }
 
 /// A cell where a program wants a part of a picture.
@@ -464,6 +504,30 @@ pub mod tests {
         let mut view = View::new();
         view.update(screen, &mut text, &Theme::new(&Default::default()), &Look { focused: true, cursor_on: true, ..Default::default() });
         view
+    }
+
+    #[test]
+    fn characters_that_may_be_one() {
+        let t = term(20, "a => b \x1b[31m!\x1b[32m= ==");
+        let row = &t.grid()[Line(0)][..];
+        let to = |from, marks: &[_]| join(row, from, marks);
+        assert_eq!((to(0, &[]), to(2, &[])), (0, 4));
+        // Not over two colours.
+        assert_eq!((to(7, &[]), to(8, &[])), (8, 9));
+        // Not under the cursor, nor where a selection ends.
+        assert_eq!((to(2, &[(Mark::Cursor, 3, 3)]), to(2, &[(Mark::Selected, 0, 2)]), to(2, &[(Mark::Selected, 0, 9)])), (3, 3, 4));
+
+        // The terminal's own font has none of them.
+        let font = config::Font { ligatures: true, ..config::Config::default().font };
+        let mut text = Text::new(crate::text::Fonts::find(&font), &font, 1.0);
+        assert!(text.ligature("=>", 0).is_none());
+        // Fira Code does, where it is installed (tests/window.py has it).
+        let font = config::Font { family: "Fira Code".into(), ..font };
+        let mut text = Text::new(crate::text::Fonts::find(&font), &font, 1.0);
+        if let Some(glyphs) = text.ligature("=>", 0) {
+            assert!(!glyphs.is_empty() && glyphs.iter().all(|(at, _)| *at < 2));
+            assert!(text.ligature(",a", 0).is_none());
+        }
     }
 
     #[test]
