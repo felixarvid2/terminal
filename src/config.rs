@@ -123,7 +123,7 @@ impl Default for Terminal {
             shell_integration: true,
             confirm_close: true,
             clipboard_write: true,
-            copy_on_select: false,
+            copy_on_select: true,
             notify_after: 10,
             command_on_top: true,
             minimum_contrast: 1.0,

@@ -88,11 +88,8 @@ impl App {
                 let mut s = Selection::new(SelectionType::Simple, from, Side::Left);
                 s.update(to, Side::Right);
                 screen.selection = Some(s);
-                let text = screen.selection_to_string();
                 drop(screen);
-                if let (Some(text), Some(c)) = (text, &mut self.clipboard) {
-                    c.mark(text);
-                }
+                self.selected();
             }
         }
         self.redraw();

@@ -23,8 +23,9 @@
 #confirm_close = true
 # Program får lägga text i urklipp (OSC 52). De får aldrig läsa det.
 #clipboard_write = true
-# Lägg det du markerar i urklipp direkt, utan Ctrl+Shift+C.
-#copy_on_select = false
+# Lägg det du markerar i urklipp direkt, utan Ctrl+Shift+C. false: bara
+# mittenknappen klistrar in det.
+#copy_on_select = true
 # Säg till när ett kommando som tagit så här många sekunder är klart, om fönstret
 # eller fliken inte syns. 0: aldrig.
 #notify_after = 10
