@@ -85,8 +85,8 @@ Inga nya funktioner.
 
 ## 1.2: Bilder och sparade uppsättningar
 
-- [ ] Rörliga bilder i kittys protokoll. De pausas när de inte syns
-- [ ] Spara en uppsättning flikar, rutor och kommandon under ett namn, och öppna den igen
+- [x] Rörliga bilder i kittys protokoll. De pausas när de inte syns
+- [x] Spara en uppsättning flikar, rutor och kommandon under ett namn, och öppna den igen
 
 **Klar när** en rörlig bild utanför synfältet inte kostar någon processortid.
 

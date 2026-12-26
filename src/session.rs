@@ -21,7 +21,7 @@ use alacritty_terminal::{
     grid::Dimensions,
     index::{Column, Line, Point},
     sync::FairMutex,
-    term::{self, ClipboardType, Osc52, Term, cell::Flags},
+    term::{self, ClipboardType, Osc52, Term, TermMode, cell::Flags},
     tty::{self, ChildEvent, EventedPty, EventedReadWrite},
     vte::ansi::{CursorShape as VteShape, CursorStyle, Rgb},
 };
@@ -31,6 +31,7 @@ use crate::{
     agent::question::{Finished, Place},
     blocks,
     config::{self, CursorShape},
+    input,
     marks::{Capture, Mark},
     ssh::Call,
     stream::{Piece, Progress, Screen, Stream, scheme},
@@ -94,6 +95,8 @@ struct Shared {
     /// Nobody will see what is left.
     closing: AtomicBool,
     away: Mutex<Option<Away>>,
+    /// What the user has started, if it is not private.
+    running: Mutex<Option<String>>,
 }
 
 /// What the program has written and the screen does not show yet. One thread
@@ -147,6 +150,7 @@ impl Shared {
             light: AtomicBool::new(false),
             closing: AtomicBool::new(false),
             away: Mutex::default(),
+            running: Mutex::default(),
         })
     }
 
@@ -242,7 +246,7 @@ pub struct Session {
 impl Session {
     pub fn start(
         config: &config::Terminal,
-        launch: Launch,
+        mut launch: Launch,
         cwd: Option<PathBuf>,
         size: Size,
         cell: (u32, u32),
@@ -264,6 +268,9 @@ impl Session {
         let notify: Notify = Arc::new(notify);
         let proxy = Proxy { shared: shared.clone(), notify: notify.clone() };
         let term = Arc::new(FairMutex::new(Screen::new(Term::new(options_for(config), &size, proxy), config.scrollback)));
+        // Each line as if it had been typed. A tab would be a question.
+        let first = launch.first.take().map(|f| input::paste(&f.replace('\t', " "), TermMode::NONE)).filter(|f| !f.is_empty());
+        let mut first = first.map(|f| [f, b"\r".to_vec()].concat());
         let session = Self {
             term: term.clone(),
             size,
@@ -275,6 +282,9 @@ impl Session {
             ended: false,
             server: RefCell::new(None),
         };
+        if !launch.tells() {
+            first.take().into_iter().for_each(|f| session.write(f));
+        }
         let worker = Worker {
             term,
             shared,
@@ -283,6 +293,7 @@ impl Session {
             shell: launch.shell,
             stream: Stream::new(),
             prompt_end: None,
+            first,
             running: None,
             name: launch.name().to_string(),
             outer: None,
@@ -368,6 +379,20 @@ impl Session {
         call
     }
 
+    /// How to start again what runs here now. None: only a shell.
+    pub fn command(&self) -> Option<String> {
+        if self.ended {
+            return None;
+        }
+        if let Some(call) = self.server() {
+            return Some(shell::line(["ssh".into()].into_iter().chain(call.again())));
+        }
+        if !self.launch.shell {
+            return Some(shell::line([&self.launch.program].into_iter().chain(&self.launch.args)));
+        }
+        self.shared.running.lock().unwrap().clone()
+    }
+
     /// Where a command would run now.
     pub fn place(&self) -> Place {
         let Some(call) = self.server() else {
@@ -433,6 +458,8 @@ pub(crate) struct Worker {
     stream: Stream,
     /// The column where the command line starts.
     prompt_end: Option<Column>,
+    /// To be typed at the first prompt.
+    first: Option<Vec<u8>>,
     running: Option<Running>,
     /// The shell, when it is this computer's.
     name: String,
@@ -605,6 +632,7 @@ impl Worker {
             shell: true,
             stream: Stream::new(),
             prompt_end: None,
+            first: None,
             running: None,
             name: String::new(),
             outer: None,
@@ -645,7 +673,7 @@ impl Worker {
     fn turn(&mut self, bytes: &[u8]) -> usize {
         self.stream.light = self.shared.light.load(Ordering::Relaxed);
         let mut screen = self.term.lock();
-        let (running, prompt_end, outer) = (&mut self.running, &mut self.prompt_end, &mut self.outer);
+        let (running, prompt_end, first, outer) = (&mut self.running, &mut self.prompt_end, &mut self.first, &mut self.outer);
         let used = self.stream.feed(&mut screen, bytes, |screen, piece| match piece {
             Piece::Bytes(b) => {
                 if let Some(r) = running {
@@ -658,6 +686,10 @@ impl Worker {
                 let line = screen.id(cursor.line);
                 // Marks on the other screen say nothing about this one.
                 let here = screen.counts();
+                // fish does not tell where the prompt ends.
+                if matches!(mark, Mark::PromptEnd) || matches!(mark, Mark::PromptStart) && self.name == "fish" {
+                    first.take().into_iter().for_each(|f| self.shared.send(Msg::Write(f.into())));
+                }
                 match mark {
                     Mark::PromptStart if here => {
                         let oldest = screen.id(screen.topmost_line());
@@ -680,11 +712,13 @@ impl Worker {
                         if here {
                             screen.blocks.output_starts(line);
                         }
+                        self.shared.running.lock().unwrap().clone_from(&command);
                         *running = Some(Running { command, private, full_screen: false, visited: false, capture: Capture::default() });
                         (self.notify)(SessionEvent::CommandStarted);
                     }
                     Mark::CommandEnd { status } => {
                         if let Some(r) = running.take() {
+                            *self.shared.running.lock().unwrap() = None;
                             // Of ssh itself it is only this one.
                             let status = status.filter(|s| !r.visited || *s == 255);
                             if here {
@@ -839,13 +873,17 @@ mod tests {
     /// A shell with an empty home, so that the tests do not depend on (or
     /// touch) the history and settings of whoever runs them.
     fn shell(name: &str, rc: (&str, &str)) -> Option<(Tab, PathBuf)> {
+        shell_with(name, rc, None)
+    }
+
+    fn shell_with(name: &str, rc: (&str, &str), first: Option<&str>) -> Option<(Tab, PathBuf)> {
         let program = ["/usr/bin", "/bin", "/usr/local/bin"].iter().map(|d| format!("{d}/{name}")).find(|p| std::path::Path::new(p).exists())?;
         let home = std::env::temp_dir().join(format!("ait-test-{name}-{}-{:?}", std::process::id(), std::thread::current().id()));
         let rc_path = home.join(rc.0);
         std::fs::create_dir_all(rc_path.parent().unwrap()).unwrap();
         std::fs::write(rc_path, rc.1).unwrap();
         // Other tests may write the scripts at the same time; that is the point of the rename.
-        let mut launch = Launch::shell(&[program], true);
+        let mut launch = Launch::shell(&[program], true).with_first(first.map(Into::into));
         launch.env.extend([("HOME".into(), home.display().to_string()), ("XDG_CONFIG_HOME".into(), home.join(".config").display().to_string()),
                            ("XDG_DATA_HOME".into(), home.display().to_string()), ("HISTFILE".into(), home.join("hist").display().to_string())]);
         Some((Tab::new(launch), home))
@@ -887,6 +925,36 @@ mod tests {
         drop(tab);
         // Not always possible: the shell may be writing its history there.
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn what_is_typed_first() {
+        // dash has no marks: it is typed before there is a prompt.
+        for (name, rc) in [("bash", ".bashrc"), ("zsh", ".zshrc"), ("fish", ".config/fish/config.fish"), ("dash", ".x")] {
+            let command = "echo one\necho \t'tw\x1b[Ao' && sleep 60";
+            let Some((tab, home)) = shell_with(name, (rc, ""), Some(command)) else { continue };
+            assert_eq!(tab.session.launch.first, None, "{name}: not once more when it is opened again");
+            let end = Instant::now() + Duration::from_secs(9);
+            let busy = || tab.session.busy().as_deref() == Some("sleep");
+            while !(busy() && (name == "dash" || tab.session.command().is_some_and(|c| c.contains("sleep")))) {
+                assert!(Instant::now() < end, "{name}:\n{}", tab.screen());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            // What is running, as it was typed. Not when nobody has told.
+            let runs = tab.session.command();
+            assert_eq!(runs.as_deref(), (name != "dash").then_some("echo  'tw[Ao' && sleep 60"), "{name}");
+            assert_eq!(tab.screen().matches("sleep 60").count(), 1, "{name}:\n{}", tab.screen());
+            assert!(tab.screen().matches("one").count() == 2 && tab.screen().matches("tw[Ao").count() == 2, "{name}:\n{}", tab.screen());
+            if name != "dash" {
+                tab.session.write(&b"\x03"[..]);
+                while tab.session.command().is_some() {
+                    assert!(Instant::now() < end, "{name}: it has ended");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            drop(tab);
+            let _ = std::fs::remove_dir_all(home);
+        }
     }
 
     /// Everything but ssh itself: the command that it takes to the server,

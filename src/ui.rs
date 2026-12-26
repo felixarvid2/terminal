@@ -58,6 +58,10 @@ pub enum Action {
     Split(bool),
     /// On the pane's server: in a new tab, or beside the pane or below it.
     OnServer(Option<bool>),
+    /// Asks for the name, or which one.
+    SaveSet,
+    OpenSet,
+    OpenNamed(String),
     ToPane(Way),
     Grow(Way),
     ZoomPane,

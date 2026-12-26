@@ -95,6 +95,8 @@ impl From<accesskit_winit::Event> for UserEvent {
 pub struct Options {
     pub command: Vec<String>,
     pub cwd: Option<PathBuf>,
+    /// Tabs that have been saved under a name.
+    pub set: Option<String>,
 }
 
 /// The window's size and state, in pixels.
@@ -127,6 +129,8 @@ pub enum Confirm {
     Close(u64, Vec<String>),
     Window(Vec<String>),
     Paste(String),
+    /// A set that has this name already.
+    Replace(String),
 }
 
 pub enum Overlay {
@@ -244,6 +248,8 @@ pub struct App {
     /// The tabs for the next time, if that is wanted. They are written when
     /// the window closes, and now and then before that: it may not get to it.
     pub store: Option<saved::Store>,
+    /// The set that was last opened or saved.
+    pub set: Option<String>,
     /// The settings are those in the file, or there is none.
     config_read: bool,
     /// The window was not opened for something in particular.
@@ -344,6 +350,7 @@ impl App {
             started: now,
             exit: false,
             store: None,
+            set: None,
             config_read,
             plain: false,
             to_save: false,
@@ -405,7 +412,7 @@ impl App {
             argv => Launch::command(argv),
         };
         // A window for something else has nothing to do with the saved tabs.
-        self.plain = self.options.command.is_empty() && self.options.cwd.is_none();
+        self.plain = self.options.command.is_empty() && self.options.cwd.is_none() && self.options.set.is_none();
         if !self.config.window.restore_tabs {
             // Not when the file could not be read: that may say otherwise.
             if self.config_read {
@@ -414,7 +421,8 @@ impl App {
         } else if self.plain {
             self.store = saved::Store::open();
         }
-        if !self.restore() {
+        let set = self.options.set.take().is_some_and(|name| self.open_set(&name));
+        if !set && !self.restore() {
             let cwd = self.options.cwd.take().or_else(|| std::env::current_dir().ok());
             self.open_tab(launch, cwd, None);
         }
@@ -728,6 +736,9 @@ impl App {
             }
             Action::Reopen => self.reopen(),
             Action::Rename => self.rename(),
+            Action::SaveSet => self.name_set(),
+            Action::OpenSet => self.choose_set(),
+            Action::OpenNamed(name) => drop(self.open_set(&name)),
             Action::StepTab(step) => self.step_tab(step),
             Action::MoveTab(step) => self.move_tab(step),
             Action::NthTab(i) => {
@@ -832,6 +843,7 @@ impl App {
                 Overlay::Confirm(Confirm::Close(id, _), _) => self.close(id, false),
                 Overlay::Confirm(Confirm::Window(_), _) => self.exit = true,
                 Overlay::Confirm(Confirm::Paste(text), _) => self.type_text(&text),
+                Overlay::Confirm(Confirm::Replace(name), _) => self.save_set(name, true),
                 other => self.overlay = other,
             },
             Action::Help => self.overlay = Overlay::Help,
@@ -2272,6 +2284,9 @@ impl App {
                 running(programs),
                 tr("Close"),
             ),
+            Confirm::Replace(name) => {
+                (fill("Replace {name}?", &[("name", name)]), tr("Tabs have already been saved under that name. What you have changed in the file yourself goes away.").into(), tr("Replace"))
+            }
             Confirm::Window(programs) => (tr("Close the window?").into(), running(programs), tr("Close")),
             Confirm::Paste(text) => {
                 const SHOWN: usize = 8;

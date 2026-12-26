@@ -22,6 +22,17 @@ pub struct Launch {
     /// A shell, rather than a program given with -e: closing it is no loss
     /// while it waits at its prompt.
     pub shell: bool,
+    /// To be typed at its first prompt.
+    pub first: Option<String>,
+    /// It tells when it has a prompt.
+    tells: bool,
+}
+
+/// The words as they are written in a shell.
+pub fn line<S: AsRef<str>>(words: impl IntoIterator<Item = S>) -> String {
+    let plain = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || "-_=+:,./@%".contains(c));
+    let quoted = |w: &str| if plain(w) { w.to_string() } else { format!("'{}'", w.replace('\'', r"'\''")) };
+    words.into_iter().map(|w| quoted(w.as_ref())).collect::<Vec<_>>().join(" ")
 }
 
 impl Launch {
@@ -39,7 +50,7 @@ impl Launch {
                 (shell.unwrap_or_else(|| "/bin/sh".into()), Vec::new())
             }
         };
-        let plain = Self { program, args, env: Vec::new(), shell: true };
+        let plain = Self { program, args, shell: true, ..Default::default() };
         if !integrate {
             return plain;
         }
@@ -68,6 +79,15 @@ impl Launch {
         self
     }
 
+    /// The same, with this at its first prompt.
+    pub fn with_first(self, first: Option<String>) -> Self {
+        Self { first, ..self }
+    }
+
+    pub fn tells(&self) -> bool {
+        self.tells
+    }
+
     /// Another shell on the server of a pane.
     pub fn on_server(call: &Call, directory: Option<String>, integrate: bool) -> Self {
         let plain = Self { program: "ssh".into(), args: call.again(), ..Default::default() };
@@ -76,7 +96,7 @@ impl Launch {
                 program: exe.to_string_lossy().into_owned(),
                 args: ["--ssh".into()].into_iter().chain(plain.args).collect(),
                 env: directory.map(|d| (ssh::DIRECTORY.into(), d)).into_iter().collect(),
-                shell: false,
+                ..Default::default()
             },
             _ => plain,
         }
@@ -84,6 +104,7 @@ impl Launch {
 
     fn integrated(mut self, dir: &Path, zdotdir: Option<String>) -> Self {
         let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        self.tells = true;
         match self.name() {
             // --rcfile only counts for an interactive shell that is no login
             // shell; arguments of the user's own may say otherwise.
@@ -95,7 +116,7 @@ impl Launch {
                 self.env.push(("ZDOTDIR".into(), at("zsh")));
             }
             "fish" => self.args.extend(["--init-command".into(), format!("source '{}'", at("fish.fish"))]),
-            _ => {}
+            _ => self.tells = false,
         }
         self
     }
@@ -148,6 +169,15 @@ fn parse_containers(table: &str) -> Vec<String> {
         .collect()
 }
 
+/// And back again.
+pub fn untilde(path: &str) -> PathBuf {
+    let rest = path.strip_prefix('~').filter(|r| r.is_empty() || r.starts_with('/'));
+    match rest.zip(env::var_os("HOME")) {
+        Some((rest, home)) => Path::new(&home).join(rest.trim_start_matches('/')),
+        None => path.into(),
+    }
+}
+
 /// A path with ~ for the home directory.
 pub fn tilde(path: &Path) -> String {
     match env::var_os("HOME").and_then(|h| path.strip_prefix(&h).ok().map(Path::to_path_buf)) {
@@ -162,7 +192,7 @@ mod tests {
     use super::*;
 
     fn sh(program: &str, args: &[&str]) -> Launch {
-        Launch { program: program.into(), args: args.iter().map(|s| s.to_string()).collect(), env: vec![], shell: true }
+        Launch { program: program.into(), args: args.iter().map(|s| s.to_string()).collect(), shell: true, ..Default::default() }
     }
 
     #[test]
@@ -174,6 +204,16 @@ mod tests {
         assert_eq!(z.env, [("AIT_ZDOTDIR".into(), "/z".into()), ("ZDOTDIR".into(), "/run/x/zsh".into())]);
         assert_eq!(sh("/usr/bin/fish", &[]).integrated(dir, None).args[0], "--init-command");
         assert_eq!(sh("/bin/dash", &[]).integrated(dir, None), sh("/bin/dash", &[]));
+    }
+
+    #[test]
+    fn lines_of_words() {
+        assert_eq!(line(["ssh", "-p", "22", "--", "me@web1", "it's", "", "a;b", "å"]), r"ssh -p 22 -- me@web1 'it'\''s' '' 'a;b' 'å'");
+        assert_eq!(untilde("/a/~"), Path::new("/a/~"));
+        assert_eq!(untilde("~x"), Path::new("~x"));
+        if let Some(home) = env::var_os("HOME") {
+            assert_eq!((untilde("~"), untilde("~/a b")), (PathBuf::from(&home), Path::new(&home).join("a b")));
+        }
     }
 
     #[test]

@@ -492,12 +492,12 @@ impl App {
             }
             Overlay::Overview(marked) => t.focus = self.tabs.get(*marked).map_or(me, |tab| of_action(&Action::Tab(tab.id))),
             Overlay::Palette(p) => {
-                let says = if p.renames() { tr("The tab's name") } else { tr("What do you want to do?") };
+                let says = p.says();
                 let field = t.field(2, Role::TextInput, window, says, &p.field);
                 t.focus = field;
                 // What is typed goes to the field, but the marked one is read.
                 let marked = of_action(&Action::Pick(p.marked()));
-                if !p.renames() && t.top.contains(&marked) && let Some((_, node)) = t.nodes.iter_mut().find(|(i, _)| *i == field) {
+                if !p.names() && t.top.contains(&marked) && let Some((_, node)) = t.nodes.iter_mut().find(|(i, _)| *i == field) {
                     node.set_active_descendant(marked);
                 }
             }

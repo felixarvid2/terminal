@@ -20,8 +20,13 @@ Det som visas i en terminal kan komma från vem som helst: en server, en fil du 
 ## Bilder
 
 - Ett program kan inte be terminalen att läsa en fil. Det får skicka själva bilden. Filnamn besvaras lika vare sig filen finns eller inte.
-- Bildernas storlek och minnet de tar är begränsade.
+- Bildernas storlek och minnet de tar är begränsade, även för rörliga bilder. De spelas bara upp när de syns.
 
+## Sparade uppsättningar
+
+- Kommandona i en uppsättning körs när du öppnar den. Öppna bara filer du har skrivit eller läst själv.
+- Kommandon med lösenord eller nycklar i sparas inte. Reglerna är desamma som för frågor till agenten.
+- Filerna kan bara läsas av dig.
 ## Titlar, aviseringar och svar
 
 - Titlar kortas av och tecken som döljer eller vänder text tas bort. Fönstrets titel kan inte läsas tillbaka av ett program.

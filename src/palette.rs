@@ -1,4 +1,4 @@
-//! A box to type in: every command by name, or a new name for a tab.
+//! A box to type in: every command by name, a set of tabs, or a new name.
 
 use winit::{
     event::KeyEvent,
@@ -11,6 +11,7 @@ use crate::{
     gfx::Rect,
     icons::Icon,
     keys::{self, COMMANDS, Need},
+    sets,
     text::Span,
     theme,
     ui::{Action, NORMAL, SMALL, Ui},
@@ -30,22 +31,49 @@ pub struct Palette {
     cursor_at: Rect,
     rows: Vec<Row>,
     marked: usize,
-    /// Not a command: a new name for this tab.
-    rename: Option<u64>,
+    asks: Asks,
+}
+
+/// What is typed in it.
+enum Asks {
+    Command,
+    /// A new name for this tab.
+    TabName(u64),
+    /// A name to save the tabs under.
+    SetName,
+    /// One of these.
+    Set(Vec<String>),
 }
 
 impl App {
+    fn open_box(&mut self, asks: Asks, text: &str) {
+        let mut field = Field::new(false);
+        field.set(text);
+        field.select_all();
+        self.overlay = Overlay::Palette(Box::new(Palette { field, cursor_at: Rect::default(), rows: Vec::new(), marked: 0, asks }));
+        self.palette_edited();
+    }
+
     pub fn open_palette(&mut self) {
-        let rows = self.commands("");
-        self.overlay = Overlay::Palette(Box::new(Palette { field: Field::new(false), cursor_at: Rect::default(), rows, marked: 0, rename: None }));
+        self.open_box(Asks::Command, "");
+    }
+
+    pub fn name_set(&mut self) {
+        let name = self.set.clone().unwrap_or_default();
+        self.open_box(Asks::SetName, &name);
+    }
+
+    pub fn choose_set(&mut self) {
+        match sets::names() {
+            names if names.is_empty() => self.say(tr("No tabs have been saved under a name yet.")),
+            names => self.open_box(Asks::Set(names), ""),
+        }
     }
 
     pub fn rename(&mut self) {
         let Some(tab) = self.tab() else { return };
-        let mut field = Field::new(false);
-        field.set(&tab.title());
-        field.select_all();
-        self.overlay = Overlay::Palette(Box::new(Palette { field, cursor_at: Rect::default(), rows: Vec::new(), marked: 0, rename: Some(tab.id) }));
+        let (id, title) = (tab.id, tab.title());
+        self.open_box(Asks::TabName(id), &title);
     }
 
     pub fn palette_cursor(&self) -> Rect {
@@ -82,10 +110,17 @@ impl App {
 
     pub fn palette_edited(&mut self) {
         let Overlay::Palette(p) = &self.overlay else { return };
-        if p.rename.is_some() {
-            return;
-        }
-        let rows = self.commands(&p.field.text());
+        let typed = p.field.text();
+        let rows = match &p.asks {
+            Asks::Command => self.commands(&typed),
+            Asks::Set(names) => {
+                let row = |n: &String| Row { label: n.clone(), keys: String::new(), action: Action::OpenNamed(n.clone()) };
+                let mut rows: Vec<_> = names.iter().filter_map(|n| Some((-keys::fits(&typed, n)?, row(n)))).collect();
+                rows.sort_by_key(|(score, _)| *score);
+                rows.into_iter().map(|(_, r)| r).collect()
+            }
+            Asks::TabName(_) | Asks::SetName => return,
+        };
         if let Overlay::Palette(p) = &mut self.overlay {
             (p.rows, p.marked) = (rows, 0);
         }
@@ -115,14 +150,18 @@ impl App {
 
     pub fn pick(&mut self, i: usize) {
         let Overlay::Palette(mut p) = std::mem::replace(&mut self.overlay, Overlay::None) else { return };
-        if let Some(id) = p.rename {
-            let name = p.field.text().trim().to_string();
-            if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
-                tab.name = (!name.is_empty()).then_some(name);
+        let name = p.field.text().trim().to_string();
+        match p.asks {
+            Asks::TabName(id) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    tab.name = (!name.is_empty()).then_some(name);
+                }
+                self.update_title();
             }
-            self.update_title();
-        } else if i < p.rows.len() {
-            self.act(p.rows.swap_remove(i).action);
+            Asks::SetName if !name.is_empty() => self.save_set(name, false),
+            Asks::SetName => {}
+            Asks::Command | Asks::Set(_) if i < p.rows.len() => self.act(p.rows.swap_remove(i).action),
+            Asks::Command | Asks::Set(_) => {}
         }
         self.redraw();
     }
@@ -133,8 +172,18 @@ impl Palette {
         self.marked
     }
 
-    pub fn renames(&self) -> bool {
-        self.rename.is_some()
+    /// There is nothing to choose among.
+    pub fn names(&self) -> bool {
+        matches!(self.asks, Asks::TabName(_) | Asks::SetName)
+    }
+
+    pub fn says(&self) -> &'static str {
+        match self.asks {
+            Asks::Command => tr("What do you want to do?"),
+            Asks::TabName(_) => tr("The tab's name"),
+            Asks::SetName => tr("Save the tabs as"),
+            Asks::Set(_) => tr("Which tabs do you want to open?"),
+        }
     }
 
     pub fn draw(&mut self, ui: &mut Ui, window: Rect, blink: bool) {
@@ -143,19 +192,19 @@ impl Palette {
         let w = ui.s(560.0).min(window.w - ui.s(24.0));
         let room = ((window.h * 0.7 - head - 2.0 * pad) / row).max(1.0) as usize;
         let shown = self.rows.len().min(SHOWN).min(room);
-        let list = if self.rename.is_some() { 0.0 } else { shown.max(1) as f32 * row + pad };
+        let list = if self.names() { 0.0 } else { shown.max(1) as f32 * row + pad };
         let bounds = Rect::new((window.w - w) / 2.0, (window.h * 0.12).max(ui.s(8.0)), w, head + list).round();
         ui.popup(bounds);
 
         let icon = Rect::new(bounds.x + pad, bounds.y, ui.s(28.0), head);
-        ui.icon(if self.rename.is_some() { Icon::Tool } else { Icon::Search }, icon, 16.0, theme::now().dim);
+        ui.icon(if self.names() { Icon::Tool } else { Icon::Search }, icon, 16.0, theme::now().dim);
         let line = self.field.fit(&mut ui.text.fonts, NORMAL * ui.scale, 0.0);
         let left = icon.right() + ui.s(6.0);
         let at = Rect::new(left, (bounds.y + (head - line) / 2.0).round(), bounds.right() - 2.0 * pad - left, line);
         ui.hit(Rect { y: bounds.y, h: head, ..at }, Action::PaletteField);
-        let hint = if self.rename.is_some() { tr("The tab's name") } else { tr("What do you want to do?") };
+        let hint = self.says();
         self.cursor_at = self.field.draw(ui, at, true, blink, hint);
-        if self.rename.is_some() {
+        if self.names() {
             return;
         }
 
@@ -163,8 +212,9 @@ impl Palette {
         ui.scene.rect(Rect::new(bounds.x + thin, bounds.y + head - thin, bounds.w - 2.0 * thin, thin), theme::now().surface_high);
         let mut y = bounds.y + head + pad / 2.0;
         if self.rows.is_empty() {
+            let none = if matches!(self.asks, Asks::Set(_)) { tr("There is no such name.") } else { tr("There is no such command.") };
             let r = Rect::new(bounds.x + 2.0 * pad, y, w - 4.0 * pad, row);
-            ui.label(r, 0.0, NORMAL, Span::new(tr("There is no such command."), theme::now().dim));
+            ui.label(r, 0.0, NORMAL, Span::new(none, theme::now().dim));
         }
         // The marked one is always seen.
         let first = (self.marked + 1).saturating_sub(shown);

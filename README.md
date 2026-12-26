@@ -91,9 +91,10 @@ Alla tangenter kan bytas under `[keys]` i inställningarna. `ai-terminal --keys`
 - **Kommandon som misslyckats** har ett rött streck i kanten och märken i rullningslisten. Bläddrar du i en lång utskrift står kommandot kvar överst; tryck på det för att gå dit.
 - **Långa kommandon** (över 10 sekunder) säger till när de är klara, om fönstret eller fliken inte syns. Program kan också säga till själva (OSC 9, 99 och 777) och visa hur långt de kommit (OSC 9;4). Det kräver `notify-send`.
 - **Flikarna från förra gången** kommer tillbaka om du sätter `restore_tabs = true`: flikar, rutor, namn och kataloger. Kommandon och utskrifter sparas inte.
+- **Uppsättningar**: spara flikar, rutor och kommandon under ett namn och öppna dem igen, från fönstret eller med `ai-terminal --set NAMN`. [Handboken](docs/handbook.md#spara-en-uppsättning) visar hur filen ser ut.
 - **Det du markerar kopieras direkt**, utan Ctrl+Shift+C. Stäng av med `copy_on_select = false`.
 - **Markera med tangenterna** (Ctrl+Shift+X): pilarna eller vi:s tangenter flyttar, `v` markerar och Enter kopierar.
-- **Bilder** från till exempel `chafa`, `timg`, `kitten icat` och `yazi` visas, med [kittys protokoll](https://sw.kovidgoyal.net/kitty/graphics-protocol/) eller sixel. Rörliga bilder står stilla. Program får inte be terminalen att öppna filer; de skickar bilden i stället.
+- **Bilder** från till exempel `chafa`, `timg`, `kitten icat` och `yazi` visas, med [kittys protokoll](https://sw.kovidgoyal.net/kitty/graphics-protocol/) eller sixel. Rörliga bilder i kittys protokoll spelas upp så länge de syns. Program får inte be terminalen att öppna filer; de skickar bilden i stället.
 - **Ljust eller mörkt**: `theme = "light"`, eller `"system"` för att följa skrivbordet. Du kan också [göra egna teman](docs/themes.md).
 - **Ligaturer**, så att `=>` och `!=` ritas som ett tecken, slås på med `ligatures = true`. De följer inte med typsnittet som är valt från början; Fira Code och JetBrains Mono har dem.
 - **Över SSH** visar titeln vilken server du är på, och du kan öppna en ny flik på samma server. Med `ssh_integration = true` fungerar *Förklara* och kommandomärkena där också, [utan att något sparas på servern](docs/handbook.md#över-ssh).
@@ -115,10 +116,11 @@ Alla tangenter kan bytas under `[keys]` i inställningarna. `ai-terminal --keys`
 | `src/search.rs`, `hints.rs` | Sökningen, och valet av länkar och sökvägar |
 | `src/view.rs`, `text.rs`, `custom_glyphs.rs` | Rutnätet, texten och ramtecknen |
 | `src/saved.rs` | Flikarna och rutorna från förra gången |
+| `src/sets.rs` | Uppsättningar som har sparats under ett namn |
 | `src/crash.rs` | Rapporten när något gått fel |
 | `src/theme.rs`, `desktop.rs` | Färgerna, och om skrivbordet är ljust eller mörkt |
 | `src/copy_mode.rs` | Markera text med tangenterna |
-| `src/pictures.rs` | Bilder i terminalen: kittys protokoll och sixel |
+| `src/pictures.rs`, `pictures/film.rs` | Bilder i terminalen: kittys protokoll och sixel |
 | `src/gfx.rs`, `gfx.wgsl` | Grafikkortet |
 | `src/app.rs`, `frame.rs`, `panel.rs`, `ui.rs`, `field.rs` | Fönstret, menyerna och agentens panel |
 | `src/tabs.rs`, `layout.rs` | Flikarna och rutorna |

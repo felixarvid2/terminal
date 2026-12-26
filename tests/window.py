@@ -605,6 +605,76 @@ def films(d):
     both()
 
 
+def sets(d):
+    """Tabs saved under a name, and opened again with what ran in them."""
+    d.configure(terminal='shell = ["/bin/bash"]')
+    (d.dir / ".bashrc").write_text("PS1='here> '\n")
+    (d.dir / "kod").mkdir(exist_ok=True)
+    folder = d.dir / "config/ai-terminal/sets"
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir()
+    out = pathlib.Path(d.env["OUT"])
+    out.unlink(missing_ok=True)
+    (folder / "work.toml").write_text("""[[tab]]
+name = "koden"
+part = 0.3
+beside = [
+  { cwd = "~/kod", command = "pwd >> $OUT; sleep 1000" },
+  { cwd = "/usr" },
+]
+
+[[tab]]
+command = "echo two >> $OUT"
+""")
+
+    def begin():
+        d.app = d.start([d.exe, "--set", "work"])
+        if not d.wayland:
+            w = until("no window", lambda: d.x("search", "--onlyvisible", "--classname", "ai-terminal").split())[-1]
+            d.x("windowfocus", "--sync", w)
+        d.settled()
+
+    def save(name):
+        d.x("key", "ctrl+shift+p")
+        d.x("type", "--delay", 8, "save the tabs")
+        time.sleep(0.3)
+        d.x("key", "Return")
+        time.sleep(0.3)
+        d.x("key", "ctrl+a")
+        d.x("type", "--delay", 8, name)
+        d.x("key", "Return")
+
+    def ran():
+        return sorted(d.written().split()) == sorted([str(d.dir / "kod"), "two"])
+
+    begin()
+    until(f"the commands did not run: {d.written()!r}", ran, 8)
+    save("again")
+    until("nothing was saved", (folder / "again.toml").exists, 8)
+    text = (folder / "again.toml").read_text()
+    for part in ('name = "koden"', "part = 0.30", 'cwd = "~/kod", command = "pwd >> $OUT; sleep 1000"', '{ cwd = "/usr" }'):
+        if part not in text:
+            raise Failed(f"no {part} in\n{text}")
+    if "echo two" in text:
+        raise Failed(f"a command that has ended:\n{text}")
+    # Once more, from the palette. The other name asks first.
+    out.unlink()
+    d.x("key", "ctrl+shift+p")
+    d.x("type", "--delay", 8, "open saved")
+    time.sleep(0.3)
+    d.x("key", "Return")
+    time.sleep(0.3)
+    d.x("type", "--delay", 8, "wor")
+    d.x("key", "Return")
+    until(f"it was not opened: {d.written()!r}", ran, 8)
+    save("again")
+    time.sleep(1)
+    if (folder / "again.toml").read_text() != text:
+        raise Failed("the file was replaced without a question")
+    d.x("key", "Return")
+    until("it was not replaced", lambda: (folder / "again.toml").read_text().count("[[tab]]") == 4, 8)
+
+
 def typing(d):
     d.open()
     d.x("type", "--delay", 30, "echo Hello_World 123 | cat -n")
@@ -635,7 +705,7 @@ def crashes(d):
         raise Failed("the user was not told of the crash")
 
 
-TESTS = [looks, follows_the_desktop, settings, buttons, screen_reader, the_agent, ligatures, marking_copies, marking_need_not_copy, pasting, over_ssh, films, typing, crashes]
+TESTS = [looks, follows_the_desktop, settings, buttons, screen_reader, the_agent, ligatures, marking_copies, marking_need_not_copy, pasting, over_ssh, films, sets, typing, crashes]
 
 
 def main():

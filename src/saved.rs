@@ -34,7 +34,12 @@ pub struct Tab {
 #[serde(untagged)]
 pub enum Place {
     Fork { beside: bool, part: f32, halves: Box<[Place; 2]> },
-    Pane { cwd: Option<String> },
+    Pane {
+        cwd: Option<String>,
+        /// Only in the sets that the user has saved: see sets.rs.
+        #[serde(skip)]
+        command: Option<String>,
+    },
 }
 
 impl Place {
@@ -42,6 +47,14 @@ impl Place {
         match self {
             Self::Pane { .. } => 1,
             Self::Fork { halves, .. } => halves.iter().map(Self::count).sum(),
+        }
+    }
+
+    /// The directory and the command of every pane.
+    pub fn each(&mut self, change: &mut impl FnMut(&mut Option<String>, &mut Option<String>)) {
+        match self {
+            Self::Pane { cwd, command } => change(cwd, command),
+            Self::Fork { halves, .. } => halves.iter_mut().for_each(|h| h.each(change)),
         }
     }
 }
@@ -111,11 +124,11 @@ mod tests {
         // The other windows leave it alone.
         assert!(Store::open_in(&dir).is_none());
         assert_eq!(store.read(), None);
-        let pane = |cwd: &str| Place::Pane { cwd: Some(cwd.into()) };
+        let pane = |cwd: &str| Place::Pane { cwd: Some(cwd.into()), command: None };
         let window = Window {
             active: 1,
             tabs: vec![
-                Tab { name: None, panes: Place::Pane { cwd: None }, active: 0, zoomed: false },
+                Tab { name: None, panes: Place::Pane { cwd: None, command: None }, active: 0, zoomed: false },
                 Tab {
                     name: Some("två".into()),
                     panes: Place::Fork { beside: true, part: 0.25, halves: Box::new([pane("/a"), Place::Fork { beside: false, part: 0.5, halves: Box::new([pane("/b"), pane("/c")]) }]) },
@@ -126,6 +139,13 @@ mod tests {
         };
         store.write(Some(&window)).unwrap();
         assert_eq!(store.read(), Some(window));
+        // Commands are not kept.
+        let window = |command: Option<&str>| {
+            let panes = Place::Pane { cwd: None, command: command.map(Into::into) };
+            Window { active: 0, tabs: vec![Tab { name: None, panes, active: 0, zoomed: false }] }
+        };
+        store.write(Some(&window(Some("secret")))).unwrap();
+        assert_eq!(store.read(), Some(window(None)));
         store.write(None).unwrap();
         store.write(None).unwrap();
         assert_eq!(store.read(), None);

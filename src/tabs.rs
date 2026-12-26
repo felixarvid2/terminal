@@ -3,25 +3,26 @@
 
 use std::{
     collections::VecDeque,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 use alacritty_terminal::term::TermMode;
 
 use crate::{
-    agent::question::Finished,
+    agent::{endpoint, question::Finished, redact::Redactor},
     app::{App, Confirm, Focus, Overlay, UserEvent},
     gfx::Rect,
     layout::{self, Divider, Layout, Way},
     saved::{self, Place},
     session::{Session, Size},
-    shell::Launch,
+    sets,
+    shell::{self, Launch},
     stream::Progress,
     theme,
     ui::Action,
     view::View,
-    words::tr,
+    words::{fill, tr},
 };
 
 /// Progress that has not been told anything new about for this long is over.
@@ -251,13 +252,18 @@ impl App {
         self.activate(at);
     }
 
-    /// What there is to come back to. Only shells: other programs were
-    /// started for something that is over.
-    fn saved(&self) -> Option<saved::Window> {
+    /// What there is to come back to. Only shells, other programs were
+    /// started for something that is over, unless it is for a set: that has
+    /// everything, and the commands that run.
+    fn saved(&self, set: bool) -> Option<saved::Window> {
         let mut out = saved::Window { active: 0, tabs: Vec::new() };
         for (i, tab) in self.tabs.iter().enumerate() {
-            let shell = |id: u64| tab.panes.iter().find(|p| p.id == id && p.session.launch.shell && !p.session.ended);
-            let place = |id: u64| Some(Place::Pane { cwd: shell(id)?.session.cwd().and_then(|d| d.into_os_string().into_string().ok()) });
+            let shell = |id: u64| tab.panes.iter().find(|p| p.id == id && (set || p.session.launch.shell) && !p.session.ended);
+            let place = |id: u64| {
+                let session = &shell(id)?.session;
+                let cwd = session.cwd().and_then(|d| d.into_os_string().into_string().ok());
+                Some(Place::Pane { cwd, command: if set { session.command() } else { None } })
+            };
             let Some(panes) = tab.layout.saved(&place) else { continue };
             let ids = tab.layout.panes().into_iter().filter(|id| shell(*id).is_some());
             let active = ids.take_while(|id| *id != tab.active).count().min(panes.count() - 1);
@@ -272,7 +278,7 @@ impl App {
     pub fn save(&mut self) {
         self.to_save = false;
         self.saved_at = Instant::now();
-        let saved = self.saved();
+        let saved = self.saved(false);
         // A shell that does not start leaves its message in the window, and
         // the tabs from the last time in the file.
         if let Some(store) = self.store.as_ref().filter(|_| saved.is_some() || self.tabs.is_empty()) {
@@ -284,7 +290,17 @@ impl App {
     /// The tabs from the last time. False: there were none.
     pub fn restore(&mut self) -> bool {
         let Some(window) = self.store.as_ref().and_then(saved::Store::read) else { return false };
-        for t in window.tabs {
+        self.add(window.tabs);
+        if self.tabs.is_empty() {
+            return false;
+        }
+        self.activate(window.active);
+        true
+    }
+
+    /// More tabs, after those that there are.
+    fn add(&mut self, tabs: Vec<saved::Tab>) {
+        for t in tabs {
             let mut panes = Vec::new();
             let size = self.size_in(self.terminal_rect());
             let Some(layout) = self.restore_place(t.panes, size, &mut panes) else { continue };
@@ -293,18 +309,63 @@ impl App {
             let id = self.new_id();
             self.tabs.push(Tab { id, name: t.name, layout, panes, active, zoomed, broadcast: false });
         }
-        if self.tabs.is_empty() {
+    }
+
+    /// The tabs that the user has saved under this name. False: it did not
+    /// work, and that has been said.
+    pub fn open_set(&mut self, name: &str) -> bool {
+        let tabs = match sets::read(name) {
+            Ok(tabs) => tabs,
+            Err(e) => {
+                self.say(e);
+                return false;
+            }
+        };
+        let first = self.tabs.len();
+        self.add(tabs);
+        if first == self.tabs.len() {
             return false;
         }
-        self.activate(window.active);
+        self.set = Some(name.into());
+        self.activate(first);
         true
+    }
+
+    /// The tabs, the panes and what runs in them, under a name.
+    pub fn save_set(&mut self, name: String, replace: bool) {
+        match sets::exists(&name) {
+            Err(e) => return self.say(e),
+            Ok(true) if !replace => {
+                self.overlay = Overlay::Confirm(Confirm::Replace(name), false);
+                return self.redraw();
+            }
+            Ok(_) => {}
+        }
+        let Some(mut window) = self.saved(true) else { return };
+        // The rules may be impossible to read. Then there are the usual ones.
+        let redactor = endpoint::redactor().or_else(|_| Redactor::new(&[], &[]));
+        let mut left_out = false;
+        for tab in &mut window.tabs {
+            tab.panes.each(&mut |cwd, command| {
+                *cwd = cwd.take().map(|c| shell::tilde(Path::new(&c)));
+                let safe = |c: &String| redactor.as_ref().is_ok_and(|r| r.redact(c) == *c);
+                left_out |= command.take_if(|c| !safe(c)).is_some();
+            });
+        }
+        let said = match sets::write(&name, &window.tabs) {
+            Err(e) => e,
+            Ok(()) if left_out => fill("Saved as {name}, but not a command with something secret in it.", &[("name", &name)]),
+            Ok(()) => fill("Saved as {name}.", &[("name", &name)]),
+        };
+        self.say(said);
+        self.set = Some(name);
     }
 
     fn restore_place(&mut self, place: Place, size: Size, panes: &mut Vec<Pane>) -> Option<Layout> {
         match place {
-            Place::Pane { cwd } => {
-                let launch = self.shell();
-                let pane = self.start(launch, cwd.map(PathBuf::from).filter(|d| d.is_dir()), size)?;
+            Place::Pane { cwd, command } => {
+                let launch = self.shell().with_first(command);
+                let pane = self.start(launch, cwd.map(|c| shell::untilde(&c)).filter(|d| d.is_dir()), size)?;
                 let id = pane.id;
                 panes.push(pane);
                 Some(Layout::Pane(id))

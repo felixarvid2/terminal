@@ -50,6 +50,8 @@ pub static COMMANDS: &[Command] = {
         command("close-window", "Close the window", &["ctrl+shift+q"], Nothing, A::CloseWindow),
         command("reopen-tab", "Reopen the last closed tab", &["ctrl+shift+alt+t"], Nothing, A::Reopen),
         command("rename-tab", "Rename the tab", &[], Nothing, A::Rename),
+        command("save-set", "Save the tabs, panes and commands under a name", &[], Nothing, A::SaveSet),
+        command("open-set", "Open saved tabs", &[], Nothing, A::OpenSet),
         command("previous-tab", "Previous tab", &["ctrl+pageup"], Nothing, A::StepTab(-1)),
         command("next-tab", "Next tab", &["ctrl+pagedown"], Nothing, A::StepTab(1)),
         command("move-tab-left", "Move the tab to the left", &["ctrl+shift+pageup"], Nothing, A::MoveTab(-1)),

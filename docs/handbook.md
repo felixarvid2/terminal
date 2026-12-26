@@ -34,6 +34,33 @@ Kör du samma sak på flera ställen kan du skriva i alla flikens rutor samtidig
 
 `restore_tabs = true` öppnar flikarna och rutorna från förra gången i samma kataloger.
 
+### Spara en uppsättning
+
+Välj *Spara flikar, rutor och kommandon under ett namn* bland kommandona. Då sparas alla flikar i fönstret med rutor, kataloger och det som körs just nu. *Öppna sparade flikar* öppnar dem igen bredvid de flikar du har, och `ai-terminal --set NAMN` öppnar dem i ett nytt fönster.
+
+Kommandona körs när du öppnar uppsättningen. De skrivs in vid prompten, så skalet finns kvar när de är klara. Ett kommando du började med ett mellanslag sparas inte, och inte heller ett som innehåller ett lösenord eller en nyckel. En ruta med en server öppnar en ny anslutning.
+
+Varje uppsättning är en fil i `~/.config/ai-terminal/sets/` som du kan ändra själv:
+
+```toml
+[[tab]]
+name = "koden"
+part = 0.7                                       # den första rutan får 70 %
+beside = [
+  { cwd = "~/kod", command = "nvim ." },
+  { below = [
+    { cwd = "~/kod", command = "cargo watch" },
+    { cwd = "~/kod" },
+  ] },
+]
+
+[[tab]]
+cwd = "~"
+command = "htop"
+```
+
+`beside` lägger rutor bredvid varandra och `below` under varandra. Ta bort filen för att ta bort uppsättningen.
+
 ## Kopiera och klistra in
 
 Det du markerar kopieras direkt. Dubbelklick tar ett ord och trippelklick en rad, och med Alt markerar du ett block. Använder programmet musen självt, som `htop`, håller du Shift.
@@ -116,8 +143,8 @@ Från 1.0 och fram till 2.0 gäller:
 
 - En inställning som finns behåller sitt namn, sina värden och sin betydelse. Nya kan komma, och en standard kan ändras om det står i nyheterna för versionen.
 - Kommandonas namn, som du använder i `[keys]`, finns kvar. En standardtangent flyttas inte till ett annat kommando.
-- Flaggorna fungerar som i dag: `-e` och `--`, `--working-directory`, `--check`, `--keys`, `--version` och `--help`.
-- Egna teman och språkfiler går att läsa. Saknas nya färger eller texter används de inbyggda.
+- Flaggorna fungerar som i dag: `-e` och `--`, `--working-directory`, `--set`, `--check`, `--keys`, `--version` och `--help`.
+- Egna teman, språkfiler och sparade uppsättningar går att läsa. Saknas nya färger eller texter används de inbyggda.
 - Filerna ligger kvar i `~/.config/ai-terminal/` och `~/.local/state/ai-terminal/`.
 
 Måste något av det ändras för att täppa till ett säkerhetshål står det först i nyheterna. Utseendet, texterna i fönstret och innehållet i det som sparas mellan gångerna ingår inte i löftet.
@@ -138,6 +165,8 @@ Samma lista som `ai-terminal --keys`.
 | `close-window` | Ctrl+Shift+Q | Stäng fönstret |
 | `reopen-tab` | Ctrl+Shift+Alt+T | Öppna den senast stängda fliken igen |
 | `rename-tab` |  | Döp om fliken |
+| `save-set` |  | Spara flikar, rutor och kommandon under ett namn |
+| `open-set` |  | Öppna sparade flikar |
 | `previous-tab` | Ctrl+PgUp | Föregående flik |
 | `next-tab` | Ctrl+PgDn | Nästa flik |
 | `move-tab-left` | Ctrl+Shift+PgUp | Flytta fliken åt vänster |

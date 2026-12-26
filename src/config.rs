@@ -372,7 +372,7 @@ fn parse(text: &str) -> Result<Config, String> {
     Ok(c)
 }
 
-fn said(e: &toml::de::Error, text: &str) -> String {
+pub fn said(e: &toml::de::Error, text: &str) -> String {
     match e.span().map(|s| text[..s.start].matches('\n').count() + 1) {
         Some(n) => format!("{} {n}: {}", tr("Line"), e.message()),
         None => e.message().to_string(),
