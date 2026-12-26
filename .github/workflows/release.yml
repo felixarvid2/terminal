@@ -1,9 +1,13 @@
-# Build the Debian package from main and publish it as a release. Started by
-# hand: Actions > release > Run workflow. The version is Cargo.toml's, and
-# docs/releases/VERSION.md is the text.
+# Build the Debian package from main and publish it as a release. Starts when
+# docs/releases/VERSION.md reaches main, so merging a pull request that has it
+# and raises the version in Cargo.toml is all it takes. By hand, to try again:
+# Actions > release > Run workflow.
 name: release
 
 on:
+  push:
+    branches: [main]
+    paths: ['docs/releases/*.md']
   workflow_dispatch:
 
 permissions:
@@ -12,27 +16,52 @@ permissions:
 concurrency: release
 
 jobs:
-  release:
+  version:
     if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      new: ${{ steps.version.outputs.new }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Version
+        id: version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          newest=$(basename -s .md docs/releases/*.md | sort -V | tail -1)
+          if [ "$newest" != "$version" ]; then
+            echo "::error::Cargo.toml says $version, but the newest text is docs/releases/$newest.md"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if ! gh release view "v$version" > /dev/null 2>&1; then
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_EVENT_NAME" = push ]; then
+            # Only the text of a release that is already out was changed.
+            echo "::notice::v$version is already released, so nothing is published"
+          else
+            echo "::error::v$version is already released: raise the version in Cargo.toml"
+            exit 1
+          fi
+
+  release:
+    needs: version
+    if: needs.version.outputs.new == 'true'
     # The oldest Ubuntu the package is for.
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           persist-credentials: false
-      - name: Version
-        run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          test -f "docs/releases/$version.md"
-          if gh release view "v$version" > /dev/null 2>&1; then
-            echo "::error::v$version is already released: raise the version in Cargo.toml"
-            exit 1
-          fi
-          echo "VERSION=$version" >> "$GITHUB_ENV"
       - name: Rust
         run: |
           rustup toolchain install 1.97.1 --profile minimal

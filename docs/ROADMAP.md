@@ -1,0 +1,129 @@
+# Vägen till 2.0.0
+
+Ett förslag, skrivet efter 0.2.1. Ordningen är viktigare än numren, och det finns inga datum. Varje version släpps när raden *Klar när* stämmer.
+
+Tre regler gäller hela vägen:
+
+- Inget skickas till agenten förrän du ber om det, och hemligheter stryks först.
+- Inget kommando körs utan att du har godkänt det.
+- Terminalen fungerar fullt ut utan agent.
+
+| Version | Handlar om |
+| --- | --- |
+| 0.3 | Prova på riktiga datorer |
+| 0.4 | Utseende |
+| 0.5 | Agenten |
+| 0.6 | Tillgänglighet och inställningar |
+| 1.0 | Något att lita på |
+| 1.1 | SSH |
+| 1.2 | Bilder och sparade uppsättningar |
+| 2.0 | Terminaler som lever vidare, och agenten i en egen ruta |
+
+## 0.3: Prova på riktiga datorer
+
+Hittills är allt provat med programvarurendering och en låtsasagent.
+
+- [ ] Prova på ett riktigt grafikkort: AMD, Intel och en laptop med NVIDIA som andra kort
+- [ ] Prova i COSMIC, även kopiering vid markering i Wayland
+- [ ] Prova agenten mot en riktig `goose serve`
+- [ ] Fönstertester i CI: starta i Xvfb och weston, markera, kopiera, klistra in och jämför skärmbilder
+- [ ] Skriv en kraschrapport till en lokal fil och berätta var den ligger. Den skickas aldrig någonstans
+
+**Klar när** listan *Inte provad än* i releasetexten är tom och fönstertesterna körs på varje PR.
+
+## 0.4: Utseende
+
+Färgerna i rutnätet går att ändra. Rubrikraden, flikarna och panelen har fasta färger. Program som frågar får alltid svaret att temat är mörkt.
+
+- [ ] Ljust tema, och ett val som följer skrivbordets
+- [ ] Teman i egna filer som även färgar rubrikraden, flikarna och panelen
+- [ ] Ligaturer för typsnitt som har dem, avstängda från början
+
+**Klar när** det ljusa temat är läsbart i alla menyer och `src/bench.rs` inte visar att ritningen blivit långsammare.
+
+## 0.5: Agenten
+
+Agenten glömmer samtalet när anslutningen bryts. Svaren går inte att markera med musen.
+
+- [ ] Markera och kopiera text i svaren
+- [ ] Fortsätt samtalet efter ett avbrott, om `goose serve` kan läsa in det igen
+- [ ] Välj flera kommandon och fråga om dem tillsammans
+- [ ] Granska och ändra frågan innan den skickas
+- [ ] Fler mönster för hemligheter, med ett test för varje
+
+**Klar när** ett samtal överlever att `goose serve` startas om.
+
+## 0.6: Tillgänglighet och inställningar
+
+- [ ] Stöd för skärmläsare: menyerna, panelen och det som skrivs ut i terminalen
+- [ ] Nå allt med tangentbordet och se var fokus är
+- [ ] Ett fönster för de vanligaste inställningarna. Det skriver i samma `config.toml` och rör inte dina kommentarer
+- [ ] Översättningar i egna filer, så att fler språk än svenska och engelska går att lägga till
+
+**Klar när** det går att köra ett kommando, läsa svaret och fråga agenten med Orca och utan mus.
+
+## 1.0: Något att lita på
+
+Inga nya funktioner.
+
+- [ ] Inställningar, kommandonamn och flaggor ändras inte på ett sätt som kräver något av dig före 2.0
+- [ ] Ett paketförråd för `apt`, så att nya versioner kommer med systemets uppdateringar
+- [ ] Paket för arm64
+- [ ] Slumpade tester av tolken, bilderna och svaren från agenten, som körs regelbundet
+- [ ] En genomgång av säkerheten: urklipp, länkar, bilder, inklistring och agenten
+- [ ] En handbok utöver README
+
+**Klar när** 0.6 har använts dagligen i en månad utan krasch.
+
+## 1.1: SSH
+
+I dag märks kommandon bara ut i skal på den egna datorn.
+
+- [ ] Se var kommandon börjar och slutar även över SSH, utan att lämna filer på servern
+- [ ] Ny flik eller ruta på samma server som den du är i
+- [ ] Visa tydligt vilken dator rutan är på, och berätta det för agenten
+
+**Klar när** *Förklara* fungerar likadant för ett kommando på en server.
+
+## 1.2: Bilder och sparade uppsättningar
+
+- [ ] Rörliga bilder i kittys protokoll. De pausas när de inte syns
+- [ ] Spara en uppsättning flikar, rutor och kommandon under ett namn, och öppna den igen
+
+**Klar när** en rörlig bild utanför synfältet inte kostar någon processortid.
+
+## 2.0: Terminaler som lever vidare
+
+Här delas programmet i två: en bakgrundsprocess som äger skalen, och fönstret som visar dem. I dag dör skalen med fönstret. Det är en så stor ändring att den får ett eget huvudnummer.
+
+**Terminaler som lever vidare**
+
+- [ ] Fortsätt där du var när fönstret har stängts eller kraschat
+- [ ] Lista, återuppta och avsluta det som kör i bakgrunden
+- [ ] Samma sak på en server över SSH, efter att nätet har brutits
+- [ ] Uppdatera terminalen utan att avsluta det som körs
+- [ ] Dra en flik till ett annat fönster eller ut till ett nytt
+
+**Agenten i en egen ruta**
+
+- [ ] Agenten arbetar i en ruta du ser och kan ta över eller stoppa när som helst
+- [ ] Du får en plan först och godkänner den. Kommandon som tar bort eller skriver över något godkänns alltid ett i taget
+- [ ] En logg över vad agenten körde och vad som hände
+
+**Från 1.x**
+
+- [ ] Gamla inställningar läses in och skrivs om automatiskt, med en kopia av den gamla filen
+- [ ] Bakgrundsprocessen går att stänga av, så att allt avslutas med fönstret som i 1.x
+
+**Klar när** ett bygge på en timme överlever att fönstret kraschar, och att skriva känns lika snabbt som i 1.2 enligt `tests/speed.py`.
+
+## Avgör innan 2.0 börjar
+
+- Ska bakgrundsprocessen vara egen, eller räcker det att samarbeta med `tmux` eller `zellij`? En egen ger bilder och kommandomärken hela vägen men är det största arbetet på listan.
+- Klarar `goose serve` att arbeta i en ruta som terminalen äger, eller behöver lfs ändras först?
+
+## Ingår inte
+
+- Ett konto, synk via molnet eller statistik som skickas iväg
+- Windows och macOS
+- Ett system för insticksprogram
