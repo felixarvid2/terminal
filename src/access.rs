@@ -514,13 +514,13 @@ impl App {
                 t.add(me, node);
                 t.focus = me;
             }
-            Overlay::Confirm(c, no) => {
-                let (title, text, _) = self.confirmation(c);
+            Overlay::Confirm(c, marked) => {
+                let (title, text, buttons) = self.confirmation(c);
                 let mut node = plain(Role::AlertDialog, window, &title);
                 node.set_description(text);
                 node.set_modal();
                 t.gather(me, node);
-                t.focus = of_action(if *no { &Action::CloseOverlay } else { &Action::Confirm });
+                t.focus = of_action(&buttons[*marked].1);
             }
             Overlay::Settings(sheet) => {
                 let mut node = plain(Role::Dialog, window, tr("Settings"));

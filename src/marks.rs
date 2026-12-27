@@ -11,6 +11,8 @@
 
 use alacritty_terminal::vte::{Params, Parser, Perform};
 
+use crate::pack::{Reader, Writer};
+
 const HEAD: usize = 16 * 1024;
 const TAIL: usize = 64 * 1024;
 
@@ -106,6 +108,18 @@ impl Capture {
         self.tail.drain(..over);
         self.dropped += over;
         self.tail.extend(bytes);
+    }
+
+    pub fn save(&self, w: &mut Writer) {
+        let (a, b) = self.tail.as_slices();
+        w.bytes(&self.head);
+        w.bytes(&[a, b].concat());
+        w.number(self.dropped);
+    }
+
+    pub fn load(r: &mut Reader) -> Option<Self> {
+        let out = Self { head: r.bytes()?.to_vec(), tail: r.bytes()?.to_vec().into(), dropped: r.number()? };
+        (out.head.len() <= HEAD).then_some(out)
     }
 
     pub fn text(&self) -> String {

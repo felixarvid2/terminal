@@ -53,6 +53,8 @@ use crate::{
     panel::Panel,
     saved,
     search::Index,
+    keeper::{self, Client},
+    left::{Asking, Left, To},
     session::{Proxy, SessionEvent},
     settings::Sheet,
     shell::{self, Launch},
@@ -73,6 +75,7 @@ pub const APP_ID: &str = "lfs.ainative.Terminal";
 pub enum UserEvent {
     Session(u64, SessionEvent),
     Agent(acp::Event),
+    Keeper(keeper::Event),
     Containers(Vec<String>),
     /// All the system's.
     Fonts(Box<Fonts>),
@@ -97,6 +100,8 @@ pub struct Options {
     pub cwd: Option<PathBuf>,
     /// Tabs that have been saved under a name.
     pub set: Option<String>,
+    /// What has been left in the background under this number.
+    pub resume: Option<u64>,
 }
 
 /// The window's size and state, in pixels.
@@ -125,9 +130,10 @@ pub enum Focus {
 }
 
 pub enum Confirm {
-    /// A tab or a pane, and the programs in it.
-    Close(u64, Vec<String>),
-    Window(Vec<String>),
+    /// A tab or a pane, the programs in it, and whether they could go on in
+    /// the background.
+    Close(u64, Vec<String>, bool),
+    Window(Vec<String>, bool),
     Paste(String),
     /// A set that has this name already.
     Replace(String),
@@ -140,8 +146,8 @@ pub enum Overlay {
     Overview(usize),
     Palette(Box<Palette>),
     Help,
-    /// And whether Cancel is marked.
-    Confirm(Confirm, bool),
+    /// And which of the buttons is marked.
+    Confirm(Confirm, usize),
     Settings(Box<Sheet>),
 }
 
@@ -182,7 +188,7 @@ pub struct App {
     light: bool,
     /// The first answer to that, while the window opens.
     asked: Option<Receiver<bool>>,
-    options: Options,
+    pub options: Options,
     pub win: Option<Win>,
     pub shape: Shape,
     pub gpu_name: String,
@@ -250,10 +256,13 @@ pub struct App {
     pub store: Option<saved::Store>,
     /// The set that was last opened or saved.
     pub set: Option<String>,
+    /// Holds on to the terminals, if that is wanted: see left.rs.
+    pub keeper: Option<Arc<Client>>,
+    pub left: Left,
     /// The settings are those in the file, or there is none.
     config_read: bool,
     /// The window was not opened for something in particular.
-    plain: bool,
+    pub plain: bool,
     pub to_save: bool,
     pub saved_at: Instant,
     /// config.toml is watched.
@@ -351,6 +360,8 @@ impl App {
             exit: false,
             store: None,
             set: None,
+            keeper: None,
+            left: Left::default(),
             config_read,
             plain: false,
             to_save: false,
@@ -412,7 +423,7 @@ impl App {
             argv => Launch::command(argv),
         };
         // A window for something else has nothing to do with the saved tabs.
-        self.plain = self.options.command.is_empty() && self.options.cwd.is_none() && self.options.set.is_none();
+        self.plain = self.options.command.is_empty() && self.options.cwd.is_none() && self.options.set.is_none() && self.options.resume.is_none();
         if !self.config.window.restore_tabs {
             // Not when the file could not be read: that may say otherwise.
             if self.config_read {
@@ -422,7 +433,8 @@ impl App {
             self.store = saved::Store::open();
         }
         let set = self.options.set.take().is_some_and(|name| self.open_set(&name));
-        if !set && !self.restore() {
+        let resumed = !set && self.resume();
+        if !set && !resumed && !self.restore() {
             let cwd = self.options.cwd.take().or_else(|| std::env::current_dir().ok());
             self.open_tab(launch, cwd, None);
         }
@@ -559,7 +571,7 @@ impl App {
     }
 
     fn new_window(&mut self) {
-        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap_or_else(|_| "ai-terminal".into()));
+        let mut cmd = std::process::Command::new(crate::keeper::program());
         if let Some(cwd) = self.cwd() {
             cmd.arg("--working-directory").arg(cwd);
         }
@@ -614,6 +626,7 @@ impl App {
         if self.config == old && problem.is_none() && before == (self.theme.clone(), theme::now()) {
             return;
         }
+        self.keep_or_not(old.terminal.keep);
         let config = &self.config;
         self.keys = Keys::new(&config.keys).unwrap_or_else(|_| Keys::usual());
         if config.terminal != old.terminal {
@@ -736,6 +749,16 @@ impl App {
             }
             Action::Reopen => self.reopen(),
             Action::Rename => self.rename(),
+            Action::ToBackground => self.tab().map(|t| t.id).into_iter().for_each(|id| self.leave_tab(id)),
+            Action::LeaveWindow => self.leave_window(),
+            Action::Background => self.ask_keeper(Asking::Resume),
+            Action::EndBackground => self.ask_keeper(Asking::End),
+            Action::Resume(id) => self.keeper.iter().for_each(|k| k.take(Some(id))),
+            Action::EndLeft(id) => self.keeper.iter().for_each(|k| k.stop(id)),
+            Action::TabToWindow => self.ask_keeper(Asking::Window),
+            Action::TabToNewWindow => self.move_away(To::New),
+            Action::MoveTo(window) => self.move_away(To::Window(window)),
+            Action::Restart => self.restart(),
             Action::SaveSet => self.name_set(),
             Action::OpenSet => self.choose_set(),
             Action::OpenNamed(name) => drop(self.open_set(&name)),
@@ -839,9 +862,14 @@ impl App {
                 self.overlay = Overlay::Menu(kind, None);
             }
             Action::CloseOverlay => self.overlay = Overlay::None,
+            Action::KeepRunning => match std::mem::replace(&mut self.overlay, Overlay::None) {
+                Overlay::Confirm(Confirm::Close(id, ..), _) => self.leave_tab(id),
+                Overlay::Confirm(Confirm::Window(..), _) => self.leave_window(),
+                other => self.overlay = other,
+            },
             Action::Confirm => match std::mem::replace(&mut self.overlay, Overlay::None) {
-                Overlay::Confirm(Confirm::Close(id, _), _) => self.close(id, false),
-                Overlay::Confirm(Confirm::Window(_), _) => self.exit = true,
+                Overlay::Confirm(Confirm::Close(id, ..), _) => self.close(id, false),
+                Overlay::Confirm(Confirm::Window(..), _) => self.exit = true,
                 Overlay::Confirm(Confirm::Paste(text), _) => self.type_text(&text),
                 Overlay::Confirm(Confirm::Replace(name), _) => self.save_set(name, true),
                 other => self.overlay = other,
@@ -1084,7 +1112,7 @@ impl App {
         let raw = |id: &u64| self.find(*id).is_some_and(|p| !p.mode().contains(TermMode::BRACKETED_PASTE));
         if text.contains(['\n', '\r']) && self.receivers().iter().any(raw) {
             // Every line would run at once, one alone as well.
-            self.overlay = Overlay::Confirm(Confirm::Paste(text), false);
+            self.make_sure(Confirm::Paste(text));
             return self.redraw();
         }
         self.type_text(&text);
@@ -1263,7 +1291,7 @@ impl App {
         if matches!(self.overlay, Overlay::Settings(_)) {
             return self.settings_key(event);
         }
-        let Key::Named(key) = &event.logical_key else { return };
+        let Key::Named(key) = event.logical_key else { return };
         let count = match &self.overlay {
             Overlay::Menu(kind, _) => self.menu(kind).iter().filter(|i| i.action.is_some()).count(),
             Overlay::Overview(_) => self.tabs.len(),
@@ -1289,9 +1317,16 @@ impl App {
                 self.overlay = Overlay::None;
                 self.activate(s);
             }
-            (Overlay::Confirm(_, no), NamedKey::Tab | NamedKey::ArrowLeft | NamedKey::ArrowRight) => *no = !*no,
-            (Overlay::Confirm(_, true), NamedKey::Enter) => self.overlay = Overlay::None,
-            (Overlay::Confirm(..), NamedKey::Enter) => self.act(Action::Confirm),
+            (Overlay::Confirm(c, marked), NamedKey::Tab | NamedKey::ArrowLeft | NamedKey::ArrowRight | NamedKey::Enter) => {
+                let (c, marked) = (std::mem::replace(c, Confirm::Paste(String::new())), *marked);
+                let buttons = self.confirmation(&c).2;
+                let step = if key == NamedKey::ArrowLeft { buttons.len() - 1 } else { 1 };
+                let enter = key == NamedKey::Enter;
+                self.overlay = Overlay::Confirm(c, if enter { marked } else { (marked + step) % buttons.len() });
+                if enter {
+                    self.act(buttons[marked].1.clone());
+                }
+            }
             (Overlay::Overview(s), NamedKey::Delete) => {
                 let id = self.tabs.get(*s).map(|t| t.id);
                 id.into_iter().for_each(|id| self.act(Action::CloseTab(id)));
@@ -2100,6 +2135,7 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, _: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Session(id, e) => self.session_event(id, e),
+            UserEvent::Keeper(e) => self.keeper_event(e),
             UserEvent::Agent(e) => self.agent_event(e),
             UserEvent::Config => self.reload(),
             UserEvent::Light(light) => {
@@ -2139,6 +2175,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::ScaleFactorChanged { .. } => self.set_font_size(),
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
+                self.look_for_update();
                 self.input_at = Instant::now();
                 if self.focus == Focus::Terminal && let Some(pane) = self.pane() {
                     pane.report_focus(focused);
@@ -2185,6 +2222,10 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn exiting(&mut self, _: &ActiveEventLoop) {
         self.save();
+        if !self.exit {
+            // Not the user's idea: the desktop has gone away.
+            self.lose();
+        }
         // Before the event loop and its connection to the screen.
         self.tabs.clear();
         self.clipboard = None;
@@ -2276,18 +2317,35 @@ impl App {
         out
     }
 
-    /// Heading, text, and what the button that goes on says.
-    pub fn confirmation(&self, c: &Confirm) -> (String, String, &'static str) {
+    pub fn make_sure(&mut self, c: Confirm) {
+        // The one that loses nothing, if there is one.
+        let buttons = self.confirmation(&c).2;
+        let marked = buttons.iter().position(|b| b.1 == Action::KeepRunning).unwrap_or(buttons.len() - 1);
+        self.overlay = Overlay::Confirm(c, marked);
+        self.redraw();
+    }
+
+    /// Heading, text, and the buttons.
+    pub fn confirmation(&self, c: &Confirm) -> (String, String, Vec<(&'static str, Action)>) {
+        let (heading, text, go) = self.question(c);
+        let mut buttons = vec![(tr("Cancel"), Action::CloseOverlay), (go, Action::Confirm)];
+        if let Confirm::Close(_, _, true) | Confirm::Window(_, true) = c {
+            buttons.insert(1, (tr("Let it go on"), Action::KeepRunning));
+        }
+        (heading, text, buttons)
+    }
+
+    fn question(&self, c: &Confirm) -> (String, String, &'static str) {
         match c {
-            Confirm::Close(id, programs) => (
+            Confirm::Close(id, programs, can) => (
                 if self.index(*id).is_some() { tr("Close the tab?") } else { tr("Close the pane?") }.into(),
-                running(programs),
-                tr("Close"),
+                running(programs, *can),
+                if *can { tr("End it") } else { tr("Close") },
             ),
             Confirm::Replace(name) => {
                 (fill("Replace {name}?", &[("name", name)]), tr("Tabs have already been saved under that name. What you have changed in the file yourself goes away.").into(), tr("Replace"))
             }
-            Confirm::Window(programs) => (tr("Close the window?").into(), running(programs), tr("Close")),
+            Confirm::Window(programs, can) => (tr("Close the window?").into(), running(programs, *can), if *can { tr("End it") } else { tr("Close") }),
             Confirm::Paste(text) => {
                 const SHOWN: usize = 8;
                 let mut lines: Vec<String> = text.lines().take(SHOWN).map(|l| question::first_line(l, 80)).collect();
@@ -2305,11 +2363,14 @@ impl App {
     }
 }
 
-fn running(programs: &[String]) -> String {
+/// `can`: go on in the background.
+fn running(programs: &[String], can: bool) -> String {
     let mut names = programs.to_vec();
     names.sort();
     names.dedup();
     match names.as_slice() {
+        [one] if can => fill("{name} is running. It can go on in the background, and you get it back in the next window that you open.", &[("name", one)]),
+        all if can => fill("Programs are running: {names}. They can go on in the background, and you get them back in the next window that you open.", &[("names", &all.join(", "))]),
         [one] => fill("{name} is running and will be ended.", &[("name", one)]),
         all => fill("Programs are running and will be ended: {names}.", &[("names", &all.join(", "))]),
     }

@@ -9,7 +9,7 @@ use winit::{
 
 use crate::{
     app::{App, Overlay},
-    config::{self, Config, CursorShape},
+    config::{self, Config, CursorShape, Keep},
     gfx::Rect,
     text::Span,
     theme,
@@ -87,6 +87,24 @@ fn cursor(c: &Config) -> String {
     .into()
 }
 
+fn keep_name(name: &str) -> String {
+    match name {
+        "ask" => tr("Ask"),
+        "always" => tr("They go on"),
+        _ => tr("They end"),
+    }
+    .into()
+}
+
+fn keep(c: &Config) -> String {
+    match c.terminal.keep {
+        Keep::Ask => "ask",
+        Keep::Always => "always",
+        Keep::Never => "never",
+    }
+    .into()
+}
+
 pub fn rows() -> Vec<Row> {
     use What::{Choice, Number, Switch};
     let row = |section, key, label, what| Row { heading: None, at: (section, key), label, what };
@@ -103,6 +121,7 @@ pub fn rows() -> Vec<Row> {
         row("terminal", "minimum_contrast", tr("Least contrast of the text"), Number { now: |c| c.terminal.minimum_contrast, step: 0.5, least: 1.0, most: 21.0, whole: false, says: two }),
         first(tr("The terminal"), row("terminal", "copy_on_select", tr("Copy what is marked at once"), Switch(|c| c.terminal.copy_on_select))),
         row("terminal", "confirm_close", tr("Ask before a running program is closed"), Switch(|c| c.terminal.confirm_close)),
+        row("terminal", "keep", tr("When a window with running programs closes"), Choice { now: keep, all: |_| ["ask", "always", "never"].map(String::from).to_vec(), says: keep_name }),
         row("terminal", "notify_after", tr("Tell when a command is done, after"), Number {
             now: |c| c.terminal.notify_after as f32, step: 5.0, least: 0.0, most: 3600.0, whole: true,
             says: |v| if v == 0.0 { tr("Never").into() } else { format!("{v} s") },

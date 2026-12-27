@@ -31,6 +31,7 @@ use unicode_width::UnicodeWidthChar;
 use crate::stream::Screen;
 
 mod film;
+mod pack;
 
 /// The longest side of a picture, in pixels, the bytes of one, and those of
 /// all pictures in a terminal. The oldest ones go first.
@@ -169,6 +170,11 @@ type Error = &'static str;
 pub struct Reader(Option<Request>);
 
 impl Reader {
+    /// Nothing has come that waits for more.
+    pub fn at_rest(&self) -> bool {
+        self.0.is_none()
+    }
+
     /// What is in an APC sequence, after the G.
     pub fn graphics(&mut self, text: &[u8]) -> Option<Request> {
         const BASE64: GeneralPurpose = GeneralPurpose::new(
@@ -479,8 +485,9 @@ struct Placed {
 /// Further than any line.
 const END: i64 = i64::MAX / 2;
 
+static LAST: AtomicU64 = AtomicU64::new(0);
+
 fn new_key() -> u64 {
-    static LAST: AtomicU64 = AtomicU64::new(0);
     LAST.fetch_add(1, Ordering::Relaxed)
 }
 

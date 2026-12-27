@@ -40,6 +40,17 @@ pub enum CursorShape {
     Underline,
 }
 
+/// What happens to running programs when their window or tab closes.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Keep {
+    Ask,
+    /// They go on in the background.
+    Always,
+    /// They end, also if the window falls over.
+    Never,
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Terminal {
@@ -52,6 +63,8 @@ pub struct Terminal {
     pub ssh_integration: bool,
     /// Ask before closing a tab where a program is running.
     pub confirm_close: bool,
+    /// Whether it goes on in the background instead.
+    pub keep: Keep,
     /// Programs may put text on the clipboard (OSC 52). They can never read it.
     pub clipboard_write: bool,
     /// What is marked goes to the clipboard at once.
@@ -162,6 +175,7 @@ impl Default for Terminal {
             shell_integration: true,
             ssh_integration: false,
             confirm_close: true,
+            keep: Keep::Ask,
             clipboard_write: true,
             copy_on_select: true,
             notify_after: 10,

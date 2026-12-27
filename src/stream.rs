@@ -24,7 +24,7 @@ use alacritty_terminal::{
     index::{Column, Line, Point},
     selection::{Selection, SelectionType},
     term::{Config, Term, TermMode, cell::{Cell, Flags}},
-    vte::ansi::{Attr, CharsetIndex, ClearMode, Color, Handler, LineClearMode, NamedColor, Processor, Rgb, StandardCharset, Timeout},
+    vte::ansi::{Attr, CharsetIndex, ClearMode, Color, CursorStyle, Handler, KeyboardModes, KeyboardModesApplyBehavior, LineClearMode, NamedColor, Processor, Rgb, StandardCharset, Timeout},
 };
 
 use unicode_width::UnicodeWidthChar;
@@ -34,6 +34,8 @@ use crate::{
     marks::{self, Mark},
     pictures::{Pictures, Reader, Request, is_sixel},
 };
+
+mod snapshot;
 
 /// Longer sequences than this are not ours (inline images and the like).
 pub const MAX_OSC: usize = 32 * 1024;
@@ -48,6 +50,9 @@ const SYNC: Duration = Duration::from_millis(150);
 const SLACK: usize = 1000;
 /// Lines that may scroll, besides a whole screen, before anyone counts them.
 const STEP: usize = 256;
+/// Keyboard modes, or titles, that a program can put aside. With no room for
+/// one more, alacritty_terminal ends the program.
+const ASIDE: usize = 1000;
 
 /// What comes out besides the text on the screen.
 #[derive(Debug, PartialEq)]
@@ -98,6 +103,13 @@ pub struct Screen<T> {
     /// While a program has the other screen: where the blocks were, and
     /// whether the size has changed since.
     under: Option<(Places, bool)>,
+    /// The keyboard modes that programs have put on top of each other: on the
+    /// main screen, and on the other one.
+    keyboard: [Vec<u8>; 2],
+    /// The cursor's look when programs say nothing about it.
+    usual_cursor: CursorStyle,
+    /// So many bytes from the program so far: a place in the log.
+    pub carried: u64,
 }
 
 /// What has been written to since the window last looked.
@@ -130,7 +142,10 @@ impl<T: EventListener> Screen<T> {
     }
 
     pub fn new(term: Term<T>, limit: usize) -> Self {
-        Self { term, base: 0, history: 0, limit, reflows: 0, blocks: Blocks::default(), held: false, touched: Touched::default(), margins: None, pictures: Pictures::default(), under: None }
+        Self {
+            base: 0, history: 0, limit, reflows: 0, blocks: Blocks::default(), held: false, touched: Touched::default(), margins: None, pictures: Pictures::default(), under: None,
+            keyboard: Default::default(), usual_cursor: term.cursor_style(), carried: 0, term,
+        }
     }
 
     pub fn set_options(&mut self, config: Config, limit: usize) {
@@ -141,6 +156,7 @@ impl<T: EventListener> Screen<T> {
             // The lines have no numbers any more.
             self.pictures.clear_main();
         }
+        self.usual_cursor = config.default_cursor_style;
         self.term.set_options(config);
         self.settle();
     }
@@ -163,12 +179,35 @@ impl<T: EventListener> Screen<T> {
             self.pictures.move_other(up.max(0).into());
         }
         self.term.resize(size);
+        self.occupy();
         if !self.alternate() {
             self.history = self.term.history_size();
         } else if let Some((_, resized)) = &mut self.under {
             *resized = true;
         }
         self.trim();
+    }
+
+    /// alacritty_terminal remembers how much of each row it has to empty when
+    /// it is cleared. After another width that may be too little, and colours
+    /// stay. So: all of it.
+    fn occupy(&mut self) {
+        // Those that it keeps for later are of no use then.
+        self.term.grid_mut().truncate();
+        let (top, rows, columns) = (self.term.topmost_line().0, self.term.screen_lines() as i32, self.term.columns());
+        for line in top..rows {
+            // It is enough to be able to write there.
+            let _ = &mut self.term.grid_mut()[Line(line)][Column(0)..Column(columns)];
+        }
+    }
+
+    /// The window has just been emptied. This time all of it.
+    fn empty(&mut self) {
+        let empty = Cell { bg: self.term.grid().cursor.template.bg, ..Cell::default() };
+        let columns = self.term.columns();
+        for line in 0..self.term.screen_lines() as i32 {
+            self.term.grid_mut()[Line(line)][Column(0)..Column(columns)].fill(empty.clone());
+        }
     }
 
     /// Call before and after anything that may throw lines away.
@@ -303,6 +342,28 @@ impl<T: EventListener> Screen<T> {
         })
     }
 
+    /// CSI > u and < u: a program puts its keyboard mode on top of the others,
+    /// and takes it away. True: there is nothing left to do. We must never think
+    /// that there are fewer of them than there are.
+    fn keyboard_mode(&mut self, sequence: &[u8]) -> bool {
+        let other = usize::from(self.alternate());
+        let modes = &mut self.keyboard[other];
+        match argument(sequence) {
+            Some((Some(b'>'), mode)) => {
+                let mode = KeyboardModes::from_bits_truncate(mode as u8);
+                if modes.len() >= ASIDE {
+                    Handler::set_keyboard_mode(&mut self.term, mode, KeyboardModesApplyBehavior::Replace);
+                    return true;
+                }
+                modes.push(mode.bits());
+            }
+            Some((Some(b'<'), n)) => modes.truncate(modes.len().saturating_sub(n.max(1).into())),
+            None => return true,
+            _ => {}
+        }
+        false
+    }
+
     /// Whether the lines have numbers that can be relied upon.
     pub fn counts(&self) -> bool {
         self.limit > 0 && !self.alternate()
@@ -346,6 +407,11 @@ pub struct Stream {
     pub picture: Option<Request>,
     /// For REP, which repeats it.
     last: Option<char>,
+    /// SO: the other character set is in use.
+    shifted: bool,
+    /// The window's title, and those that programs have put aside.
+    title: Option<String>,
+    titles: Vec<Option<String>>,
     /// The program is drawing: show nothing until it is done, or until then.
     pub sync: Option<Instant>,
     /// It was done just now, and there was more.
@@ -369,8 +435,8 @@ enum End {
 impl Stream {
     pub fn new() -> Self {
         Self {
-            vte: Processor::new(), carry: Vec::new(), string: None, osc: Vec::new(), long: Vec::new(), reader: Reader::default(), picture: None, last: None, sync: None, done: false,
-            tell_size: false, tell_theme: false, light: false,
+            vte: Processor::new(), carry: Vec::new(), string: None, osc: Vec::new(), long: Vec::new(), reader: Reader::default(), picture: None, last: None, shifted: false, title: None,
+            titles: Vec::new(), sync: None, done: false, tell_size: false, tell_theme: false, light: false,
         }
     }
 
@@ -485,6 +551,8 @@ impl Stream {
                                     screen.margins = None;
                                     screen.blocks.clear();
                                     screen.pictures.clear();
+                                    screen.keyboard = Default::default();
+                                    (self.shifted, self.title, self.titles) = (false, None, Vec::new());
                                     self.reader = Reader::default();
                                 }
                                 // Not those that choose a character set.
@@ -492,6 +560,9 @@ impl Stream {
                                     screen.before(*action, false, |default| default);
                                 }
                                 self.other(screen, sequence);
+                                if sequence == b"\x1bc" {
+                                    screen.empty();
+                                }
                             }
                         }
                     }
@@ -511,7 +582,8 @@ impl Stream {
                     at += 1;
                 }
                 0x0e | 0x0f => {
-                    screen.term.set_active_charset(if rest[0] == 0x0e { CharsetIndex::G1 } else { CharsetIndex::G0 });
+                    self.shifted = rest[0] == 0x0e;
+                    screen.term.set_active_charset(if self.shifted { CharsetIndex::G1 } else { CharsetIndex::G0 });
                     at += 1;
                 }
                 // Other control characters mean nothing.
@@ -650,6 +722,12 @@ impl Stream {
             }
         }
         screen.touched.all |= self.string.is_none() && !harmless(bytes);
+        if bytes.ends_with(b"u") && bytes.starts_with(b"\x1b[") && screen.keyboard_mode(bytes) {
+            return;
+        }
+        if bytes.ends_with(b"t") && bytes.starts_with(b"\x1b[") && self.title_aside(bytes) {
+            return;
+        }
         let away = screen.alternate();
         if !away && let [0x1b, b'[', b'?', .., b'h'] = bytes && !harmless(bytes) {
             screen.under = Some((blocks::places(screen), false));
@@ -670,12 +748,32 @@ impl Stream {
             self.vte.stop_sync(&mut screen.term);
         }
         screen.keep_view();
+        if !away && screen.alternate() {
+            screen.empty();
+        }
         if away && !screen.alternate() && let Some((places, true)) = screen.under.take() {
+            screen.occupy();
             screen.history = screen.term.history_size();
             blocks::put(screen, places);
         }
         screen.settle();
         screen.trim();
+    }
+
+    /// CSI 22 t and 23 t: puts the title aside, and takes it back. True:
+    /// there is no room for one more.
+    fn title_aside(&mut self, sequence: &[u8]) -> bool {
+        match argument(sequence) {
+            Some((None, 22)) if self.titles.len() >= ASIDE => return true,
+            Some((None, 22)) => self.titles.push(self.title.clone()),
+            Some((None, 23)) => {
+                if let Some(title) = self.titles.pop() {
+                    self.title = title;
+                }
+            }
+            _ => {}
+        }
+        false
     }
 
     /// CSI: colours, movements and the like.
@@ -801,6 +899,12 @@ impl Stream {
         let rest = &rest[1..];
         let text = |b: &[u8]| -> String { String::from_utf8_lossy(b).chars().filter(|c| !c.is_control()).take(300).collect() };
         match kind {
+            b"0" | b"2" => {
+                // As vte reads it.
+                let parts = rest.split(|b| *b == b';').filter_map(|p| std::str::from_utf8(p).ok());
+                self.title = Some(parts.collect::<Vec<_>>().join(";").trim().to_owned());
+                None
+            }
             b"133" => marks::parse(rest).map(Piece::Mark),
             b"9" if rest == b"4" || rest.starts_with(b"4;") => progress(rest),
             // ConEmu's other commands have numbers too.
@@ -821,6 +925,18 @@ impl Stream {
         }
         .filter(|p| !matches!(p, Piece::Notify { body, .. } if body.trim().is_empty()))
     }
+}
+
+/// The sign that a CSI sequence begins with, if it does, and its first number.
+/// None: vte may read it in some other way.
+fn argument(sequence: &[u8]) -> Option<(Option<u8>, u16)> {
+    // Control characters in it do not count.
+    let mut inside = sequence[2..sequence.len() - 1].iter().copied().filter(|b| (0x20..0x7f).contains(b)).peekable();
+    let sign = inside.next_if(|b| (b'<'..=b'?').contains(b));
+    let rest: Vec<u8> = inside.collect();
+    let known = rest.len() < 16 && rest.iter().all(|b| matches!(b, b'0'..=b'9' | b';'));
+    let number = rest.iter().take_while(|b| b.is_ascii_digit()).fold(0_u16, |n, b| n.saturating_mul(10).saturating_add(u16::from(b - b'0')));
+    known.then_some((sign, number))
 }
 
 /// Whether the colours are dark (1) or light (2).
@@ -1059,7 +1175,7 @@ pub mod tests {
         term::{self, TermDamage, test::TermSize},
     };
 
-    const LIMIT: usize = 50;
+    pub const LIMIT: usize = 50;
 
     pub fn screen(cols: usize, rows: usize) -> Screen<VoidListener> {
         let config = term::Config { scrolling_history: Screen::<VoidListener>::history_for(LIMIT), kitty_keyboard: true, ..Default::default() };
@@ -1110,6 +1226,38 @@ pub mod tests {
             3 => b"\x1b[3\x1b[1mx\x1b[\x0a1Cy\x1b[2\x18z\x1b]0;half\x1b[1mk\xc3(\xe2\x82".to_vec(),
             _ => PARTS[if dice.roll(30) == 0 { dice.roll(40) } else { dice.roll(38) }].as_bytes().to_vec(),
         }
+    }
+
+    /// Coloured rows are emptied after the window has become wider too, on
+    /// both screens.
+    #[test]
+    fn no_colours_are_left() {
+        for before in ["\x1b[41m\x1b[2J\x1b[m", "\x1b[?1049h\x1b[41m\x1b[2J\x1b[m"] {
+            for after in ["\x1b[2J", "\x1b[?1049l\x1b[?1049h", "\x1bc", "\n\n\n\n\n\n\n\n\n\n"] {
+                let (mut screen, mut stream) = (screen(10, 4), Stream::new());
+                feed(&mut stream, &mut screen, before.as_bytes());
+                blocks::resize(&mut screen, TermSize::new(20, 4));
+                feed(&mut stream, &mut screen, after.as_bytes());
+                for line in 0..4 {
+                    assert!(screen.grid()[Line(line)][..].iter().all(|c| *c == Cell::default()), "{before:?} {after:?} {line}");
+                }
+            }
+        }
+    }
+
+    /// alacritty_terminal takes from the titles when there is no room for more
+    /// keyboard modes, and there may be none.
+    #[test]
+    fn keyboard_modes_without_end() {
+        let (mut screen, mut stream) = (screen(20, 5), Stream::new());
+        feed(&mut stream, &mut screen, "\x1b[>1u".repeat(5000).as_bytes());
+        assert!(screen.mode().contains(TermMode::DISAMBIGUATE_ESC_CODES));
+        // Said in a way that vte does not listen to.
+        for odd in ["\x1b[<9!u".into(), format!("\x1b[<9{}u", ";".repeat(40)), "\x1b[<9 u".into()] {
+            feed(&mut stream, &mut screen, format!("\x1b[>1u{odd}").repeat(5000).as_bytes());
+        }
+        feed(&mut stream, &mut screen, b"\x1b[<5000u");
+        assert!(!screen.mode().contains(TermMode::DISAMBIGUATE_ESC_CODES));
     }
 
     #[test]

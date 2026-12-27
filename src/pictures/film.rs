@@ -8,6 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::pack::{Reader, Writer};
+
 use super::{Error, Held, Holder, Keys, MOST_BYTES, Picture, Pictures, Pixels};
 
 const MOST_FRAMES: usize = 5000;
@@ -52,6 +54,33 @@ type Part = [usize; 4];
 impl Film {
     pub fn bytes(&self) -> usize {
         self.frames.iter().map(|f| f.picture.bytes()).sum()
+    }
+
+    pub fn pictures(&self) -> impl Iterator<Item = &Arc<Picture>> {
+        self.frames.iter().map(|f| &f.picture)
+    }
+
+    /// `number`: which picture it is.
+    pub fn save(&self, w: &mut Writer, number: impl Fn(&Arc<Picture>) -> usize) {
+        w.list(self.frames.iter(), |w, f| {
+            w.number(number(&f.picture));
+            w.number(f.gap);
+        });
+        w.number(self.at);
+        w.byte(match self.state {
+            State::Still => 0,
+            State::Loading => 1,
+            State::Runs => 2,
+        });
+        w.number(self.times);
+        w.number(self.shown);
+    }
+
+    pub fn load(r: &mut Reader, picture: impl Fn(&mut Reader) -> Option<Arc<Picture>>) -> Option<Box<Self>> {
+        let frames = r.list(|r| Some(Frame { picture: picture(r)?, gap: r.number()? }))?;
+        let at = r.number().filter(|i| *i < frames.len())?;
+        let state = [State::Still, State::Loading, State::Runs].into_iter().nth(r.byte()?.into())?;
+        Some(Box::new(Self { frames, at, since: None, state, times: r.number()?, shown: r.number()? }))
     }
 
     /// The frame with this number, which begin at 1.

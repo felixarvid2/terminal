@@ -12,10 +12,12 @@ use alacritty_terminal::term::TermMode;
 use crate::{
     agent::{endpoint, question::Finished, redact::Redactor},
     app::{App, Confirm, Focus, Overlay, UserEvent},
+    config::Keep,
     gfx::Rect,
+    keeper::{Hold, Kept, Terminals, new_key},
     layout::{self, Divider, Layout, Way},
     saved::{self, Place},
-    session::{Session, Size},
+    session::{Handles, Session, SessionEvent, Size},
     sets,
     shell::{self, Launch},
     stream::Progress,
@@ -45,9 +47,40 @@ pub struct Pane {
     pub view: View,
     /// When it was last drawn as a whole (`App::around`).
     pub around: (bool, Option<u64>),
+    /// The keeper has it, too. After the session: that ends first.
+    pub hold: Option<Hold>,
+}
+
+/// Whom a description of the tabs is for.
+#[derive(Clone, Copy, PartialEq)]
+pub enum For {
+    /// The next window, some other day: directories.
+    Next,
+    /// A set that the user saves: the commands that run, too.
+    Set,
+    /// A window that goes on with the same terminals.
+    Keeper,
 }
 
 impl Pane {
+    fn new(id: u64, session: Session) -> Self {
+        session.set_light(!theme::now().dark);
+        Self {
+            id,
+            session,
+            title: None,
+            ran: VecDeque::new(),
+            offer: false,
+            running: None,
+            took: Duration::ZERO,
+            bell: false,
+            progress: None,
+            view: View::new(),
+            around: Default::default(),
+            hold: None,
+        }
+    }
+
     /// With the server first, if it does not say that itself.
     pub fn title(&self) -> String {
         let title = self.title.as_deref().map(str::trim).filter(|t| !t.is_empty());
@@ -209,29 +242,39 @@ impl App {
     // ---- Opening
 
     fn start(&mut self, launch: Launch, cwd: Option<PathBuf>, size: Size) -> Option<Pane> {
-        let id = self.new_id();
-        let proxy = self.proxy.clone();
-        let notify = move |e| drop(proxy.send_event(UserEvent::Session(id, e)));
+        let (id, notify) = self.notify_of();
         let name = launch.name().to_string();
-        match Session::start(&self.config.terminal, launch, cwd, size, self.cell(), notify) {
+        match Session::start(&self.config.terminal, launch, cwd, size, self.cell(), self.keeps(), notify) {
             Ok(session) => {
-                session.set_light(!theme::now().dark);
-                Some(Pane {
-                    id,
-                    session,
-                    title: None,
-                    ran: VecDeque::new(),
-                    offer: false,
-                    running: None,
-                    took: Duration::ZERO,
-                    bell: false,
-                    progress: None,
-                    view: View::new(),
-                    around: Default::default(),
-                })
+                let mut pane = Pane::new(id, session);
+                pane.hold = self.keeper.as_ref().and_then(|k| k.keep(new_key(), &pane.session).ok());
+                Some(pane)
             }
             Err(e) => {
                 self.say(format!("{name}: {e}"));
+                None
+            }
+        }
+    }
+
+    /// For a new pane: its number, and how its terminal tells what happens.
+    fn notify_of(&mut self) -> (u64, impl Fn(SessionEvent) + Send + Sync + 'static) {
+        let (id, proxy) = (self.new_id(), self.proxy.clone());
+        (id, move |e| drop(proxy.send_event(UserEvent::Session(id, e))))
+    }
+
+    /// One that has been without a window.
+    fn adopt(&mut self, kept: Kept, handles: Handles) -> Option<Pane> {
+        // Without a pane it is ended.
+        let hold = self.keeper.as_ref()?.hold(kept.key);
+        let (id, notify) = self.notify_of();
+        match Session::adopt(&self.config.terminal, kept, handles, Some(self.cell()), notify) {
+            Ok((session, before)) => {
+                let ran = before.ran.into_iter().zip(1..).map(|(f, id)| Finished { id, ..f }).collect();
+                Some(Pane { hold: Some(hold), title: before.title, running: before.running, ran, ..Pane::new(id, session) })
+            }
+            Err(e) => {
+                self.say(e.to_string());
                 None
             }
         }
@@ -252,17 +295,16 @@ impl App {
         self.activate(at);
     }
 
-    /// What there is to come back to. Only shells, other programs were
-    /// started for something that is over, unless it is for a set: that has
-    /// everything, and the commands that run.
-    fn saved(&self, set: bool) -> Option<saved::Window> {
-        let mut out = saved::Window { active: 0, tabs: Vec::new() };
-        for (i, tab) in self.tabs.iter().enumerate() {
-            let shell = |id: u64| tab.panes.iter().find(|p| p.id == id && (set || p.session.launch.shell) && !p.session.ended);
+    /// What there is to come back to, in all tabs or `only` one. Some other
+    /// day only shells: other programs were started for something that is over.
+    pub fn saved(&self, whom: For, only: Option<u64>) -> Option<saved::Window> {
+        let mut out = saved::Window::default();
+        for (i, tab) in self.tabs.iter().enumerate().filter(|(_, t)| only.is_none_or(|id| t.id == id)) {
+            let shell = |id: u64| tab.panes.iter().find(|p| p.id == id && (whom != For::Next || p.session.launch.shell) && !p.session.ended);
             let place = |id: u64| {
-                let session = &shell(id)?.session;
+                let Pane { session, hold, .. } = shell(id)?;
                 let cwd = session.cwd().and_then(|d| d.into_os_string().into_string().ok());
-                Some(Place::Pane { cwd, command: if set { session.command() } else { None } })
+                Some(Place::Pane { cwd, command: session.command().filter(|_| whom == For::Set), key: hold.as_ref().map(|h| h.key).filter(|_| whom == For::Keeper) })
             };
             let Some(panes) = tab.layout.saved(&place) else { continue };
             let ids = tab.layout.panes().into_iter().filter(|id| shell(*id).is_some());
@@ -278,7 +320,8 @@ impl App {
     pub fn save(&mut self) {
         self.to_save = false;
         self.saved_at = Instant::now();
-        let saved = self.saved(false);
+        let saved = self.saved(For::Next, None);
+        self.tell_keeper();
         // A shell that does not start leaves its message in the window, and
         // the tabs from the last time in the file.
         if let Some(store) = self.store.as_ref().filter(|_| saved.is_some() || self.tabs.is_empty()) {
@@ -290,7 +333,7 @@ impl App {
     /// The tabs from the last time. False: there were none.
     pub fn restore(&mut self) -> bool {
         let Some(window) = self.store.as_ref().and_then(saved::Store::read) else { return false };
-        self.add(window.tabs);
+        self.add(window.tabs, &mut Terminals::new());
         if self.tabs.is_empty() {
             return false;
         }
@@ -299,15 +342,21 @@ impl App {
     }
 
     /// More tabs, after those that there are.
-    fn add(&mut self, tabs: Vec<saved::Tab>) {
+    pub fn add(&mut self, tabs: Vec<saved::Tab>, there: &mut Terminals) {
         for t in tabs {
             let mut panes = Vec::new();
             let size = self.size_in(self.terminal_rect());
-            let Some(layout) = self.restore_place(t.panes, size, &mut panes) else { continue };
+            let Some(layout) = self.restore_place(t.panes, size, &mut panes, there) else { continue };
             let active = layout.panes()[t.active.min(panes.len() - 1)];
             let zoomed = t.zoomed && panes.len() > 1;
             let id = self.new_id();
             self.tabs.push(Tab { id, name: t.name, layout, panes, active, zoomed, broadcast: false });
+        }
+        // The window had not told where these were.
+        for (_, (kept, handles)) in std::mem::take(there) {
+            let Some(pane) = self.adopt(kept, handles) else { continue };
+            let (id, active) = (self.new_id(), pane.id);
+            self.tabs.push(Tab { id, name: None, layout: Layout::Pane(active), panes: vec![pane], active, zoomed: false, broadcast: false });
         }
     }
 
@@ -322,7 +371,7 @@ impl App {
             }
         };
         let first = self.tabs.len();
-        self.add(tabs);
+        self.add(tabs, &mut Terminals::new());
         if first == self.tabs.len() {
             return false;
         }
@@ -336,12 +385,11 @@ impl App {
         match sets::exists(&name) {
             Err(e) => return self.say(e),
             Ok(true) if !replace => {
-                self.overlay = Overlay::Confirm(Confirm::Replace(name), false);
-                return self.redraw();
+                return self.make_sure(Confirm::Replace(name));
             }
             Ok(_) => {}
         }
-        let Some(mut window) = self.saved(true) else { return };
+        let Some(mut window) = self.saved(For::Set, None) else { return };
         // The rules may be impossible to read. Then there are the usual ones.
         let redactor = endpoint::redactor().or_else(|_| Redactor::new(&[], &[]));
         let mut left_out = false;
@@ -361,18 +409,24 @@ impl App {
         self.set = Some(name);
     }
 
-    fn restore_place(&mut self, place: Place, size: Size, panes: &mut Vec<Pane>) -> Option<Layout> {
+    fn restore_place(&mut self, place: Place, size: Size, panes: &mut Vec<Pane>, there: &mut Terminals) -> Option<Layout> {
         match place {
-            Place::Pane { cwd, command } => {
-                let launch = self.shell().with_first(command);
-                let pane = self.start(launch, cwd.map(|c| shell::untilde(&c)).filter(|d| d.is_dir()), size)?;
+            Place::Pane { cwd, command, key } => {
+                let pane = match key {
+                    // It may have ended.
+                    Some(k) => there.remove(&k).and_then(|(kept, handles)| self.adopt(kept, handles))?,
+                    None => {
+                        let launch = self.shell().with_first(command);
+                        self.start(launch, cwd.map(|c| shell::untilde(&c)).filter(|d| d.is_dir()), size)?
+                    }
+                };
                 let id = pane.id;
                 panes.push(pane);
                 Some(Layout::Pane(id))
             }
             Place::Fork { beside, part, halves } => {
                 let [a, b] = *halves;
-                match (self.restore_place(a, size, panes), self.restore_place(b, size, panes)) {
+                match (self.restore_place(a, size, panes, there), self.restore_place(b, size, panes, there)) {
                     (Some(a), Some(b)) => Some(Layout::fork(beside, part, [a, b])),
                     (a, b) => a.or(b),
                 }
@@ -536,9 +590,13 @@ impl App {
             Some(_) => tab.busy(),
             None => tab.panes.iter().filter(|p| p.id == id).filter_map(|p| p.session.busy()).collect(),
         };
-        if ask && self.config.terminal.confirm_close && !busy.is_empty() {
-            self.overlay = Overlay::Confirm(Confirm::Close(id, busy), false);
-            return self.redraw();
+        if ask && (self.config.terminal.confirm_close || self.config.terminal.keep == Keep::Always) && !busy.is_empty() {
+            let tab = whole.map(|i| self.tabs[i].id);
+            let can = self.keeps() && tab.is_some_and(|t| self.can_leave(Some(t)));
+            if can && self.config.terminal.keep == Keep::Always {
+                return self.leave_tab(tab.unwrap_or(id));
+            }
+            return self.make_sure(Confirm::Close(id, busy, can));
         }
         if whole.is_some() {
             return self.close_tab(i);
@@ -570,6 +628,11 @@ impl App {
             self.exit = true;
             return;
         }
+        self.closed_tab(i);
+    }
+
+    /// There is one less.
+    pub fn closed_tab(&mut self, i: usize) {
         let next = if i < self.active { self.active - 1 } else { self.active };
         self.active = next.min(self.tabs.len() - 1);
         if let Overlay::Overview(s) = &mut self.overlay {
@@ -580,11 +643,15 @@ impl App {
 
     pub fn close_window(&mut self) {
         let busy: Vec<String> = self.tabs.iter().flat_map(Tab::busy).collect();
-        if busy.is_empty() || !self.config.terminal.confirm_close {
+        let can = self.can_leave(None);
+        if busy.is_empty() {
+            self.exit = true;
+        } else if can && self.config.terminal.keep == Keep::Always {
+            self.leave_window();
+        } else if !self.config.terminal.confirm_close {
             self.exit = true;
         } else {
-            self.overlay = Overlay::Confirm(Confirm::Window(busy), false);
-            self.redraw();
+            self.make_sure(Confirm::Window(busy, can));
         }
     }
 

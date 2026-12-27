@@ -8,21 +8,22 @@ use std::{
     collections::VecDeque,
     fs::File,
     io::{self, ErrorKind, Read, Write},
+    os::fd::OwnedFd,
     path::PathBuf,
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc::{Sender, channel},
     },
     time::{Duration, Instant},
 };
 
 use alacritty_terminal::{
-    event::{Event as TermEvent, EventListener, OnResize, WindowSize},
+    event::{Event as TermEvent, EventListener, WindowSize},
     grid::Dimensions,
     index::{Column, Line, Point},
     sync::FairMutex,
     term::{self, ClipboardType, Osc52, Term, TermMode, cell::Flags},
-    tty::{self, ChildEvent, EventedPty, EventedReadWrite},
     vte::ansi::{CursorShape as VteShape, CursorStyle, Rgb},
 };
 use polling::{Event as PollEvent, Events, PollMode, Poller};
@@ -32,7 +33,11 @@ use crate::{
     blocks,
     config::{self, CursorShape},
     input,
+    keeper::Kept,
+    log::{self, Log, Past},
     marks::{Capture, Mark},
+    pack::{Reader, Writer},
+    pty::Pty,
     ssh::Call,
     stream::{Piece, Progress, Screen, Stream, scheme},
     shell::{self, Launch},
@@ -76,6 +81,8 @@ enum Msg {
     /// The colours have changed.
     Theme,
     Quit,
+    /// Another process goes on. Tells when everything is in the log.
+    Release(Sender<()>),
 }
 
 struct Shared {
@@ -94,6 +101,13 @@ struct Shared {
     light: AtomicBool,
     /// Nobody will see what is left.
     closing: AtomicBool,
+    /// What another process has already read is carried out once more: it has
+    /// been answered, and told about.
+    past: AtomicBool,
+    /// For the next process, if there is to be one.
+    log: Mutex<Option<Log>>,
+    /// It has become long.
+    full: AtomicBool,
     away: Mutex<Option<Away>>,
     /// What the user has started, if it is not private.
     running: Mutex<Option<String>>,
@@ -149,14 +163,25 @@ impl Shared {
             tell_theme: AtomicBool::new(false),
             light: AtomicBool::new(false),
             closing: AtomicBool::new(false),
+            past: AtomicBool::new(false),
+            log: Mutex::default(),
+            full: AtomicBool::new(false),
             away: Mutex::default(),
             running: Mutex::default(),
         })
     }
 
     fn send(&self, msg: Msg) {
+        if self.past.load(Ordering::Relaxed) {
+            return;
+        }
         self.queue.lock().unwrap().push(msg);
         let _ = self.poller.notify();
+    }
+
+    /// While nothing else can happen to the terminal.
+    fn event(&self, after: u64, event: log::Event) {
+        self.log.lock().unwrap().iter_mut().for_each(|l| l.event(after, event));
     }
 }
 
@@ -168,6 +193,9 @@ pub struct Proxy {
 
 impl EventListener for Proxy {
     fn send_event(&self, event: TermEvent) {
+        if self.shared.past.load(Ordering::Relaxed) {
+            return;
+        }
         match event {
             TermEvent::PtyWrite(text) => self.shared.send(Msg::Write(text.into_bytes().into())),
             TermEvent::TextAreaSizeRequest(format) => {
@@ -232,8 +260,9 @@ pub struct Session {
     pub size: Size,
     cell: (u32, u32),
     shared: Arc<Shared>,
-    /// The PTY's other end, to ask which program has the terminal.
+    /// To ask which program has the terminal.
     pty: File,
+    program: OwnedFd,
     child: i32,
     pub launch: Launch,
     /// The program has ended; the tab shows its last words.
@@ -243,63 +272,144 @@ pub struct Session {
     server: RefCell<Option<(i32, Instant, Option<Call>)>>,
 }
 
+/// What a new window has to know about a terminal that goes on in it.
+pub struct Before {
+    pub title: Option<String>,
+    pub ran: VecDeque<Finished>,
+    pub running: Option<Instant>,
+}
+
+/// What another process needs to go on: the PTY, the program and the log.
+pub struct Handles {
+    pub pty: File,
+    pub program: OwnedFd,
+    pub log: [File; 2],
+}
+
 impl Session {
+    /// `kept`: with a log, so that another process can go on with it.
     pub fn start(
         config: &config::Terminal,
         mut launch: Launch,
         cwd: Option<PathBuf>,
         size: Size,
         cell: (u32, u32),
+        kept: bool,
         notify: impl Fn(SessionEvent) + Send + Sync + 'static,
     ) -> io::Result<Self> {
         // xterm-256color: known everywhere, also over ssh.
         let env = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("TERM_PROGRAM", "ai-terminal"),
-                   ("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"))]
-            .map(|(k, v)| (k.to_string(), v.to_string()));
-        let options = tty::Options {
-            shell: Some(tty::Shell::new(launch.program.clone(), launch.args.clone())),
-            working_directory: cwd.filter(|d| d.is_dir()).or_else(|| std::env::var_os("HOME").map(PathBuf::from)),
-            drain_on_exit: true,
-            env: env.into_iter().chain(launch.env.iter().cloned()).collect(),
-        };
+                   ("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"))];
         let window = window_size(size, cell);
-        let pty = tty::new(&options, window, 0)?;
-        let shared = Arc::new(Shared::new(window)?);
-        let notify: Notify = Arc::new(notify);
-        let proxy = Proxy { shared: shared.clone(), notify: notify.clone() };
-        let term = Arc::new(FairMutex::new(Screen::new(Term::new(options_for(config), &size, proxy), config.scrollback)));
+        let pty = Pty::start(&launch, &env, cwd, window)?;
         // Each line as if it had been typed. A tab would be a question.
         let first = launch.first.take().map(|f| input::paste(&f.replace('\t', " "), TermMode::NONE)).filter(|f| !f.is_empty());
         let mut first = first.map(|f| [f, b"\r".to_vec()].concat());
+        let shared = Arc::new(Shared::new(window)?);
+        // The terminal works without one.
+        *shared.log.lock().unwrap() = kept.then(Log::new).and_then(Result::ok);
+        let notify: Notify = Arc::new(notify);
+        let proxy = Proxy { shared: shared.clone(), notify: notify.clone() };
+        let screen = Screen::new(Term::new(options_for(config), &size, proxy), config.scrollback);
+        let mut worker = Worker::new(screen, shared, notify, &pty, &launch);
+        let early = if launch.tells() { None } else { first.take() };
+        worker.first = first;
+        let session = Self::with(worker, pty, launch, size, cell)?;
+        early.into_iter().for_each(|f| session.write(f));
+        Ok(session)
+    }
+
+    /// Goes on with a terminal that another process has let go of.
+    pub fn adopt(
+        config: &config::Terminal,
+        kept: Kept,
+        handles: Handles,
+        cell: Option<(u32, u32)>,
+        notify: impl Fn(SessionEvent) + Send + Sync + 'static,
+    ) -> io::Result<(Self, Before)> {
+        let launch: Launch = serde_json::from_value(kept.launch)?;
+        let pty = Pty::adopt(handles.pty, handles.program, kept.pid)?;
+        let (log, past) = Log::open(handles.log);
+        let past = past.filter(|_| !kept.fresh);
+        // Without a past it is an empty terminal, as large as the program thinks.
+        let known = rustix::termios::tcgetwinsize(&pty.file);
+        let (cols, rows, w, h) = known.map_or((80, 24, 0, 0), |s| (s.ws_col.max(2), s.ws_row.max(1), s.ws_xpixel, s.ws_ypixel));
+        let size = Size { cols: cols.into(), rows: rows.into() };
+        let cell = cell.unwrap_or((u32::from(w / cols).max(1), u32::from(h / rows).max(1)));
+        let shared = Arc::new(Shared::new(window_size(size, cell))?);
+        let notify: Notify = Arc::new(notify);
+        let proxy = Proxy { shared: shared.clone(), notify: notify.clone() };
+        let make = |columns: usize, rows: usize, limit: usize| {
+            let config = config::Terminal { scrollback: limit, ..config.clone() };
+            Screen::new(Term::new(options_for(&config), &Size { cols: columns, rows }, proxy.clone()), limit)
+        };
+        shared.past.store(true, Ordering::Relaxed);
+        let mut worker = past.and_then(|past| Worker::load(past, make, &shared, &(Arc::new(|_| {}) as Notify), &pty, &launch));
+        shared.past.store(false, Ordering::Relaxed);
+        shared.awake.store(false, Ordering::Relaxed);
+        let size = worker.as_ref().map_or(size, |w| {
+            let term = w.term.lock();
+            Size { cols: term.columns(), rows: term.screen_lines() }
+        });
+        let mut worker = worker.take().unwrap_or_else(|| {
+            let screen = make(size.cols, size.rows, config.scrollback);
+            let worker = Worker::new(screen, shared.clone(), notify.clone(), &pty, &launch);
+            worker.term.lock().carried = log.read();
+            worker
+        });
+        worker.notify = notify;
+        *shared.size.lock().unwrap() = window_size(size, cell);
+        *shared.log.lock().unwrap() = Some(log);
+        let before = Before { title: worker.stream.title().map(Into::into), ran: worker.ran.clone(), running: worker.running.as_ref().map(|r| r.since) };
+        let session = Self::with(worker, pty, launch, size, cell)?;
+        session.set_options(config);
+        Ok((session, before))
+    }
+
+    fn with(mut worker: Worker, pty: Pty, launch: Launch, size: Size, cell: (u32, u32)) -> io::Result<Self> {
         let session = Self {
-            term: term.clone(),
+            term: worker.term.clone(),
             size,
             cell,
-            shared: shared.clone(),
-            pty: pty.file().try_clone()?,
-            child: pty.child().id() as i32,
-            launch: launch.clone(),
+            shared: worker.shared.clone(),
+            pty: pty.file.try_clone()?,
+            program: pty.program.try_clone()?,
+            child: pty.pid,
+            launch,
             ended: false,
             server: RefCell::new(None),
         };
-        if !launch.tells() {
-            first.take().into_iter().for_each(|f| session.write(f));
-        }
-        let worker = Worker {
-            term,
-            shared,
-            notify,
-            child: session.child,
-            shell: launch.shell,
-            stream: Stream::new(),
-            prompt_end: None,
-            first,
-            running: None,
-            name: launch.name().to_string(),
-            outer: None,
-        };
+        // Before anything new is read.
+        worker.keep(false);
         std::thread::Builder::new().name("pty".into()).spawn(move || worker.run(pty))?;
         Ok(session)
+    }
+
+    /// None: it has no log, or not any more.
+    pub fn handles(&self) -> Option<Handles> {
+        let log = self.shared.log.lock().unwrap();
+        let [a, b] = log.as_ref()?.files();
+        Some(Handles { pty: self.pty.try_clone().ok()?, program: self.program.try_clone().ok()?, log: [a.try_clone().ok()?, b.try_clone().ok()?] })
+    }
+
+    pub fn pid(&self) -> i32 {
+        self.child
+    }
+
+    /// Lets go of the program without ending it. When this returns nothing
+    /// here reads what it writes any more.
+    pub fn release(self) {
+        let (tell, done) = channel();
+        self.shared.send(Msg::Release(tell));
+        // An error: the thread has ended, and so it is done as well.
+        let _ = done.recv_timeout(Duration::from_secs(5));
+    }
+
+    /// Away with what has been written. `all`: what is in the window too.
+    pub fn clear(&self, all: bool) {
+        let mut term = self.term.lock();
+        term.clear(all);
+        self.shared.event(term.carried, log::Event::Clear(all));
     }
 
     /// The settings have changed.
@@ -327,7 +437,11 @@ impl Session {
         (self.size, self.cell) = (size, cell);
         let window = window_size(size, cell);
         *self.shared.size.lock().unwrap() = window;
-        blocks::resize(&mut self.term.lock(), size);
+        {
+            let mut term = self.term.lock();
+            blocks::resize(&mut term, size);
+            self.shared.event(term.carried, log::Event::Resize(size.cols, size.rows, cell));
+        }
         self.shared.send(Msg::Resize(window));
     }
 
@@ -441,6 +555,7 @@ impl Away {
 }
 
 struct Running {
+    since: Instant,
     command: Option<String>,
     private: bool,
     full_screen: bool,
@@ -465,16 +580,157 @@ pub(crate) struct Worker {
     name: String,
     /// The command that led to the server (ssh), while a shell there runs its own.
     outer: Option<Running>,
+    /// The last commands, for the next window.
+    ran: VecDeque<Finished>,
+}
+
+/// So many of them.
+const RAN: usize = 5;
+/// When nothing has come for so long, there is time for other things.
+const QUIET: Duration = Duration::from_secs(2);
+/// What has been pasted may take so long, when the window lets go.
+const PASTE: Duration = Duration::from_secs(1);
+
+impl Running {
+    fn save(&self, w: &mut Writer) {
+        w.number(blocks::since_1970(self.since));
+        w.maybe(self.command.as_deref(), Writer::text);
+        [self.private, self.full_screen, self.visited].into_iter().for_each(|f| w.flag(f));
+        self.capture.save(w);
+    }
+
+    fn load(r: &mut Reader) -> Option<Self> {
+        Some(Self {
+            since: blocks::instant(r.number()?),
+            command: r.maybe(|r| r.text().map(Into::into))?,
+            private: r.flag()?,
+            full_screen: r.flag()?,
+            visited: r.flag()?,
+            capture: Capture::load(r)?,
+        })
+    }
 }
 
 impl Worker {
+    fn new(screen: Screen<Proxy>, shared: Arc<Shared>, notify: Notify, pty: &Pty, launch: &Launch) -> Self {
+        Self {
+            term: Arc::new(FairMutex::new(screen)),
+            shared,
+            notify,
+            child: pty.pid,
+            shell: launch.shell,
+            stream: Stream::new(),
+            prompt_end: None,
+            first: None,
+            running: None,
+            name: launch.name().to_string(),
+            outer: None,
+            ran: VecDeque::new(),
+        }
+    }
+
+    fn save(&self, screen: &mut Screen<Proxy>, w: &mut Writer) {
+        let size = *self.shared.size.lock().unwrap();
+        w.number(size.cell_width);
+        w.number(size.cell_height);
+        w.maybe(self.prompt_end, |w, c| w.number(c.0));
+        w.maybe(self.first.as_deref(), Writer::bytes);
+        w.maybe(self.running.as_ref(), |w, r| r.save(w));
+        w.maybe(self.outer.as_ref(), |w, r| r.save(w));
+        w.maybe(self.shared.away.lock().unwrap().as_ref(), |w, a| {
+            w.text(&a.server);
+            w.text(&a.shell);
+            w.maybe(a.directory.as_deref(), Writer::text);
+        });
+        w.maybe(self.shared.running.lock().unwrap().as_deref(), Writer::text);
+        w.list(self.ran.iter(), |w, f| f.save(w));
+        screen.save(&self.stream, w);
+    }
+
+    /// As it was in another process, and then what has been written since.
+    fn load(past: Past, make: impl FnOnce(usize, usize, usize) -> Screen<Proxy>, shared: &Arc<Shared>, notify: &Notify, pty: &Pty, launch: &Launch) -> Option<Self> {
+        let r = &mut Reader(&past.snapshot);
+        let text = |r: &mut Reader| r.text().map(String::from);
+        let cell = (r.number()?, r.number()?);
+        let prompt_end = r.maybe(|r| r.number().map(Column))?;
+        let first = r.maybe(|r| r.bytes().map(Into::into))?;
+        let (running, outer) = (r.maybe(Running::load)?, r.maybe(Running::load)?);
+        let away = r.maybe(|r| Some(Away { server: text(r)?, shell: text(r)?, directory: r.maybe(text)? }))?;
+        let command = r.maybe(text)?;
+        let ran = r.list(Finished::load)?.into();
+        let (mut screen, stream) = Screen::load(r, make)?;
+        screen.carried = past.after;
+        *shared.size.lock().unwrap() = window_size(Size { cols: screen.columns(), rows: screen.screen_lines() }, cell);
+        *shared.away.lock().unwrap() = away;
+        *shared.running.lock().unwrap() = command;
+        let new = Self::new(screen, shared.clone(), notify.clone(), pty, launch);
+        let mut worker = Self { stream, prompt_end, first, running, outer, ran, ..new };
+        worker.again(past);
+        worker.modes();
+        Some(worker)
+    }
+
+    /// What has happened since the snapshot, in the same order.
+    fn again(&mut self, mut past: Past) {
+        let (mut at, end) = (past.after, past.after + past.bytes.len() as u64);
+        let mut times = past.times.iter().peekable();
+        loop {
+            while let Some((_, event)) = past.events.pop_front_if(|(after, _)| *after <= at) {
+                let mut term = self.term.lock();
+                match event {
+                    log::Event::Clear(all) => term.clear(all),
+                    log::Event::Resize(cols, rows, cell) => {
+                        let size = Size { cols, rows };
+                        *self.shared.size.lock().unwrap() = window_size(size, cell);
+                        blocks::resize(&mut term, size);
+                    }
+                }
+            }
+            while let Some((_, time)) = times.next_if(|(from, _)| *from <= at) {
+                self.term.lock().blocks.clock = Some(blocks::instant(*time));
+            }
+            if at >= end {
+                break;
+            }
+            let next = [past.events.front().map(|e| e.0), times.peek().map(|t| t.0)].into_iter().flatten().fold(end, u64::min);
+            self.process(&past.bytes[(at - past.after) as usize..(next - past.after) as usize]);
+            at = next;
+        }
+        self.term.lock().blocks.clock = None;
+    }
+
+    /// A new snapshot in the log, if it is time for that. `quiet`: nothing
+    /// else is going on.
+    fn keep(&mut self, quiet: bool) {
+        // Nothing may happen to the terminal before the log has it.
+        let term = self.term.clone();
+        let mut screen = term.lock();
+        {
+            let mut log = self.shared.log.lock().unwrap();
+            let Some(log) = log.as_mut().filter(|l| l.wants_snapshot(quiet)) else { return };
+            if !self.stream.at_rest() {
+                return log.too_much();
+            }
+        }
+        let mut w = Writer::default();
+        self.save(&mut screen, &mut w);
+        self.shared.full.store(false, Ordering::Relaxed);
+        self.shared.log.lock().unwrap().iter_mut().for_each(|l| l.snapshot(screen.carried, &w.0, quiet));
+    }
+
     /// Carries out what comes through the pipe until it is closed.
     fn carry_out(mut self, pipe: &Pipe) -> Self {
         let mut bytes = Vec::with_capacity(READ);
+        let mut idle = true;
         loop {
             bytes.clear();
             let sync = self.stream.sync;
-            let more = pipe.take(&mut bytes, sync.map(|t| t.saturating_duration_since(Instant::now())));
+            let wait = sync.map(|t| t.saturating_duration_since(Instant::now()));
+            let more = pipe.take(&mut bytes, wait.or((!idle).then_some(QUIET)));
+            idle = bytes.is_empty() && sync.is_none();
+            if idle && more {
+                self.keep(true);
+            }
             // A program that started a synchronized update and did not end it.
             if sync.is_some_and(|t| t <= Instant::now()) {
                 self.stream.sync = None;
@@ -488,42 +744,58 @@ impl Worker {
         }
     }
 
-    fn run(self, mut pty: tty::Pty) {
+    /// What the other thread needs to know of the program's wishes.
+    fn modes(&self) {
+        self.shared.tell_size.store(self.stream.tell_size, Ordering::Relaxed);
+        self.shared.tell_theme.store(self.stream.tell_theme, Ordering::Relaxed);
+    }
+
+    fn run(self, mut pty: Pty) {
         let started = Instant::now();
         let (shared, notify, shell, ssh) = (self.shared.clone(), self.notify.clone(), self.shell, self.name == "ssh");
         let pipe = Arc::new(Pipe::default());
         let other_end = pipe.clone();
         let screen = std::thread::Builder::new().name("screen".into()).spawn(move || self.carry_out(&other_end));
         let Ok(screen) = screen else { return notify(SessionEvent::Exited { stay: false }) };
-        let finish = |text: Option<String>| {
+        // Its panic has been printed already.
+        let finish = |then: &dyn Fn(&mut Worker)| {
             pipe.close();
-            // Its panic has been printed already.
-            let Ok(mut worker) = screen.join() else { return };
-            if let Some(text) = text {
-                worker.say(&text);
-            }
+            screen.join().iter_mut().for_each(then);
         };
         let mut unwritten: VecDeque<u8> = VecDeque::new();
         let mut writable = false;
         let mut buf = vec![0; READ];
         let mut events = Events::new();
-        // SAFETY: the PTY is deregistered below, before it is dropped.
-        if let Err(e) = unsafe { pty.register(&shared.poller, PollEvent::readable(0), PollMode::Level) } {
-            finish(Some(format!("poll: {e}")));
+        const PTY: usize = 0;
+        const PROGRAM: usize = 1;
+        let poller = &shared.poller;
+        // SAFETY: both are taken out below, before they are closed.
+        let watched = unsafe {
+            poller.add_with_mode(&pty.file, PollEvent::readable(PTY), PollMode::Level)
+                .and_then(|()| poller.add_with_mode(&pty.program, PollEvent::readable(PROGRAM), PollMode::Level))
+        };
+        let forget = |pty: &Pty| {
+            let _ = poller.delete(&pty.file);
+            let _ = poller.delete(&pty.program);
+        };
+        if let Err(e) = watched {
+            forget(&pty);
+            finish(&|w| w.say(&format!("poll: {e}")));
             return notify(SessionEvent::Exited { stay: true });
         }
         let status = 'run: loop {
             events.clear();
-            match shared.poller.wait(&mut events, None) {
+            match poller.wait(&mut events, None) {
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 Err(_) => break None,
                 Ok(_) => {}
             }
-            for msg in std::mem::take(&mut *shared.queue.lock().unwrap()) {
+            let messages = std::mem::take(&mut *shared.queue.lock().unwrap());
+            for msg in messages {
                 match msg {
                     Msg::Write(bytes) => unwritten.extend(bytes.iter()),
                     Msg::Resize(size) => {
-                        pty.on_resize(size);
+                        pty.resize(size);
                         if shared.tell_size.load(Ordering::Relaxed) {
                             unwritten.extend(size_report(size).bytes());
                         }
@@ -534,34 +806,42 @@ impl Worker {
                         }
                     }
                     Msg::Quit => {
-                        let _ = pty.deregister(&shared.poller);
-                        return pipe.close();
+                        forget(&pty);
+                        pipe.close();
+                        return pty.end();
+                    }
+                    Msg::Release(tell) => {
+                        forget(&pty);
+                        // The programs get their answers, and the next one
+                        // the terminal as it is now.
+                        finish(&|w| w.keep(true));
+                        let last = std::mem::take(&mut *shared.queue.lock().unwrap());
+                        let last = last.iter().filter_map(|m| if let Msg::Write(b) = m { Some(&**b) } else { None });
+                        last.for_each(|b| unwritten.extend(b));
+                        let end = Instant::now() + PASTE;
+                        while !write(&pty, &mut unwritten) && Instant::now() < end {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        pty.release();
+                        let _ = tell.send(());
+                        return;
                     }
                 }
             }
-            while !unwritten.is_empty() {
-                match pty.writer().write(unwritten.as_slices().0) {
-                    Ok(0) => break,
-                    Ok(n) => drop(unwritten.drain(..n)),
-                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                    Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                    // The program is gone; its exit is on the way.
-                    Err(_) => unwritten.clear(),
-                }
-            }
+            write(&pty, &mut unwritten);
             if writable == unwritten.is_empty() {
                 writable = !writable;
-                let _ = pty.reregister(&shared.poller, PollEvent::new(0, true, writable), PollMode::Level);
+                let _ = poller.modify_with_mode(&pty.file, PollEvent::new(PTY, true, writable), PollMode::Level);
             }
             // Before reading: what the program wrote last comes along below.
-            let exited = pty.next_child_event().map(|ChildEvent::Exited(status)| status);
+            let exited = if events.iter().any(|e| e.key == PROGRAM) { pty.ended() } else { None };
             let mut gone = false;
             loop {
                 // As much as there is, up to a buffer full: a read gives no
                 // more than 4 KiB at a time.
                 let mut n = 0;
                 let more = loop {
-                    match pty.reader().read(&mut buf[n..]) {
+                    match (&pty.file).read(&mut buf[n..]) {
                         Ok(0) => break false,
                         Ok(k) => {
                             n += k;
@@ -577,6 +857,10 @@ impl Worker {
                         }
                     }
                 };
+                if let Some(log) = &mut *shared.log.lock().unwrap() {
+                    log.bytes(&buf[..n]);
+                    shared.full.store(log.wants_snapshot(false), Ordering::Relaxed);
+                }
                 pipe.put(&buf[..n]);
                 // After the exit: everything that is left. Otherwise take
                 // turns with what the user types.
@@ -592,16 +876,16 @@ impl Worker {
                 break 'run status;
             }
         };
-        let _ = pty.deregister(&shared.poller);
+        forget(&pty);
         // ssh ends as the shell on the server did, but for its own mistakes.
         let failed = status.is_none_or(|s| if ssh { s.code() == Some(255) } else { !s.success() });
-        let stay = failed && (!shell || started.elapsed() < Duration::from_secs(1));
-        finish(stay.then(|| {
-            let how = status.map(|s| s.to_string()).unwrap_or_default();
-            format!("\r\n\x1b[0;2m[{} ({how}). {}]\x1b[0m\x1b[?25l",
-                    tr("The program ended"),
-                    tr("Press Enter to close"))
-        }));
+        let stay = failed && (!shell || !pty.adopted() && started.elapsed() < Duration::from_secs(1));
+        finish(&|w| if stay {
+            let how = status.map(|s| format!(" ({s})")).unwrap_or_default();
+            w.say(&format!("\r\n\x1b[0;2m[{}{how}. {}]\x1b[0m\x1b[?25l",
+                           tr("The program ended"),
+                           tr("Press Enter to close")));
+        });
         notify(SessionEvent::Exited { stay });
     }
 
@@ -636,7 +920,15 @@ impl Worker {
             running: None,
             name: String::new(),
             outer: None,
+            ran: VecDeque::new(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn snapshot(&mut self) -> Vec<u8> {
+        let (term, mut w) = (self.term.clone(), Writer::default());
+        self.save(&mut term.lock(), &mut w);
+        w.0
     }
 
     pub(crate) fn process(&mut self, bytes: &[u8]) {
@@ -659,6 +951,12 @@ impl Worker {
             if self.stream.sync.is_none() {
                 self.wake();
             }
+            if self.shared.full.load(Ordering::Relaxed) {
+                self.keep(false);
+            }
+            if self.shared.past.load(Ordering::Relaxed) {
+                continue;
+            }
             if self.stream.done && self.shared.awake.load(Ordering::Acquire) {
                 let drawn = self.shared.drawn.lock().unwrap();
                 let since = drawn.elapsed();
@@ -674,6 +972,7 @@ impl Worker {
         self.stream.light = self.shared.light.load(Ordering::Relaxed);
         let mut screen = self.term.lock();
         let (running, prompt_end, first, outer) = (&mut self.running, &mut self.prompt_end, &mut self.first, &mut self.outer);
+        let ran = &mut self.ran;
         let used = self.stream.feed(&mut screen, bytes, |screen, piece| match piece {
             Piece::Bytes(b) => {
                 if let Some(r) = running {
@@ -713,7 +1012,8 @@ impl Worker {
                             screen.blocks.output_starts(line);
                         }
                         self.shared.running.lock().unwrap().clone_from(&command);
-                        *running = Some(Running { command, private, full_screen: false, visited: false, capture: Capture::default() });
+                        let since = screen.blocks.clock.unwrap_or_else(Instant::now);
+                        *running = Some(Running { since, command, private, full_screen: false, visited: false, capture: Capture::default() });
                         (self.notify)(SessionEvent::CommandStarted);
                     }
                     Mark::CommandEnd { status } => {
@@ -725,7 +1025,7 @@ impl Worker {
                                 // A last line without an end is output too.
                                 screen.blocks.ends(line + u64::from(cursor.column > 0), status);
                             }
-                            (self.notify)(SessionEvent::CommandEnded(Finished {
+                            let finished = Finished {
                                 id: 0,
                                 command: r.command,
                                 status,
@@ -736,7 +1036,12 @@ impl Worker {
                                 },
                                 full_screen: r.full_screen,
                                 private: r.private,
-                            }));
+                            };
+                            if ran.len() == RAN {
+                                ran.pop_front();
+                            }
+                            ran.push_back(finished.clone());
+                            (self.notify)(SessionEvent::CommandEnded(finished));
                         }
                     }
                     Mark::Server { server, shell } => {
@@ -781,13 +1086,29 @@ impl Worker {
             }
         });
         screen.held = self.stream.sync.is_some();
-        self.shared.tell_size.store(self.stream.tell_size, Ordering::Relaxed);
-        self.shared.tell_theme.store(self.stream.tell_theme, Ordering::Relaxed);
+        screen.carried += used as u64;
+        drop(screen);
+        self.modes();
         used
     }
 }
 
 /// Mode 2048: the size, in rows and columns and in pixels.
+/// Writes as much as the program takes now. Whether that was all.
+fn write(pty: &Pty, unwritten: &mut VecDeque<u8>) -> bool {
+    while !unwritten.is_empty() {
+        match (&pty.file).write(unwritten.as_slices().0) {
+            Ok(0) => break,
+            Ok(n) => drop(unwritten.drain(..n)),
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+            // The program is gone; its exit is on the way.
+            Err(_) => unwritten.clear(),
+        }
+    }
+    unwritten.is_empty()
+}
+
 fn size_report(s: WindowSize) -> String {
     let (h, w) = (u32::from(s.num_lines) * u32::from(s.cell_height), u32::from(s.num_cols) * u32::from(s.cell_width));
     format!("\x1b[48;{};{};{h};{w}t", s.num_lines, s.num_cols)
@@ -821,7 +1142,7 @@ fn again_or_private(previous: String, typed: Option<String>) -> (Option<String>,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+    use std::sync::mpsc::{Receiver, RecvTimeoutError};
 
     struct Tab {
         session: Session,
@@ -832,7 +1153,7 @@ mod tests {
         fn new(launch: Launch) -> Self {
             let (tx, events) = channel();
             let session = Session::start(
-                &Default::default(), launch, Some("/tmp".into()), Size { cols: 80, rows: 24 }, (8, 16),
+                &Default::default(), launch, Some("/tmp".into()), Size { cols: 80, rows: 24 }, (8, 16), true,
                 move |e| drop(tx.send(e)),
             )
             .unwrap();
@@ -1106,5 +1427,139 @@ mod tests {
         tab.wait("exit", |e| matches!(e, SessionEvent::Exited { .. }).then_some(()));
         assert!(tab.screen().contains("24 100"), "{}", tab.screen());
         assert!(tab.screen().contains("^[[3;1R"), "{}", tab.screen());
+    }
+
+    impl Tab {
+        /// The window lets go, and another one goes on.
+        fn handed_over(self) -> (Self, Before) {
+            let handles = self.session.handles().unwrap();
+            let launch = serde_json::to_value(&self.session.launch).unwrap();
+            let kept = Kept { key: 1, pid: self.session.pid(), launch, fresh: false };
+            self.session.release();
+            let (tx, events) = channel();
+            let (session, before) = Session::adopt(&Default::default(), kept, handles, Some((8, 16)), move |e| drop(tx.send(e))).unwrap();
+            (Self { session, events }, before)
+        }
+
+        fn until(&self, text: &str) {
+            self.wait(text, |_| self.screen().contains(text).then_some(()));
+        }
+    }
+
+    #[test]
+    fn another_window_goes_on() {
+        let Some((tab, home)) = shell("bash", (".bashrc", "PS1='test> '\n")) else { return };
+        tab.run("X=kvar; cd /usr; printf '\\e]2;hej\\a'; echo f\u{f6}rst; false");
+        tab.session.write(&b"read -p 'va''d? ' svar; echo \"$svar $X\"\r"[..]);
+        // Not what was typed.
+        tab.until("vad?");
+        let shown = tab.screen();
+        let (tab, before) = tab.handed_over();
+        assert_eq!(tab.screen(), shown);
+        assert_eq!(before.title.as_deref(), Some("hej"));
+        assert!(before.running.is_some());
+        let last = before.ran.back().unwrap();
+        assert_eq!((last.status, &*last.output), (Some(1), "f\u{f6}rst"));
+        assert_eq!(tab.session.place().cwd.as_deref(), Some("/usr"));
+        // The command that was running ends in the new one, and is whole there.
+        tab.session.write(&b"ja\r"[..]);
+        let f = tab.wait("the end", |e| if let SessionEvent::CommandEnded(f) = e { Some(f) } else { None });
+        assert!(f.command.unwrap().starts_with("read -p"));
+        assert!(f.output.contains("vad?") && f.output.ends_with("ja kvar"), "{}", f.output);
+        // Once more, with another size, and the shell is told.
+        let (mut tab, before) = tab.handed_over();
+        assert!(before.running.is_none());
+        tab.session.resize(Size { cols: 61, rows: 24 }, (8, 16));
+        assert_eq!(tab.run("stty size").output, "24 61");
+        // It ends for real when a window closes.
+        let pid = tab.session.pid();
+        drop(tab);
+        let end = Instant::now() + Duration::from_secs(10);
+        while std::path::Path::new(&format!("/proc/{pid}/cwd")).read_link().is_ok() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(std::path::Path::new(&format!("/proc/{pid}/cwd")).read_link().is_err());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// Everything that comes while nobody has it, and all of it once.
+    #[test]
+    fn nothing_is_lost_in_between() {
+        let launch = Launch::command(&["sh".into(), "-c".into(), "i=0; while [ $i -lt 30000 ]; do echo rad $i; i=$((i+1)); done; echo slut; read x".into()]);
+        let mut tab = Tab::new(launch);
+        for _ in 0..5 {
+            std::thread::sleep(Duration::from_millis(15));
+            tab = tab.handed_over().0;
+        }
+        tab.until("slut");
+        let term = tab.session.term.lock();
+        let text = term.bounds_to_string(Point::new(term.topmost_line(), Column(0)), Point::new(term.bottommost_line(), term.last_column()));
+        let rows: Vec<&str> = text.trim_end().lines().collect();
+        let first: usize = rows[0].trim_start_matches("rad ").parse().unwrap();
+        assert!(rows.len() > 5000);
+        for (i, row) in rows[..rows.len() - 1].iter().enumerate() {
+            assert_eq!(row.trim_end(), format!("rad {}", first + i));
+        }
+        assert_eq!(rows.last().unwrap().trim_end(), "slut");
+    }
+
+    /// Whenever the process ends, the next one gets to the same terminal.
+    #[test]
+    fn from_the_log_alone() {
+        use crate::stream::tests::anything;
+        let pty = || {
+            let null = || File::options().read(true).write(true).open("/dev/null").unwrap();
+            Pty::adopt(null(), null().into(), 0)
+        };
+        let Ok(pty) = pty() else { return };
+        crate::chance::rounds(150, |mut dice| {
+            let mut worker = Worker::alone(Size { cols: 2 + dice.roll(30), rows: 1 + dice.roll(8) });
+            *worker.shared.log.lock().unwrap() = Some(Log::new().unwrap());
+            worker.keep(false);
+            for _ in 0..dice.roll(12) {
+                let bytes: Vec<u8> = (0..dice.roll(60)).flat_map(|_| anything(&mut dice)).collect();
+                let log = |w: &Worker, f: &mut dyn FnMut(&mut Log)| f(w.shared.log.lock().unwrap().as_mut().unwrap());
+                log(&worker, &mut |l| l.bytes(&bytes));
+                worker.process(&bytes);
+                match dice.roll(6) {
+                    0 => {
+                        let size = Size { cols: 2 + dice.roll(30), rows: 1 + dice.roll(8) };
+                        *worker.shared.size.lock().unwrap() = window_size(size, (10, 22));
+                        let mut term = worker.term.lock();
+                        blocks::resize(&mut term, size);
+                        worker.shared.event(term.carried, log::Event::Resize(size.cols, size.rows, (10, 22)));
+                    }
+                    1 => {
+                        let mut term = worker.term.lock();
+                        term.clear(true);
+                        worker.shared.event(term.carried, log::Event::Clear(true));
+                    }
+                    2 if worker.stream.at_rest() => {
+                        let term = worker.term.clone();
+                        let (mut term, mut w) = (term.lock(), Writer::default());
+                        worker.save(&mut term, &mut w);
+                        log(&worker, &mut |l| l.snapshot(term.carried, &w.0, dice.roll(2) == 0));
+                    }
+                    _ => {}
+                }
+            }
+            let files = worker.shared.log.lock().unwrap().as_ref().unwrap().files().each_ref().map(|f| f.try_clone().unwrap());
+            let past = Log::open(files).1.unwrap();
+            let shared = Arc::new(Shared::new(window_size(Size { cols: 80, rows: 24 }, (10, 22))).unwrap());
+            shared.past.store(true, Ordering::Relaxed);
+            let notify: Notify = Arc::new(|_| {});
+            let proxy = Proxy { shared: shared.clone(), notify: notify.clone() };
+            let make = |columns: usize, rows: usize, limit: usize| {
+                let config = term::Config { scrolling_history: Screen::<Proxy>::history_for(limit), ..Default::default() };
+                Screen::new(Term::new(config, &Size { cols: columns, rows }, proxy.clone()), limit)
+            };
+            let launch = Launch::command(&["sh".into()]);
+            let other = Worker::load(past, make, &shared, &notify, &pty, &launch).expect("not what was saved");
+            let (a, b) = (worker.term.lock(), other.term.lock());
+            assert_eq!(format!("{:?}", a.grid().display_iter().collect::<Vec<_>>()), format!("{:?}", b.grid().display_iter().collect::<Vec<_>>()));
+            assert_eq!((a.first(), a.grid().cursor.point, a.mode(), a.margins), (b.first(), b.grid().cursor.point, b.mode(), b.margins));
+            assert_eq!((worker.stream.title(), worker.running.is_some(), worker.ran.len()), (other.stream.title(), other.running.is_some(), other.ran.len()));
+            assert_eq!(worker.shared.size.lock().unwrap().num_cols, shared.size.lock().unwrap().num_cols);
+        });
     }
 }

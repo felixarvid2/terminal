@@ -43,6 +43,8 @@ enum Asks {
     SetName,
     /// One of these.
     Set(Vec<String>),
+    /// What goes on in the background, or another window.
+    Other(&'static str, Vec<(String, Action)>),
 }
 
 impl App {
@@ -68,6 +70,11 @@ impl App {
             names if names.is_empty() => self.say(tr("No tabs have been saved under a name yet.")),
             names => self.open_box(Asks::Set(names), ""),
         }
+    }
+
+    /// One of these, each with what it does.
+    pub fn choose(&mut self, says: &'static str, among: Vec<(String, Action)>) {
+        self.open_box(Asks::Other(says, among), "");
     }
 
     pub fn rename(&mut self) {
@@ -113,12 +120,8 @@ impl App {
         let typed = p.field.text();
         let rows = match &p.asks {
             Asks::Command => self.commands(&typed),
-            Asks::Set(names) => {
-                let row = |n: &String| Row { label: n.clone(), keys: String::new(), action: Action::OpenNamed(n.clone()) };
-                let mut rows: Vec<_> = names.iter().filter_map(|n| Some((-keys::fits(&typed, n)?, row(n)))).collect();
-                rows.sort_by_key(|(score, _)| *score);
-                rows.into_iter().map(|(_, r)| r).collect()
-            }
+            Asks::Set(names) => fitting(&typed, names.iter().map(|n| (n, Action::OpenNamed(n.clone())))),
+            Asks::Other(_, all) => fitting(&typed, all.iter().map(|(n, a)| (n, a.clone()))),
             Asks::TabName(_) | Asks::SetName => return,
         };
         if let Overlay::Palette(p) = &mut self.overlay {
@@ -160,11 +163,19 @@ impl App {
             }
             Asks::SetName if !name.is_empty() => self.save_set(name, false),
             Asks::SetName => {}
-            Asks::Command | Asks::Set(_) if i < p.rows.len() => self.act(p.rows.swap_remove(i).action),
-            Asks::Command | Asks::Set(_) => {}
+            Asks::Command | Asks::Set(_) | Asks::Other(..) if i < p.rows.len() => self.act(p.rows.swap_remove(i).action),
+            Asks::Command | Asks::Set(_) | Asks::Other(..) => {}
         }
         self.redraw();
     }
+}
+
+/// The best first.
+fn fitting<'a>(typed: &str, all: impl Iterator<Item = (&'a String, Action)>) -> Vec<Row> {
+    let row = |label: &String, action| Row { label: label.clone(), keys: String::new(), action };
+    let mut rows: Vec<_> = all.filter_map(|(n, a)| Some((-keys::fits(typed, n)?, row(n, a)))).collect();
+    rows.sort_by_key(|(score, _)| *score);
+    rows.into_iter().map(|(_, r)| r).collect()
 }
 
 impl Palette {
@@ -183,6 +194,7 @@ impl Palette {
             Asks::TabName(_) => tr("The tab's name"),
             Asks::SetName => tr("Save the tabs as"),
             Asks::Set(_) => tr("Which tabs do you want to open?"),
+            Asks::Other(says, _) => says,
         }
     }
 
@@ -212,7 +224,7 @@ impl Palette {
         ui.scene.rect(Rect::new(bounds.x + thin, bounds.y + head - thin, bounds.w - 2.0 * thin, thin), theme::now().surface_high);
         let mut y = bounds.y + head + pad / 2.0;
         if self.rows.is_empty() {
-            let none = if matches!(self.asks, Asks::Set(_)) { tr("There is no such name.") } else { tr("There is no such command.") };
+            let none = if matches!(self.asks, Asks::Set(_) | Asks::Other(..)) { tr("There is no such name.") } else { tr("There is no such command.") };
             let r = Rect::new(bounds.x + 2.0 * pad, y, w - 4.0 * pad, row);
             ui.label(r, 0.0, NORMAL, Span::new(none, theme::now().dim));
         }

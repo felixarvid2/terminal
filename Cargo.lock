@@ -149,6 +149,7 @@ dependencies = [
  "copypasta",
  "cosmic-text",
  "futures",
+ "libc",
  "miniz_oxide 0.9.1",
  "png",
  "polling",

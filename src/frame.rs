@@ -67,7 +67,7 @@ impl App {
         match &self.overlay {
             Overlay::Menu(kind, marked) => self.draw_menu(ui, kind, *marked),
             Overlay::Help => self.help(ui),
-            Overlay::Confirm(c, no) => self.confirm(ui, c, *no),
+            Overlay::Confirm(c, marked) => self.confirm(ui, c, *marked),
             Overlay::None | Overlay::Overview(_) | Overlay::Palette(_) | Overlay::Settings(_) => {}
         }
         self.draw_settings(ui);
@@ -595,9 +595,9 @@ impl App {
         ui.hit(r, action);
     }
 
-    fn confirm(&self, ui: &mut Ui, c: &Confirm, no: bool) {
+    fn confirm(&self, ui: &mut Ui, c: &Confirm, marked: usize) {
         self.shade(ui, Action::Nothing);
-        let (title, text, go) = self.confirmation(c);
+        let (title, text, buttons) = self.confirmation(c);
         let r = self.window_rect();
         let pad = ui.s(22.0);
         let w = ui.s(420.0).min(r.w - ui.s(32.0));
@@ -611,12 +611,17 @@ impl App {
         ui.label(Rect::new(bounds.x + pad, bounds.y + pad - ui.s(4.0), inner, head), 0.0, 17.0, Span::new(title, theme::now().title).weight(700));
         ui.text.draw(ui.scene, &l, bounds.x + pad, bounds.y + pad + head);
         let gap = ui.s(10.0);
-        let bw = ((inner - gap) / 2.0).round();
+        let n = buttons.len() as f32;
+        let bw = ((inner - gap * (n - 1.0)) / n).round();
         let y = bounds.bottom() - pad - bh;
-        ui.button(Rect::new(bounds.x + pad, y, bw, bh), tr("Cancel"), Look::Plain, Action::CloseOverlay);
-        let yes = Rect::new(bounds.x + pad + bw + gap, y, bw, bh);
-        ui.button(yes, go, Look::Danger, Action::Confirm);
-        ui.ring(if no { Rect::new(bounds.x + pad, y, bw, bh) } else { yes });
+        for (i, (label, action)) in buttons.into_iter().enumerate() {
+            let r = Rect::new(bounds.x + pad + i as f32 * (bw + gap), y, bw, bh);
+            let look = if action == Action::Confirm { Look::Danger } else { Look::Plain };
+            ui.button(r, label, look, action);
+            if i == marked {
+                ui.ring(r);
+            }
+        }
     }
 
     /// The keys, and what they do.

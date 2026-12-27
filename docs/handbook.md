@@ -163,6 +163,13 @@ Samma lista som `ai-terminal --keys`.
 | `split-down` | Ctrl+Shift+Alt+D | Dela: ny ruta under |
 | `close` | Ctrl+Shift+W | Stäng rutan eller fliken |
 | `close-window` | Ctrl+Shift+Q | Stäng fönstret |
+| `leave-window` |  | Stäng fönstret och låt programmen fortsätta |
+| `leave-tab` |  | Stäng fliken och låt programmen fortsätta |
+| `background` |  | Visa det som körs i bakgrunden |
+| `end-background` |  | Avsluta något i bakgrunden |
+| `tab-to-new-window` |  | Flytta fliken till ett nytt fönster |
+| `tab-to-window` |  | Flytta fliken till ett annat fönster |
+| `restart` |  | Starta om fönstret och låt programmen fortsätta |
 | `reopen-tab` | Ctrl+Shift+Alt+T | Öppna den senast stängda fliken igen |
 | `rename-tab` |  | Döp om fliken |
 | `save-set` |  | Spara flikar, rutor och kommandon under ett namn |

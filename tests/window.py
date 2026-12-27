@@ -112,6 +112,13 @@ class Desk:
             self.app.terminate()
             self.app.wait(10)
         self.app = None
+        # What was running in it goes on, but not here.
+        for line in self.left():
+            self.start([self.exe, "--end", line.split("\t")[0]]).wait(20)
+
+    def left(self):
+        """What is in the background."""
+        return subprocess.run([self.exe, "--list"], env=self.env, capture_output=True, text=True, timeout=20).stdout.splitlines()
 
     def end(self):
         for p in reversed(self.children):
@@ -676,6 +683,141 @@ command = "echo two >> $OUT"
     until("it was not replaced", lambda: (folder / "again.toml").read_text().count("[[tab]]") == 4, 8)
 
 
+# A program that waits for a line.
+WAITS = "sh -c 'read x; echo got $x >> $OUT'"
+
+
+def lives_on(d):
+    """What is running outlives its window, and the next one has it."""
+    d.configure(terminal='shell = ["/bin/bash"]')
+    (d.dir / ".bashrc").write_text("PS1='here> '\n")
+    out = pathlib.Path(d.env["OUT"])
+    out.unlink(missing_ok=True)
+
+    def windows():
+        return set(d.x("search", "--onlyvisible", "--classname", "ai-terminal").split())
+
+    def begin(resumed=True, *more):
+        d.app = d.start([d.exe, *more])
+        focus()
+        if not resumed:
+            line("echo $$ >> $OUT; " + WAITS)
+            until("the shell did not start", lambda: len(d.written().split()) == 1)
+
+    def focus():
+        if not d.wayland:
+            w = until("no window", windows)
+            d.x("windowfocus", "--sync", sorted(w, key=int)[-1])
+        d.settled()
+
+    def line(text):
+        d.x("type", "--delay", 12, text)
+        d.x("key", "Return")
+
+    def palette(text):
+        d.x("key", "ctrl+shift+p")
+        d.x("type", "--delay", 8, text)
+        time.sleep(0.3)
+        d.x("key", "Return")
+
+    def same(what):
+        """The same shell as before, and what waited for a line gets it."""
+        line("hej")
+        until(f"{what}: the program did not go on: {d.written()!r}", lambda: "got hej" in d.written(), 8)
+        [pid] = {w for w in d.written().split() if w.isdigit()}
+        line("echo $$ >> $OUT")
+        until(f"{what}: another shell: {d.written()!r}", lambda: d.written().split().count(pid) == 2, 8)
+        out.write_text(pid + "\n")
+        line(WAITS)
+        time.sleep(0.3)
+        return int(pid)
+
+    def background(what, count=1):
+        until(f"{what}: not in the background", lambda: len(d.left()) == count, 8)
+
+    def processes(kind):
+        """Those of ours."""
+        found = subprocess.run(["pgrep", "-f", f"^{d.exe} --{kind}"], capture_output=True, text=True).stdout.split()
+        run = f"XDG_RUNTIME_DIR={d.env['XDG_RUNTIME_DIR']}".encode()
+        return [int(p) for p in found if run in pathlib.Path(f"/proc/{p}/environ").read_bytes().split(b"\0")]
+
+    begin(False)
+    # It takes a moment before the window has told where everything is.
+    time.sleep(1)
+    d.app.kill()
+    d.app.wait(10)
+    background("killed")
+    begin()
+    same("killed")
+    # The one that looks after it falls over, and so does the keeper.
+    d.app.kill()
+    d.app.wait(10)
+    [first] = until("nobody watches", lambda: processes("watch"))
+    os.kill(first, 9)
+    until("nobody took over", lambda: processes("watch") not in ([], [first]))
+    # The second one that has fallen over in a minute: now it has to be asked for.
+    begin(True, "--resume", d.left()[0].split("\t")[0])
+    same("watcher")
+    [keeper] = processes("keeper")
+    os.kill(keeper, 9)
+    until("no new keeper", lambda: processes("keeper") not in ([], [keeper]))
+    time.sleep(0.5)
+    # The dialog: it goes on unless something else is chosen.
+    d.x("key", "ctrl+shift+q")
+    time.sleep(0.3)
+    d.x("key", "Return")
+    until("the window did not close", lambda: d.app.poll() is not None)
+    if d.app.returncode:
+        raise Failed(f"it ended with {d.app.returncode}")
+    background("closed")
+    begin()
+    same("closed")
+    # The same tabs in a new window.
+    palette("start the window anew")
+    until("the old window did not close", lambda: d.app.poll() is not None)
+    d.app = None
+    time.sleep(0.5)
+    focus_new(d, windows)
+    pid = same("anew")
+    # In two windows. In weston's kiosk it cannot be said which one is in front.
+    if not d.wayland:
+        d.x("key", "ctrl+shift+t")
+        time.sleep(0.5)
+        d.x("key", "ctrl+Prior")
+        time.sleep(0.3)
+        before = windows()
+        palette("move the tab to a new window")
+        [new] = until("no second window", lambda: windows() - before)
+        d.x("windowfocus", "--sync", new)
+        time.sleep(0.7)
+        same("moved")
+        # Back again, to the window that is left.
+        palette("move the tab to another window")
+        time.sleep(0.7)
+        d.x("key", "Return")
+        until("the window without tabs did not close", lambda: windows() == before)
+        d.x("windowfocus", "--sync", *before)
+        time.sleep(0.7)
+        pid = same("moved back")
+    # Ended for real.
+    d.x("key", "ctrl+shift+q")
+    time.sleep(0.3)
+    d.x("key", "Tab")
+    d.x("key", "Return")
+    until("it was not ended", lambda: not pathlib.Path(f"/proc/{pid}").exists(), 8)
+    if d.left():
+        raise Failed(f"left: {d.left()}")
+    until("the keeper stays", lambda: not processes("keeper"), 8)
+
+
+def focus_new(d, windows):
+    """The window that the program has opened by itself."""
+    until("no new window", lambda: d.wayland or windows())
+    if not d.wayland:
+        d.x("windowfocus", "--sync", *windows())
+    time.sleep(1)
+
+
 def typing(d):
     d.open()
     d.x("type", "--delay", 30, "echo Hello_World 123 | cat -n")
@@ -706,7 +848,9 @@ def crashes(d):
         raise Failed("the user was not told of the crash")
 
 
-TESTS = [looks, follows_the_desktop, settings, buttons, screen_reader, the_agent, ligatures, marking_copies, marking_need_not_copy, pasting, over_ssh, films, sets, typing, crashes]
+# ONLY=typing,sets: not all of them.
+ONLY = os.environ.get("ONLY", "").replace(",", " ").split()
+TESTS = [looks, follows_the_desktop, settings, buttons, screen_reader, the_agent, ligatures, marking_copies, marking_need_not_copy, pasting, over_ssh, films, sets, lives_on, typing, crashes]
 
 
 def main():
@@ -727,6 +871,8 @@ def main():
 
     def run(name, d):
         for test in TESTS:
+            if ONLY and test.__name__ not in ONLY:
+                continue
             start = time.monotonic()
             try:
                 d.configure()

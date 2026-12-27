@@ -126,7 +126,7 @@ impl App {
     pub fn clear(&mut self) {
         let Some(pane) = self.pane() else { return };
         let at_prompt = pane.at_prompt();
-        pane.session.term.lock().clear(at_prompt);
+        pane.session.clear(at_prompt);
         if at_prompt {
             // The shell writes its prompt anew.
             pane.session.write(&b"\x0c"[..]);
