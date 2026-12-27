@@ -51,7 +51,7 @@ pub static COMMANDS: &[Command] = {
         command("leave-window", "Close the window, and let the programs go on", &[], Nothing, A::LeaveWindow),
         command("leave-tab", "Close the tab, and let the programs go on", &[], Nothing, A::ToBackground),
         command("background", "Show what goes on in the background", &[], Nothing, A::Background),
-        command("end-background", "End something in the background", &[], Nothing, A::EndBackground),
+        command("end-background", "End something that goes on in the background", &[], Nothing, A::EndBackground),
         command("tab-to-new-window", "Move the tab to a new window", &[], Nothing, A::TabToNewWindow),
         command("tab-to-window", "Move the tab to another window", &[], Nothing, A::TabToWindow),
         command("restart", "Start the window anew, and let the programs go on", &[], Nothing, A::Restart),

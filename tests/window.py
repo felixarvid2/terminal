@@ -689,6 +689,17 @@ WAITS = "sh -c 'read x; echo got $x >> $OUT'"
 
 def lives_on(d):
     """What is running outlives its window, and the next one has it."""
+    # A copy, to be replaced by a newer version.
+    usual, d.exe = d.exe, str(d.dir / "ai-terminal")
+    shutil.copy(usual, d.exe)
+    try:
+        lives_on_with(d)
+    finally:
+        d.close()
+        d.exe = usual
+
+
+def lives_on_with(d):
     d.configure(terminal='shell = ["/bin/bash"]')
     (d.dir / ".bashrc").write_text("PS1='here> '\n")
     out = pathlib.Path(d.env["OUT"])
@@ -739,7 +750,14 @@ def lives_on(d):
         """Those of ours."""
         found = subprocess.run(["pgrep", "-f", f"^{d.exe} --{kind}"], capture_output=True, text=True).stdout.split()
         run = f"XDG_RUNTIME_DIR={d.env['XDG_RUNTIME_DIR']}".encode()
-        return [int(p) for p in found if run in pathlib.Path(f"/proc/{p}/environ").read_bytes().split(b"\0")]
+
+        def ours(p):
+            try:
+                return run in pathlib.Path(f"/proc/{p}/environ").read_bytes().split(b"\0")
+            except OSError:
+                # It has ended.
+                return False
+        return [int(p) for p in found if ours(p)]
 
     begin(False)
     # It takes a moment before the window has told where everything is.
@@ -772,7 +790,9 @@ def lives_on(d):
     background("closed")
     begin()
     same("closed")
-    # The same tabs in a new window.
+    # The same tabs in a new window, of the version that is there now.
+    shutil.copy(d.exe, d.exe + ".new")
+    os.replace(d.exe + ".new", d.exe)
     palette("start the window anew")
     until("the old window did not close", lambda: d.app.poll() is not None)
     d.app = None
@@ -786,7 +806,16 @@ def lives_on(d):
         d.x("key", "ctrl+Prior")
         time.sleep(0.3)
         before = windows()
-        palette("move the tab to a new window")
+        if d.kind == "gl":
+            palette("move the tab to a new window")
+        else:
+            # The first tab, out of the window.
+            d.x("mousemove", 130, 72, "mousedown", 1)
+            for p in ((150, 90), (500, 400), (880, 600), (900, 620)):
+                time.sleep(0.1)
+                d.x("mousemove", *p)
+            time.sleep(0.2)
+            d.x("mouseup", 1)
         [new] = until("no second window", lambda: windows() - before)
         d.x("windowfocus", "--sync", new)
         time.sleep(0.7)

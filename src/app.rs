@@ -1509,6 +1509,9 @@ impl App {
                     self.active = to;
                     self.redraw();
                 }
+                if self.dragged_out() {
+                    self.say(tr("Let go to open the tab in a new window."));
+                }
             }
             Drag::Panel(offset) => {
                 let width = (self.window_rect().w - (x - offset)) / self.shape.scale;
@@ -1580,6 +1583,7 @@ impl App {
         let Some(win) = &self.win else { return };
         use ResizeDirection::*;
         let icon = match (&self.drag, &self.action_at_mouse()) {
+            _ if self.dragged_out() => CursorIcon::Grabbing,
             (Drag::Panel(_), _) | (_, Action::PanelEdge) => CursorIcon::ColResize,
             (Drag::Divider(Divider { beside, .. }), _) | (Drag::None, Action::Divider(Divider { beside, .. })) => {
                 if *beside { CursorIcon::ColResize } else { CursorIcon::RowResize }
@@ -1772,7 +1776,19 @@ impl App {
         }
     }
 
+    /// A tab, a good bit away from the window.
+    fn dragged_out(&self) -> bool {
+        let (r, far) = (self.window_rect(), self.px(24.0));
+        let out = self.mouse.is_some_and(|(x, y)| x < -far || y < -far || x > r.w + far || y > r.h + far);
+        out && self.tabs.len() > 1 && matches!(self.drag, Drag::Tab(id) if self.can_leave(Some(id)))
+    }
+
     fn released(&mut self, button: MouseButton) {
+        if button == MouseButton::Left && self.dragged_out() {
+            self.drag = Drag::None;
+            self.toast = None;
+            return self.move_away(To::New);
+        }
         match std::mem::replace(&mut self.drag, Drag::None) {
             Drag::Click(action) if button == MouseButton::Left => {
                 let opens_link = matches!(&action, Action::OpenLink(u) if self.link.as_ref().is_some_and(|(_, l, _)| l == u));

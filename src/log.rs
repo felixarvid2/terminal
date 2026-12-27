@@ -69,6 +69,8 @@ pub struct Log {
     lost: bool,
     /// When the program has written so much more there is a new snapshot.
     due: u64,
+    /// The other file still has what was in it, which may be a lot.
+    untidy: bool,
 }
 
 impl Log {
@@ -78,7 +80,7 @@ impl Log {
     }
 
     fn with(files: [File; 2], number: u32) -> Self {
-        Self { files, number, end: START, read: 0, since: 0, snapshot: 0, parts: VecDeque::new(), lost: true, due: 0 }
+        Self { files, number, end: START, read: 0, since: 0, snapshot: 0, parts: VecDeque::new(), lost: true, due: 0, untidy: false }
     }
 
     pub fn files(&self) -> &[File; 2] {
@@ -157,7 +159,7 @@ impl Log {
     pub fn wants_snapshot(&self, quiet: bool) -> bool {
         // One that is large, with pictures, is not made more often than it
         // is worth.
-        if quiet { self.lost || self.since > LITTLE.max(self.snapshot / 4) } else { self.since >= self.due }
+        if quiet { self.lost || self.untidy || self.since > LITTLE.max(self.snapshot / 4) } else { self.since >= self.due }
     }
 
     /// The program is in the middle of something without an end.
@@ -205,6 +207,7 @@ impl Log {
         if self.lost || self.file().write_all_at(&self.number.to_le_bytes(), 8).is_err() {
             return self.lose();
         }
+        self.untidy = !quiet && self.files[(self.number as usize + 1) % 2].metadata().is_ok_and(|m| m.len() > LITTLE);
         if quiet {
             // The memory back, and nothing to do about it if that fails.
             let _ = self.file().set_len(self.end);
@@ -318,8 +321,13 @@ mod tests {
         log.snapshot(12, b"3", false);
         let past = again(&log).1.unwrap();
         assert_eq!((&*past.snapshot, past.bytes.len(), past.events.len()), (&b"3"[..], 0, 0));
-        log.snapshot(12, b"4", true);
-        assert_eq!(log.files[1].metadata().unwrap().len(), 0);
+        assert!(!log.wants_snapshot(true));
+        log.bytes(&[b'x'; 100_000]);
+        log.snapshot(100_012, b"stor", false);
+        assert!(log.wants_snapshot(true));
+        log.snapshot(100_012, b"4", true);
+        assert!(!log.wants_snapshot(true));
+        assert_eq!(log.files[(log.number as usize + 1) % 2].metadata().unwrap().len(), 0);
     }
 
     /// Another process goes on, and then yet another one.

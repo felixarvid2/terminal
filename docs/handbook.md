@@ -61,6 +61,28 @@ command = "htop"
 
 `beside` lägger rutor bredvid varandra och `below` under varandra. Ta bort filen för att ta bort uppsättningen.
 
+### När fönstret stängs
+
+Stänger du ett fönster eller en flik där ett program körs får du välja: *Låt det fortsätta* eller *Avsluta*. Det som fortsätter gör det utan fönster, och nästa fönster du öppnar från menyn tar fram det igen med flikar, rutor, utskrifter och bilder. Detsamma händer om fönstret kraschar.
+
+| Du vill | Kommandot |
+| --- | --- |
+| stänga utan att avsluta | *Stäng fönstret och låt programmen fortsätta*, eller samma sak för fliken |
+| se vad som finns och välja | *Visa det som körs i bakgrunden* |
+| avsluta något där | *Avsluta något av det som körs i bakgrunden* |
+| byta till en nyinstallerad version | *Starta om fönstret och låt programmen fortsätta* |
+| dela upp ett fönster | dra ut fliken ur fönstret, eller *Flytta fliken till ett nytt fönster* |
+
+I ett annat skal finns `ai-terminal --list`, `--resume NUMMER` och `--end NUMMER`.
+
+`keep` under `[terminal]` bestämmer hur det blir: `"ask"` frågar, `"always"` låter allt fortsätta utan att fråga och `"never"` avslutar det, även vid en krasch. Ett fönster där skalen bara väntar på dig stängs som vanligt, för där finns inget att förlora.
+
+Bra att veta:
+
+- Allt ligger i datorns minne. Det försvinner när du loggar ut eller startar om datorn.
+- Samtalet med agenten följer inte med.
+- Kraschar två fönster i rad med samma innehåll börjar nästa tomt. Det gamla finns kvar i listan.
+
 ## Kopiera och klistra in
 
 Det du markerar kopieras direkt. Dubbelklick tar ett ord och trippelklick en rad, och med Alt markerar du ett block. Använder programmet musen självt, som `htop`, håller du Shift.
@@ -166,7 +188,7 @@ Samma lista som `ai-terminal --keys`.
 | `leave-window` |  | Stäng fönstret och låt programmen fortsätta |
 | `leave-tab` |  | Stäng fliken och låt programmen fortsätta |
 | `background` |  | Visa det som körs i bakgrunden |
-| `end-background` |  | Avsluta något i bakgrunden |
+| `end-background` |  | Avsluta något av det som körs i bakgrunden |
 | `tab-to-new-window` |  | Flytta fliken till ett nytt fönster |
 | `tab-to-window` |  | Flytta fliken till ett annat fönster |
 | `restart` |  | Starta om fönstret och låt programmen fortsätta |
