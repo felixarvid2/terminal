@@ -26,6 +26,10 @@
 #ssh_integration = false
 # Fråga innan en flik där ett program körs stängs.
 #confirm_close = true
+# Låt det som körs fortsätta i bakgrunden när fönstret eller fliken stängs, så att du
+# kan ta fram det igen: "ask" frågar, "always" gör det direkt, "never" avslutar allt.
+# Med "never" finns ingen bakgrundsprocess, och en krasch avslutar det som körs.
+#keep = "ask"
 # Program får lägga text i urklipp (OSC 52). De får aldrig läsa det.
 #clipboard_write = true
 # Lägg det du markerar i urklipp direkt, utan Ctrl+Shift+C. false: bara

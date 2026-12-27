@@ -62,6 +62,21 @@ pub enum Action {
     SaveSet,
     OpenSet,
     OpenNamed(String),
+    // What goes on without a window
+    /// The tab, or all of the window.
+    ToBackground,
+    LeaveWindow,
+    /// Asks which one.
+    Background,
+    EndBackground,
+    Resume(u64),
+    EndLeft(u64),
+    /// Asks which window.
+    TabToWindow,
+    TabToNewWindow,
+    MoveTo(u64),
+    /// The same tabs in a new window, of the version that is installed now.
+    Restart,
     ToPane(Way),
     Grow(Way),
     ZoomPane,
@@ -100,6 +115,8 @@ pub enum Action {
     Menu(MenuKind),
     CloseOverlay,
     Confirm,
+    /// What it is about may go on in the background.
+    KeepRunning,
     Help,
     Settings,
     /// config.toml in an editor.

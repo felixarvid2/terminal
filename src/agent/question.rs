@@ -1,7 +1,10 @@
 //! What the agent is asked. Everything here is shown in the panel ("Visa vad
 //! som skickas") and goes through redact.rs before it is sent.
 
-use crate::words::{fill, tr};
+use crate::{
+    pack::{Reader, Writer},
+    words::{fill, tr},
+};
 
 /// Enough to see what went wrong, little enough for a small local model.
 const FIRST_LINES: usize = 40;
@@ -26,6 +29,31 @@ pub struct Finished {
 }
 
 impl Finished {
+    pub fn save(&self, w: &mut Writer) {
+        w.number(self.id);
+        w.maybe(self.command.as_deref(), Writer::text);
+        w.maybe(self.status, |w, s| w.signed(s.into()));
+        w.text(&self.output);
+        w.text(&self.place.shell);
+        w.maybe(self.place.cwd.as_deref(), Writer::text);
+        w.maybe(self.place.server.as_deref(), Writer::text);
+        w.flag(self.full_screen);
+        w.flag(self.private);
+    }
+
+    pub fn load(r: &mut Reader) -> Option<Self> {
+        let text = |r: &mut Reader| r.text().map(String::from);
+        Some(Self {
+            id: r.number()?,
+            command: r.maybe(text)?,
+            status: r.maybe(|r| r.signed()?.try_into().ok())?,
+            output: text(r)?,
+            place: Place { shell: text(r)?, cwd: r.maybe(text)?, server: r.maybe(text)? },
+            full_screen: r.flag()?,
+            private: r.flag()?,
+        })
+    }
+
     /// Something the agent can explain. Not Ctrl-C (130), a closed pipe (141)
     /// or Ctrl-Z (148), and not programs that say "no" with their exit
     /// status and nothing else (grep, diff -q, test).

@@ -97,7 +97,7 @@ fn parse(text: &str) -> Result<Vec<Tab>, String> {
 impl Node {
     fn place(self) -> Result<Place, &'static str> {
         let (beside, halves) = match (self.beside, self.below) {
-            (None, None) if self.part.is_none() => return Ok(Place::Pane { cwd: self.cwd, command: self.command }),
+            (None, None) if self.part.is_none() => return Ok(Place::Pane { cwd: self.cwd, command: self.command, key: None }),
             (Some(all), None) => (true, all),
             (None, Some(all)) => (false, all),
             _ => return Err(tr("Panes are either beside each other or below each other.")),
@@ -144,7 +144,7 @@ fn written(name: &str, tabs: &[Tab]) -> String {
 
 fn fields(place: &Place, depth: usize) -> Vec<(&'static str, String)> {
     match place {
-        Place::Pane { cwd, command } => {
+        Place::Pane { cwd, command, .. } => {
             let text = |key, s: &Option<String>| s.as_ref().map(|s| (key, string(s)));
             [text("cwd", cwd), text("command", command)].into_iter().flatten().collect()
         }
@@ -181,7 +181,7 @@ mod tests {
     use super::*;
 
     fn pane(cwd: &str, command: Option<&str>) -> Place {
-        Place::Pane { cwd: Some(cwd.into()), command: command.map(Into::into) }
+        Place::Pane { cwd: Some(cwd.into()), command: command.map(Into::into), key: None }
     }
 
     fn fork(beside: bool, part: f32, halves: [Place; 2]) -> Place {
@@ -195,8 +195,8 @@ mod tests {
     #[test]
     fn there_and_back() {
         let tabs = vec![
-            tab(None, Place::Pane { cwd: None, command: None }),
-            tab(Some("koden \"här\""), fork(true, 0.25, [pane("~/a\\b", Some("printf 'å\\n'\n\tdone \x1b")), fork(false, 0.5, [pane("/b", None), Place::Pane { cwd: None, command: None }])])),
+            tab(None, Place::Pane { cwd: None, command: None, key: None }),
+            tab(Some("koden \"här\""), fork(true, 0.25, [pane("~/a\\b", Some("printf 'å\\n'\n\tdone \x1b")), fork(false, 0.5, [pane("/b", None), Place::Pane { cwd: None, command: None, key: None }])])),
         ];
         let text = written("my set", &tabs);
         assert_eq!(parse(&text), Ok(tabs), "{text}");
@@ -205,7 +205,7 @@ mod tests {
             fn any(dice: &mut crate::chance::Dice, depth: usize) -> Place {
                 let word = |dice: &mut crate::chance::Dice| (dice.roll(3) > 0).then(|| (0..dice.roll(6)).map(|_| ['a', '"', '\\', '\n', '#', 'å', '\'', '\0', '=', '}', '\r'][dice.roll(11)]).collect::<String>());
                 match dice.roll(if depth < 5 { 3 } else { 1 }) {
-                    0 => Place::Pane { cwd: word(dice), command: word(dice) },
+                    0 => Place::Pane { cwd: word(dice), command: word(dice), key: None },
                     n => fork(n == 1, [0.5, 0.25, 0.75][dice.roll(3)], [any(dice, depth + 1), any(dice, depth + 1)]),
                 }
             }

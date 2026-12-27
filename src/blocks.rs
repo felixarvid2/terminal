@@ -4,7 +4,7 @@
 
 use std::{
     collections::{HashMap, VecDeque},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use alacritty_terminal::{
@@ -14,7 +14,10 @@ use alacritty_terminal::{
     term::{Term, cell::Flags},
 };
 
-use crate::stream::Screen;
+use crate::{
+    pack::{Reader, Writer},
+    stream::Screen,
+};
 
 /// More commands than this are forgotten, the oldest first.
 const MOST: usize = 5000;
@@ -42,65 +45,117 @@ impl Block {
 }
 
 #[derive(Default)]
-pub struct Blocks(VecDeque<Block>);
+pub struct Blocks {
+    all: VecDeque<Block>,
+    /// What time it was, when the bytes are read once more (log.rs).
+    pub clock: Option<Instant>,
+}
 
 impl Blocks {
     pub fn all(&self) -> impl DoubleEndedIterator<Item = &Block> {
-        self.0.iter()
+        self.all.iter()
     }
 
     pub fn last(&self) -> Option<&Block> {
-        self.0.back()
+        self.all.back()
     }
 
     /// The last command that has ended.
     pub fn finished(&self) -> Option<&Block> {
-        self.0.iter().rev().find(|b| b.end.is_some())
+        self.all.iter().rev().find(|b| b.end.is_some())
     }
 
     /// The block that a line belongs to.
     pub fn at(&self, line: u64) -> Option<&Block> {
-        self.0.partition_point(|b| b.prompt <= line).checked_sub(1).map(|i| &self.0[i])
+        self.all.partition_point(|b| b.prompt <= line).checked_sub(1).map(|i| &self.all[i])
     }
 
     /// The nearest prompt above a line, or below it.
     pub fn prompt(&self, line: u64, above: bool) -> Option<u64> {
-        let i = self.0.partition_point(|b| if above { b.prompt < line } else { b.prompt <= line });
-        if above { i.checked_sub(1).map(|i| self.0[i].prompt) } else { self.0.get(i).map(|b| b.prompt) }
+        let i = self.all.partition_point(|b| if above { b.prompt < line } else { b.prompt <= line });
+        if above { i.checked_sub(1).map(|i| self.all[i].prompt) } else { self.all.get(i).map(|b| b.prompt) }
     }
 
     pub fn prompt_starts(&mut self, line: u64, oldest: u64) {
         // The screen may have been cleared, or the prompt written anew.
-        while self.0.back().is_some_and(|b| b.prompt >= line) {
-            self.0.pop_back();
+        while self.all.back().is_some_and(|b| b.prompt >= line) {
+            self.all.pop_back();
         }
-        while self.0.len() >= MOST || self.0.front().is_some_and(|b| b.end.unwrap_or(b.prompt) < oldest) {
-            self.0.pop_front();
+        while self.all.len() >= MOST || self.all.front().is_some_and(|b| b.end.unwrap_or(b.prompt) < oldest) {
+            self.all.pop_front();
         }
-        self.0.push_back(Block { prompt: line, input: None, output: None, end: None, status: None, started: Instant::now(), took: Duration::ZERO });
+        self.all.push_back(Block { prompt: line, input: None, output: None, end: None, status: None, started: self.now(), took: Duration::ZERO });
     }
 
     pub fn input_starts(&mut self, line: u64, column: usize) {
-        if let Some(b) = self.0.back_mut().filter(|b| b.output.is_none()) {
+        if let Some(b) = self.all.back_mut().filter(|b| b.output.is_none()) {
             b.input = Some((line, column));
         }
     }
 
+    fn now(&self) -> Instant {
+        self.clock.unwrap_or_else(Instant::now)
+    }
+
     pub fn output_starts(&mut self, line: u64) {
-        if let Some(b) = self.0.back_mut().filter(|b| b.output.is_none()) {
-            (b.output, b.started) = (Some(line), Instant::now());
+        let now = self.now();
+        if let Some(b) = self.all.back_mut().filter(|b| b.output.is_none()) {
+            (b.output, b.started) = (Some(line), now);
         }
     }
 
     pub fn ends(&mut self, line: u64, status: Option<i32>) {
-        if let Some(b) = self.0.back_mut().filter(|b| b.output.is_some() && b.end.is_none()) {
-            (b.end, b.status, b.took) = (Some(line), status, b.started.elapsed());
+        let now = self.now();
+        if let Some(b) = self.all.back_mut().filter(|b| b.output.is_some() && b.end.is_none()) {
+            (b.end, b.status, b.took) = (Some(line), status, now.saturating_duration_since(b.started));
         }
     }
 
     pub fn clear(&mut self) {
-        self.0.clear();
+        self.all.clear();
     }
+
+    pub fn save(&self, w: &mut Writer) {
+        w.list(self.all.iter(), |w, b| {
+            w.number(b.prompt);
+            w.maybe(b.input, |w, (line, column)| {
+                w.number(line);
+                w.number(column);
+            });
+            w.maybe(b.output, Writer::number);
+            w.maybe(b.end, Writer::number);
+            w.maybe(b.status, |w, s| w.signed(s.into()));
+            w.number(since_1970(b.started));
+            w.number(b.took.as_millis());
+        });
+    }
+
+    pub fn load(r: &mut Reader) -> Option<Self> {
+        let all = r.list(|r| {
+            Some(Block {
+                prompt: r.number()?,
+                input: r.maybe(|r| Some((r.number()?, r.number()?)))?,
+                output: r.maybe(Reader::number)?,
+                end: r.maybe(Reader::number)?,
+                status: r.maybe(|r| r.signed()?.try_into().ok())?,
+                started: instant(r.number()?),
+                took: Duration::from_millis(r.number()?),
+            })
+        })?;
+        Some(Self { all: all.into(), clock: None })
+    }
+}
+
+/// The clock on the wall, in milliseconds. That is what another process has too.
+pub fn since_1970(at: Instant) -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    now.saturating_sub(at.elapsed()).as_millis() as u64
+}
+
+pub fn instant(since_1970: u64) -> Instant {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let at = Instant::now();
+    at.checked_sub(now.saturating_sub(Duration::from_millis(since_1970))).unwrap_or(at)
 }
 
 /// A place in the text, however wide the terminal is: how many whole lines
@@ -115,6 +170,31 @@ pub struct Places {
     blocks: Vec<[Option<Place>; 4]>,
     /// Which it is, its place, and how far below the cursor that is.
     pictures: Vec<(u64, Option<Place>, i32)>,
+}
+
+impl Places {
+    pub fn save(&self, w: &mut Writer) {
+        let place = |w: &mut Writer, p: Option<Place>| {
+            w.maybe(p, |w, (n, offset)| {
+                w.number(n);
+                w.number(offset);
+            });
+        };
+        w.list(self.blocks.iter(), |w, b| b.iter().for_each(|p| place(w, *p)));
+        w.list(self.pictures.iter(), |w, (key, p, below)| {
+            w.number(*key);
+            place(w, *p);
+            w.signed((*below).into());
+        });
+    }
+
+    pub fn load(r: &mut Reader) -> Option<Self> {
+        let place = |r: &mut Reader| r.maybe(|r| Some((r.number()?, r.number()?)));
+        Some(Self {
+            blocks: r.list(|r| Some([place(r)?, place(r)?, place(r)?, place(r)?]))?,
+            pictures: r.list(|r| Some((r.number()?, place(r)?, r.signed()?.try_into().ok()?)))?,
+        })
+    }
 }
 
 fn wraps<T>(term: &Term<T>, line: i32) -> bool {
@@ -143,7 +223,7 @@ pub fn resize<T: EventListener, D: Dimensions>(screen: &mut Screen<T>, size: D) 
 
 /// Where the blocks and the pictures are, in terms that another size does not change.
 pub fn places<T: EventListener>(screen: &Screen<T>) -> Places {
-    if screen.blocks.0.is_empty() && screen.pictures.starts().next().is_none() {
+    if screen.blocks.all.is_empty() && screen.pictures.starts().next().is_none() {
         return Places::default();
     }
     let columns = screen.columns();
@@ -159,7 +239,7 @@ pub fn places<T: EventListener>(screen: &Screen<T>) -> Places {
     };
     let cursor = screen.id(screen.grid().cursor.point.line);
     let pictures = screen.pictures.starts().map(|(key, l)| (key, place(l, 0), l.saturating_sub(cursor) as i32)).collect();
-    Places { blocks: screen.blocks.0.iter().map(of).collect(), pictures }
+    Places { blocks: screen.blocks.all.iter().map(of).collect(), pictures }
 }
 
 /// The blocks and the pictures to their places.
@@ -180,7 +260,7 @@ pub fn put<T: EventListener>(screen: &mut Screen<T>, places: Places) {
     let lines: HashMap<_, _> =
         places.pictures.into_iter().map(|(key, p, below)| (key, find(p).map_or(i64::MIN / 2, |(line, _)| line as i64 + i64::from(below)))).collect();
     let found: Vec<_> = places.blocks.into_iter().map(|p| p.map(|p| find(p).unwrap_or((0, 0)))).collect();
-    for (b, [prompt, input, output, last]) in screen.blocks.0.iter_mut().zip(found) {
+    for (b, [prompt, input, output, last]) in screen.blocks.all.iter_mut().zip(found) {
         b.prompt = prompt.0;
         b.input = b.input.map(|_| input);
         b.output = b.output.map(|_| output.0);
@@ -188,7 +268,7 @@ pub fn put<T: EventListener>(screen: &mut Screen<T>, places: Places) {
     }
     screen.pictures.lines().for_each(|(key, l)| *l = lines.get(&key).copied().unwrap_or(*l));
     let oldest = screen.id(screen.topmost_line());
-    screen.blocks.0.retain(|b| b.prompt >= oldest);
+    screen.blocks.all.retain(|b| b.prompt >= oldest);
     screen.pictures.forget_before(oldest);
 }
 

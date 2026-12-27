@@ -27,6 +27,14 @@ Det som visas i en terminal kan komma från vem som helst: en server, en fil du 
 - Kommandona i en uppsättning körs när du öppnar den. Öppna bara filer du har skrivit eller läst själv.
 - Kommandon med lösenord eller nycklar i sparas inte. Reglerna är desamma som för frågor till agenten.
 - Filerna kan bara läsas av dig.
+
+## Det som körs i bakgrunden
+
+- En process håller i terminalerna så att de överlever fönstret. Den startas av fönstret, körs som du och avslutas när det inte finns något kvar att hålla i. `keep = "never"` stänger av den.
+- Den nås bara genom en katalog under `$XDG_RUNTIME_DIR` som bara du kommer åt, aldrig över nätet. Program som körs som du kan nå den, precis som de redan kan läsa dina filer.
+- Det som har skrivits ut finns i minnet så länge terminalen finns, även utan fönster. Det skrivs aldrig till en fil, men kan hamna i datorns växlingsutrymme (swap) som allt annat i minnet.
+- Program utan fönster kan inte ändra urklipp eller visa aviseringar.
+
 ## Titlar, aviseringar och svar
 
 - Titlar kortas av och tecken som döljer eller vänder text tas bort. Fönstrets titel kan inte läsas tillbaka av ett program.

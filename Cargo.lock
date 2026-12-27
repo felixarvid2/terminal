@@ -139,7 +139,7 @@ dependencies = [
 
 [[package]]
 name = "ai-terminal"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -149,6 +149,7 @@ dependencies = [
  "copypasta",
  "cosmic-text",
  "futures",
+ "libc",
  "miniz_oxide 0.9.1",
  "png",
  "polling",

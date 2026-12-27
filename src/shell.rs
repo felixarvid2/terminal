@@ -8,13 +8,15 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
 };
 
+use serde::{Deserialize, Serialize};
+
 use crate::ssh::{self, Call};
 
 pub const BASH: &str = include_str!("../shell/bash.sh");
 pub const ZSH: &str = include_str!("../shell/zshenv.zsh");
 pub const FISH: &str = include_str!("../shell/fish.fish");
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Launch {
     pub program: String,
     pub args: Vec<String>,
@@ -23,6 +25,7 @@ pub struct Launch {
     /// while it waits at its prompt.
     pub shell: bool,
     /// To be typed at its first prompt.
+    #[serde(skip)]
     pub first: Option<String>,
     /// It tells when it has a prompt.
     tells: bool,

@@ -90,6 +90,7 @@ Alla tangenter kan bytas under `[keys]` i inställningarna. `ai-terminal --keys`
 
 - **Kommandon som misslyckats** har ett rött streck i kanten och märken i rullningslisten. Bläddrar du i en lång utskrift står kommandot kvar överst; tryck på det för att gå dit.
 - **Långa kommandon** (över 10 sekunder) säger till när de är klara, om fönstret eller fliken inte syns. Program kan också säga till själva (OSC 9, 99 och 777) och visa hur långt de kommit (OSC 9;4). Det kräver `notify-send`.
+- **Det som körs överlever fönstret.** Stänger du ett fönster där något körs kan du låta det fortsätta, och nästa fönster tar fram det igen med utskrifter och bilder. Detsamma gäller om terminalen kraschar eller när du byter till en ny version. [Handboken](docs/handbook.md#när-fönstret-stängs) visar hur.
 - **Flikarna från förra gången** kommer tillbaka om du sätter `restore_tabs = true`: flikar, rutor, namn och kataloger. Kommandon och utskrifter sparas inte.
 - **Uppsättningar**: spara flikar, rutor och kommandon under ett namn och öppna dem igen, från fönstret eller med `ai-terminal --set NAMN`. [Handboken](docs/handbook.md#spara-en-uppsättning) visar hur filen ser ut.
 - **Det du markerar kopieras direkt**, utan Ctrl+Shift+C. Stäng av med `copy_on_select = false`.
@@ -144,7 +145,7 @@ Agenten kan provas utan goose. `tests/fake_goose.py` behöver Pythonpaketet `web
 tests/agent.sh target/debug/ai-terminal
 ```
 
-Fönstret provas i X11 med Vulkan och OpenGL och i Wayland, på egna osynliga skärmar: utseendet, markering, urklipp, tangenter, inställningar, skärmläsare, SSH, agenten och kraschrapporten. Vad som behövs står överst i filen:
+Fönstret provas i X11 med Vulkan och OpenGL och i Wayland, på egna osynliga skärmar: utseendet, markering, urklipp, tangenter, inställningar, skärmläsare, SSH, agenten, kraschrapporten och att det som körs överlever fönstret. Vad som behövs står överst i filen:
 
 ```bash
 python3 tests/window.py target/debug/ai-terminal

@@ -2,7 +2,7 @@
 
 Ett förslag, skrivet efter 0.2.1. Ordningen är viktigare än numren, och det finns inga datum. Varje version släpps när raden *Klar när* stämmer.
 
-0.6.0 innehåller även det som står under 1.1 och 1.2. De numren släpps inte för sig. Det som är kvar till 1.0 väntar på daglig användning och riktiga datorer.
+0.6.0 innehåller även det som står under 1.1 och 1.2. De numren släpps inte för sig. 0.7.0 har den egna bakgrundsprocessen från 2.0. Det som är kvar till 1.0 väntar på daglig användning och riktiga datorer.
 
 Tre regler gäller hela vägen:
 
@@ -94,15 +94,15 @@ Inga nya funktioner.
 
 ## 2.0: Terminaler som lever vidare
 
-Här delas programmet i två: en bakgrundsprocess som äger skalen, och fönstret som visar dem. I dag dör skalen med fönstret. Det är en så stor ändring att den får ett eget huvudnummer.
+Till och med 0.6 dog skalen med fönstret. Nu finns en egen bakgrundsprocess som håller i dem. Fönstret läser och skriver direkt till skalen som förut, så att inget blir långsammare. Det är en så stor ändring att den får ett eget huvudnummer.
 
 **Terminaler som lever vidare**
 
-- [ ] Fortsätt där du var när fönstret har stängts eller kraschat
-- [ ] Lista, återuppta och avsluta det som kör i bakgrunden
-- [ ] Samma sak på en server över SSH, efter att nätet har brutits
-- [ ] Uppdatera terminalen utan att avsluta det som körs
-- [ ] Dra en flik till ett annat fönster eller ut till ett nytt
+- [x] Fortsätt där du var när fönstret har stängts eller kraschat
+- [x] Lista, återuppta och avsluta det som kör i bakgrunden
+- [ ] Samma sak på en server över SSH, efter att nätet har brutits. Det kräver att något installeras på servern
+- [x] Uppdatera terminalen utan att avsluta det som körs
+- [x] Dra en flik ut till ett nytt fönster, eller flytta den till ett annat med ett kommando
 
 **Agenten i en egen ruta**
 
@@ -113,13 +113,13 @@ Här delas programmet i två: en bakgrundsprocess som äger skalen, och fönstre
 **Från 1.x**
 
 - [ ] Gamla inställningar läses in och skrivs om automatiskt, med en kopia av den gamla filen
-- [ ] Bakgrundsprocessen går att stänga av, så att allt avslutas med fönstret som i 1.x
+- [x] Bakgrundsprocessen går att stänga av, så att allt avslutas med fönstret som i 1.x
 
 **Klar när** ett bygge på en timme överlever att fönstret kraschar, och att skriva känns lika snabbt som i 1.2 enligt `tests/speed.py`.
 
 ## Avgör innan 2.0 börjar
 
-- Ska bakgrundsprocessen vara egen, eller räcker det att samarbeta med `tmux` eller `zellij`? En egen ger bilder och kommandomärken hela vägen men är det största arbetet på listan.
+- Avgjort: bakgrundsprocessen är terminalens egen, inte `tmux` eller `zellij`. Då följer bilder och kommandomärken med.
 - Klarar `goose serve` att arbeta i en ruta som terminalen äger, eller behöver lfs ändras först?
 
 ## Ingår inte

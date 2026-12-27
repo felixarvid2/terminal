@@ -20,14 +20,20 @@ mod field;
 mod frame;
 mod gfx;
 mod hints;
+mod hint;
 mod icons;
 mod input;
+mod keeper;
 mod keys;
 mod layout;
+mod left;
+mod log;
 mod marks;
+mod pack;
 mod palette;
 mod panel;
 mod pictures;
+mod pty;
 mod reach;
 mod saved;
 mod search;
@@ -51,11 +57,14 @@ use winit::event_loop::EventLoop;
 use app::{App, Options, UserEvent};
 use words::tr;
 
-const HELP: &str = "ai-terminal [--working-directory DIR | --set NAME] [-e COMMAND [ARGUMENTS...]]
+const HELP: &str = "ai-terminal [--working-directory DIR | --set NAME | --resume NUMBER] [-e COMMAND [ARGUMENTS...]]
 
   -e, --                   run a command instead of the shell; the rest is its own
   --working-directory DIR  start there
   --set NAME               open the tabs that have been saved under this name
+  --list                   what goes on in the background, without a window
+  --resume NUMBER          show it in a window again
+  --end NUMBER             end the programs in it
   --check [QUESTION]       try the connection to the AI agent, and ask it something
   --keys                   every command and its keys, for [keys] in the settings
   --version
@@ -83,6 +92,27 @@ fn options() -> Options {
                 Some(name) => out.set = Some(name),
                 None => wrong(&arg),
             },
+            "--resume" => match args.next().map(|n| n.parse()) {
+                Some(Ok(n)) => out.resume = Some(n),
+                _ => wrong(&arg),
+            },
+            "--list" => exit(keeper::list()),
+            "--end" => match args.next().map(|n| n.parse()) {
+                Some(Ok(n)) => exit(keeper::end(n)),
+                _ => wrong(&arg),
+            },
+            // The processes in the background: see keeper.rs.
+            "--keeper" => {
+                crash::install();
+                exit(keeper::run().is_err().into());
+            }
+            "--watch" => {
+                crash::install();
+                if let (Some(dir), Some(Ok(group))) = (keeper::dir(), args.next().map(|n| n.parse())) {
+                    keeper::watch::run(&dir, group, &config::load().0);
+                }
+                exit(0);
+            }
             // For the shells' own `ssh`: see ssh.rs.
             "--ssh" => ssh::run(&args.collect::<Vec<_>>()),
             "--check" => exit(agent::acp::check(args.next())),

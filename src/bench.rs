@@ -218,3 +218,15 @@ fn bench_resize() {
         say("  another height", t.as_secs_f64() * 1e6, "µs");
     }
 }
+
+/// For the process that may have to go on: how long the terminal waits.
+#[test]
+#[ignore = "takes a while; see above"]
+fn a_snapshot() {
+    for (name, bytes) in [("plain", plain(4 << 20)), ("colored", colored(4 << 20))] {
+        let mut worker = filled(&bytes);
+        let mut size = 0;
+        let t = fastest(10, || size = worker.snapshot().len());
+        println!("{name:>9}: {:.1} ms, {} KiB", t.as_secs_f64() * 1e3, size >> 10);
+    }
+}
