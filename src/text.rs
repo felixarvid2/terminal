@@ -15,6 +15,7 @@ use crate::{
     config,
     custom_glyphs,
     gfx::{COLOR_ATLAS, MASK_ATLAS, Rect, Scene, Sprite, Upload},
+    hint::Hinter,
     icons::Icon,
     theme::Rgba,
 };
@@ -234,8 +235,9 @@ pub enum Fit {
 pub struct Text {
     pub fonts: FontSystem,
     swash: SwashCache,
+    hinter: Hinter,
     atlas: Atlas,
-    glyphs: HashMap<CacheKey, Option<Sprite>>,
+    glyphs: HashMap<(CacheKey, bool), Option<Sprite>>,
     /// Of ASCII, in all four styles.
     ascii: Vec<Option<Glyph>>,
     cells: HashMap<u32, Glyph, BuildHasherDefault<Mix>>,
@@ -315,6 +317,7 @@ impl Text {
         let mut text = Self {
             fonts: fonts.system,
             swash: SwashCache::new(),
+            hinter: Hinter::default(),
             atlas: Atlas::new(),
             glyphs: HashMap::new(),
             ascii: vec![None; 4 * 128],
@@ -435,9 +438,16 @@ impl Text {
         b
     }
 
-    fn glyph(&mut self, key: CacheKey) -> Option<Sprite> {
-        if let Some(s) = self.glyphs.get(&key) {
+    /// `spare`: see `Hinter::draw`.
+    fn glyph(&mut self, key: CacheKey, spare: Option<f32>) -> Option<Sprite> {
+        let place = (key, spare.is_some());
+        if let Some(s) = self.glyphs.get(&place) {
             return *s;
+        }
+        if let Some((data, p)) = self.hinter.draw(&mut self.fonts, key, spare) {
+            let sprite = self.atlas.add(p.width, p.height, p.left as f32, p.top as f32, false, data);
+            self.glyphs.insert(place, sprite);
+            return sprite;
         }
         let sprite = self.swash.get_image_uncached(&mut self.fonts, key).and_then(|i| {
             let (p, color) = (i.placement, i.content == SwashContent::Color);
@@ -460,7 +470,7 @@ impl Text {
             }
             self.atlas.add(p.width, p.height, p.left as f32, p.top as f32, color, data)
         });
-        self.glyphs.insert(key, sprite);
+        self.glyphs.insert(place, sprite);
         sprite
     }
 
@@ -511,7 +521,7 @@ impl Text {
                 .filter_map(|g| {
                     // From the corner of its own cell: those are whole pixels.
                     let p = g.physical((-g.x, 0.0), 1.0);
-                    Some((g.start, (self.glyph(p.cache_key)?, p.x as f32, baseline + p.y as f32)))
+                    Some((g.start, (self.glyph(p.cache_key, None)?, p.x as f32, baseline + p.y as f32)))
                 })
                 .collect()
         });
@@ -564,8 +574,11 @@ impl Text {
             .layout_runs()
             .flat_map(|r| r.glyphs.iter().map(|g| g.physical((dx, 0.0), 1.0)).collect::<Vec<_>>())
             .collect();
+        // Upright letters that stand alone. The others lean anyway, or have to
+        // meet what is beside them.
+        let spare = (c.is_alphanumeric() && more.is_empty() && !italic && !wide && dx == 0.0).then_some((room - w).max(0.0));
         keys.into_iter()
-            .filter_map(|p| Some((self.glyph(p.cache_key)?, p.x as f32, cell.baseline + p.y as f32)))
+            .filter_map(|p| Some((self.glyph(p.cache_key, spare)?, p.x as f32, cell.baseline + p.y as f32)))
             .collect()
     }
 
@@ -676,7 +689,7 @@ impl Text {
             return;
         }
         for (key, gx, gy, color) in &layout.glyphs {
-            if let Some(s) = self.glyph(*key) {
+            if let Some(s) = self.glyph(*key, None) {
                 scene.sprite(&s, x + gx, y + gy, *color);
             }
         }
@@ -692,7 +705,7 @@ impl Text {
             }
             for g in run.glyphs {
                 let p = g.physical((0.0, run.line_y.round()), 1.0);
-                if let Some(s) = self.glyph(p.cache_key) {
+                if let Some(s) = self.glyph(p.cache_key, None) {
                     scene.sprite(&s, x + p.x as f32, y + p.y as f32, color);
                 }
             }
@@ -827,6 +840,40 @@ mod tests {
         let t = text(1.25);
         assert_eq!((t.cell.w, t.cell.h), (10.0, 22.0));
         assert!(t.cell.underline < t.cell.h && t.cell.underline > t.cell.baseline);
+    }
+
+    #[test]
+    fn letters_meet_the_pixels() {
+        let mut t = text(1.0);
+        // How much of its strongest pixel each row of a letter covers.
+        let mut rows = |c: &str, size: f32, weight: u16| {
+            let b = t.shape(c, "Ubuntu Sans Mono", weight, false, size);
+            let key = b.layout_runs().next().unwrap().glyphs[0].physical((0.0, 0.0), 1.0).cache_key;
+            let (data, p) = t.hinter.draw(&mut t.fonts, key, None).unwrap();
+            let plain = t.swash.get_image_uncached(&mut t.fonts, key).unwrap().placement;
+            assert!((p.top - plain.top).abs() <= 1 && (p.left - plain.left).abs() <= 1, "{c} at {size}: {p:?} {plain:?}");
+            let rows: Vec<u8> = data.chunks(p.width as usize).map(|r| *r.iter().max().unwrap()).collect();
+            (rows, p.top, p.height as i32)
+        };
+        for size in [12.0, 13.3, 14.666667, 16.0, 18.333334, 22.0, 29.333334] {
+            for weight in [400, 700] {
+                // What stands on the line ends there, and begins with a full row.
+                for c in ["x", "z", "E", "T", "h"] {
+                    let (rows, top, h) = rows(c, size, weight);
+                    assert_eq!(top, h, "{c} at {size}");
+                    // How high an h reaches is up to the font.
+                    assert!((c == "h" || rows[0] > 160) && rows[rows.len() - 1] > 160, "{c} at {size}: {rows:?}");
+                }
+                let (_, top, h) = rows("p", size, weight);
+                assert!(h > top);
+            }
+        }
+        // These say themselves how it is done, or are pictures.
+        for (family, c) in [(SYMBOLS, "a"), (EMOJI, "\u{1f600}")] {
+            let b = t.shape(c, family, 400, false, 15.0);
+            let key = b.layout_runs().next().unwrap().glyphs[0].physical((0.0, 0.0), 1.0).cache_key;
+            assert!(t.hinter.draw(&mut t.fonts, key, None).is_none(), "{family}");
+        }
     }
 
     #[test]

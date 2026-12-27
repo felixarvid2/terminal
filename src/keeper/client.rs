@@ -107,7 +107,7 @@ impl Client {
         self.ask(&Ask::Layout(window, title));
     }
 
-    /// The answer: Given.
+    /// The sessions have been released before this. The answer: Given.
     pub fn give(&self, keys: Vec<u64>, window: Window, title: String) {
         self.ask(&Ask::Give(keys, window, title));
     }

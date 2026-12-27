@@ -254,7 +254,6 @@ impl App {
                 sessions.push(pane.session);
             }
         }
-        client.give(keys, window, title);
         self.left.going.push_back(to);
         if self.tabs.is_empty() {
             // Nothing more to see here, while they are written down.
@@ -262,7 +261,10 @@ impl App {
         } else {
             self.closed_tab(first.unwrap_or(0));
         }
+        // First nobody reads them any more: two at once would lose what the
+        // programs write.
         sessions.into_iter().for_each(Session::release);
+        client.give(keys, window, title);
         self.redraw();
         true
     }

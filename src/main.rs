@@ -20,6 +20,7 @@ mod field;
 mod frame;
 mod gfx;
 mod hints;
+mod hint;
 mod icons;
 mod input;
 mod keeper;

@@ -593,8 +593,8 @@ mod tests {
         until("hej", || text(&s).contains("hej"));
         a.keep(7, &s).unwrap().let_go();
         // To another window, without anybody in between.
-        a.give(vec![7], Window::default(), "flik".into());
         s.release();
+        a.give(vec![7], Window::default(), "flik".into());
         let Event::Given(id) = a.answer() else { panic!("not given") };
         let b = window(&dir);
         // Not to one that has not been told of it.
@@ -605,20 +605,20 @@ mod tests {
 
         // Two windows in a row that fall over with it: the next one starts
         // without it, but it can still be had.
-        b.close();
         s.release();
+        b.close();
         let c = window(&dir);
         until("it is left", || !groups(&c).0.is_empty());
         s = taken(&c, None).unwrap().1.remove(0);
-        c.close();
         s.release();
+        c.close();
         until("it is left again", || !groups(&a).0.is_empty());
         assert!(taken(&a, None).is_none());
         let id = groups(&a).0[0].id;
         s = taken(&a, Some(id)).unwrap().1.remove(0);
         let pid = s.pid();
-        a.give(vec![7], Window::default(), String::new());
         s.release();
+        a.give(vec![7], Window::default(), String::new());
         let Event::Given(id) = a.answer() else { panic!("not given") };
         a.stop(id);
         assert!(matches!(a.answer(), Event::Stopped));
@@ -636,8 +636,9 @@ mod tests {
         client.keep(1, &s).unwrap().let_go();
         for i in 0..4 {
             thread::sleep(Duration::from_millis(30 * i));
-            client.close();
+            // As when a process ends: it reads nothing after that.
             s.release();
+            client.close();
             client = window(&dir);
             until("it is left", || !groups(&client).0.is_empty());
             thread::sleep(Duration::from_millis(40));
@@ -647,7 +648,8 @@ mod tests {
         until("the end", || text(&s).ends_with("slut"));
         let all = text(&s);
         let rows: Vec<&str> = all.lines().collect();
-        assert_eq!(rows.len(), 4001);
+        let gap = (0..rows.len()).find(|i| rows[*i] != format!("rad {i}")).unwrap();
+        assert_eq!(rows.len(), 4001, "after row {gap}: {:?}", &rows[gap..(gap + 2).min(rows.len())]);
         rows[..4000].iter().enumerate().for_each(|(i, r)| assert_eq!(*r, format!("rad {i}")));
     }
 }
