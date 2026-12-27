@@ -747,8 +747,9 @@ def lives_on_with(d):
         until(f"{what}: not in the background", lambda: len(d.left()) == count, 8)
 
     def processes(kind):
-        """Those of ours."""
-        found = subprocess.run(["pgrep", "-f", f"^{d.exe} --{kind}"], capture_output=True, text=True).stdout.split()
+        """Those of ours. The keeper may be left from the test before this one,
+        and then its program has another name."""
+        found = subprocess.run(["pgrep", "-f", f"^[^ ]*/ai-terminal --{kind}"], capture_output=True, text=True).stdout.split()
         run = f"XDG_RUNTIME_DIR={d.env['XDG_RUNTIME_DIR']}".encode()
 
         def ours(p):
