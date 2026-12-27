@@ -2,6 +2,8 @@
 
 Ett förslag, skrivet efter 0.2.1. Ordningen är viktigare än numren, och det finns inga datum. Varje version släpps när raden *Klar när* stämmer.
 
+0.6.0 innehåller även det som står under 1.1 och 1.2. De numren släpps inte för sig. Det som är kvar till 1.0 väntar på daglig användning och riktiga datorer.
+
 Tre regler gäller hela vägen:
 
 - Inget skickas till agenten förrän du ber om det, och hemligheter stryks först.

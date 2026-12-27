@@ -139,7 +139,7 @@ dependencies = [
 
 [[package]]
 name = "ai-terminal"
-version = "0.2.1"
+version = "0.6.0"
 dependencies = [
  "accesskit",
  "accesskit_winit",
