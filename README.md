@@ -15,8 +15,12 @@ En terminal i Rust, ritad av grafikkortet, för [AI-native LFS](https://github.c
 När ett kommando misslyckas visas *Förklara* nere i fönstret. Tryck på den, eller Ctrl+Shift+E, så får agenten kommandot, felkoden och utskriften. Är något markerat gäller frågan det i stället. Ctrl+Shift+A öppnar panelen för egna frågor.
 
 - **Inget skickas förrän du ber om det.** *Visa det som skickades* visar exakt vad agenten fick.
+- **Granska först** med Ctrl+Enter eller ögat i panelen: då ser du allt som skulle skickas och kan ändra i det. Med `review = true` under `[agent]` sker det varje gång.
+- **Välj vad som följer med.** Pilen ovanför frågan visar de senaste kommandona, och de du kryssar i skickas tillsammans.
 - **Lösenord och nycklar stryks först**, med reglerna i `[privacy]` i `/etc/ai/agent.toml` och de inbyggda. Reglerna känner igen vanliga mönster, inte alla hemligheter.
 - **Inget kommando körs av sig självt.** *Infoga* lägger förslaget på prompten, och du trycker Enter. Kommandon som till exempel tar bort filer får en varning.
+- **Markera i svaren** med musen, så kopieras texten som i terminalen.
+- **Samtalet fortsätter** om anslutningen bryts, när `goose serve` kan läsa in det igen. Annars börjar ett nytt, och det står i panelen.
 - **Verktyg godkänner du.** Vill agenten göra något själv visas vad, med *Tillåt en gång*, *Tillåt alltid* och *Neka*.
 
 Terminalen behöver veta var ett kommando börjar och slutar. Det ordnar den själv i bash, zsh och fish, utan att ändra dina filer.
@@ -29,10 +33,10 @@ ai-terminal --check "Vad är en inod?"
 
 ## Installera
 
-På Ubuntu 24.04, Pop!_OS 24.04, Debian 13 och nyare (x86_64): hämta `.deb`-filen från [senaste versionen](https://github.com/felixarvid2/terminal/releases/latest) och installera den från katalogen där den ligger:
+På Ubuntu 24.04, Pop!_OS 24.04, Debian 13 och nyare: hämta `.deb`-filen från [senaste versionen](https://github.com/felixarvid2/terminal/releases/latest) och installera den från katalogen där den ligger. Den finns för x86_64, och för arm64 från och med 0.6.0.
 
 ```bash
-sudo apt install ./ai-terminal_*_amd64.deb
+sudo apt install ./ai-terminal_*.deb
 ```
 
 ## Bygga
@@ -78,6 +82,8 @@ I LFS byggs den med `lpkg`, se [packaging/lfs](packaging/lfs/README.md).
 | Ctrl+klick | Öppna en länk |
 | Alt+klick / dra | Flytta markören på kommandoraden / markera ett block |
 | Shift+mus | Markera när ett program använder musen |
+| Ctrl+, | Inställningarna |
+| Ctrl+Shift+B | Gå mellan knapparna; Tab går vidare, Enter trycker och Esc går tillbaka |
 | F11 | Helskärm |
 
 Alla tangenter kan bytas under `[keys]` i inställningarna. `ai-terminal --keys` visar vad kommandona heter, även de som saknar tangent: döp om fliken, skriv i alla rutor samtidigt och så vidare.
@@ -85,32 +91,43 @@ Alla tangenter kan bytas under `[keys]` i inställningarna. `ai-terminal --keys`
 - **Kommandon som misslyckats** har ett rött streck i kanten och märken i rullningslisten. Bläddrar du i en lång utskrift står kommandot kvar överst; tryck på det för att gå dit.
 - **Långa kommandon** (över 10 sekunder) säger till när de är klara, om fönstret eller fliken inte syns. Program kan också säga till själva (OSC 9, 99 och 777) och visa hur långt de kommit (OSC 9;4). Det kräver `notify-send`.
 - **Flikarna från förra gången** kommer tillbaka om du sätter `restore_tabs = true`: flikar, rutor, namn och kataloger. Kommandon och utskrifter sparas inte.
+- **Uppsättningar**: spara flikar, rutor och kommandon under ett namn och öppna dem igen, från fönstret eller med `ai-terminal --set NAMN`. [Handboken](docs/handbook.md#spara-en-uppsättning) visar hur filen ser ut.
 - **Det du markerar kopieras direkt**, utan Ctrl+Shift+C. Stäng av med `copy_on_select = false`.
 - **Markera med tangenterna** (Ctrl+Shift+X): pilarna eller vi:s tangenter flyttar, `v` markerar och Enter kopierar.
-- **Bilder** från till exempel `chafa`, `timg`, `kitten icat` och `yazi` visas, med [kittys protokoll](https://sw.kovidgoyal.net/kitty/graphics-protocol/) eller sixel. Rörliga bilder står stilla. Program får inte be terminalen att öppna filer; de skickar bilden i stället.
+- **Bilder** från till exempel `chafa`, `timg`, `kitten icat` och `yazi` visas, med [kittys protokoll](https://sw.kovidgoyal.net/kitty/graphics-protocol/) eller sixel. Rörliga bilder i kittys protokoll spelas upp så länge de syns. Program får inte be terminalen att öppna filer; de skickar bilden i stället.
+- **Ljust eller mörkt**: `theme = "light"`, eller `"system"` för att följa skrivbordet. Du kan också [göra egna teman](docs/themes.md).
+- **Ligaturer**, så att `=>` och `!=` ritas som ett tecken, slås på med `ligatures = true`. De följer inte med typsnittet som är valt från början; Fira Code och JetBrains Mono har dem.
+- **Över SSH** visar titeln vilken server du är på, och du kan öppna en ny flik på samma server. Med `ssh_integration = true` fungerar *Förklara* och kommandomärkena där också, [utan att något sparas på servern](docs/handbook.md#över-ssh).
+- **Allt nås med tangentbordet.** Från panelen och sökrutan räcker Tab. En ram visar var du är. Prova det tillsammans med en skärmläsare som Orca: den får läsa det som skrivs ut, panelen, menyerna och inställningarna.
+- **Språket** följer systemets: svenska eller engelska. Du kan [lägga till ett eget](docs/languages.md).
 - **Om terminalen kraschar** sparas en rapport i `~/.local/state/ai-terminal/`, och nästa gång du öppnar den får du veta var. Rapporten skickas aldrig någonstans.
 
-`ai-terminal -e KOMMANDO …` kör ett kommando i stället för skalet. Inställningarna ligger i `~/.config/ai-terminal/config.toml`; [packaging/config.toml](packaging/config.toml) visar alla med sina standardvärden. De gäller så snart filen sparas.
+`ai-terminal -e KOMMANDO …` kör ett kommando i stället för skalet. De vanligaste inställningarna ändrar du med Ctrl+, i fönstret. De och alla andra ligger i `~/.config/ai-terminal/config.toml`; [packaging/config.toml](packaging/config.toml) visar alla med sina standardvärden. De gäller så snart filen sparas, och fönstret rör inte dina kommentarer.
 
-Vad som är tänkt härnäst står i [färdplanen till 2.0.0](docs/ROADMAP.md).
+[Handboken](docs/handbook.md) beskriver mer, och [Säkerhet](docs/security.md) vad text i terminalen kan och inte kan göra. Vad som är tänkt härnäst står i [färdplanen till 2.0.0](docs/ROADMAP.md).
 
 ## Koden
 
 | Fil | Innehåll |
 | --- | --- |
-| `src/session.rs`, `shell.rs` | Skalet, dess PTY och trådarna som läser den |
+| `src/session.rs`, `shell.rs`, `ssh.rs` | Skalet, dess PTY och trådarna som läser den, och skal på servrar |
 | `src/stream.rs` | Den snabba vägen förbi tolken för vanlig text |
 | `src/marks.rs`, `blocks.rs`, `commands.rs` | Var kommandon börjar och slutar, och vad som går att göra med dem |
 | `src/search.rs`, `hints.rs` | Sökningen, och valet av länkar och sökvägar |
 | `src/view.rs`, `text.rs`, `custom_glyphs.rs` | Rutnätet, texten och ramtecknen |
 | `src/saved.rs` | Flikarna och rutorna från förra gången |
+| `src/sets.rs` | Uppsättningar som har sparats under ett namn |
 | `src/crash.rs` | Rapporten när något gått fel |
+| `src/theme.rs`, `desktop.rs` | Färgerna, och om skrivbordet är ljust eller mörkt |
 | `src/copy_mode.rs` | Markera text med tangenterna |
-| `src/pictures.rs` | Bilder i terminalen: kittys protokoll och sixel |
+| `src/pictures.rs`, `pictures/film.rs` | Bilder i terminalen: kittys protokoll och sixel |
 | `src/gfx.rs`, `gfx.wgsl` | Grafikkortet |
 | `src/app.rs`, `frame.rs`, `panel.rs`, `ui.rs`, `field.rs` | Fönstret, menyerna och agentens panel |
 | `src/tabs.rs`, `layout.rs` | Flikarna och rutorna |
 | `src/keys.rs`, `palette.rs` | Kommandona, deras tangenter och listan över dem |
+| `src/reach.rs`, `access.rs` | Knapparna med tangentbordet, och det som skärmläsaren får veta |
+| `src/settings.rs`, `config.rs` | Inställningarna, i fönstret och i filen |
+| `src/words.rs`, `lang/` | Texterna på andra språk |
 | `src/agent/` | ACP, frågan, strykningen av hemligheter och svaret |
 
 ## Testa
@@ -119,13 +136,15 @@ Vad som är tänkt härnäst står i [färdplanen till 2.0.0](docs/ROADMAP.md).
 cargo test
 ```
 
+En del av testerna hittar på sin indata. `AI_TERMINAL_SECONDS=60 cargo test` provar ny i en minut per test, och varje vecka sker det i GitHub Actions. Går något fel står det vilken `AI_TERMINAL_SEED` som upprepar det.
+
 Agenten kan provas utan goose. `tests/fake_goose.py` behöver Pythonpaketet `websockets`:
 
 ```bash
 tests/agent.sh target/debug/ai-terminal
 ```
 
-Fönstret provas i X11 med Vulkan och OpenGL och i Wayland, på egna osynliga skärmar: utseendet, markering, urklipp, tangenter och kraschrapporten. Vad som behövs står överst i filen:
+Fönstret provas i X11 med Vulkan och OpenGL och i Wayland, på egna osynliga skärmar: utseendet, markering, urklipp, tangenter, inställningar, skärmläsare, SSH, agenten och kraschrapporten. Vad som behövs står överst i filen:
 
 ```bash
 python3 tests/window.py target/debug/ai-terminal

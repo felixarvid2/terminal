@@ -4,10 +4,11 @@ OpenGL) and in Wayland (weston). All on displays of their own.
   python3 tests/window.py target/debug/ai-terminal [DIRECTORY] [NAME...]
 
 Pictures of what went wrong are left in DIRECTORY. NAME: x11, gl, wayland.
-Needs Xvfb, xdotool, xclip, ImageMagick, weston, wl-clipboard and a Vulkan and
-OpenGL driver (mesa's do without a card). After a wanted change of looks:
+Needs Xvfb, xdotool, xclip, ImageMagick, weston, wl-clipboard, dbus-daemon,
+python3-dbus, python3-gi, at-spi2-core, gir1.2-atspi-2.0, websockets for Python, the font Fira Code, and a Vulkan and OpenGL driver
+(mesa's do without a card). After a wanted change of looks:
 UPDATE=1 python3 tests/window.py ... x11"""
-import os, pathlib, shutil, subprocess, sys, tempfile, threading, time, traceback
+import contextlib, json, os, pathlib, shutil, socket, subprocess, sys, tempfile, threading, time, traceback
 
 HERE = pathlib.Path(__file__).resolve().parent
 KINDS = ["x11", "gl", "wayland"]
@@ -51,9 +52,10 @@ class Desk:
             raise
 
     def begin(self):
-        # Xvfb picks a free number and tells which.
+        # Xvfb picks a free number and tells which. Without -noreset it begins
+        # again when the last program leaves, and nobody can come in meanwhile.
         r, w = os.pipe()
-        self.start(["Xvfb", "-displayfd", str(w), "-screen", "0", "1000x700x24", "-nolisten", "tcp"], pass_fds=[w])
+        self.start(["Xvfb", "-displayfd", str(w), "-screen", "0", "1000x700x24", "-nolisten", "tcp", "-noreset"], pass_fds=[w])
         os.close(w)
         with os.fdopen(r) as f:
             self.env["DISPLAY"] = ":" + f.readline().strip()
@@ -73,12 +75,12 @@ class Desk:
     def x(self, *argv):
         return subprocess.run(["xdotool", *map(str, argv)], env=self.env, capture_output=True, text=True, timeout=20).stdout
 
-    def configure(self, terminal=""):
+    def configure(self, terminal="", font="", colors=""):
         d = self.dir / "config/ai-terminal"
         d.mkdir(parents=True, exist_ok=True)
         api = "gl" if self.kind == "gl" else "vulkan"
         new = d / "new"
-        new.write_text(f'[terminal]\n{terminal}\n[gpu]\napi = "{api}"\n[window]\nwidth = 800.0\nheight = 500.0\nhide_mouse = false\n[keys]\n"f5" = "select-all"\n')
+        new.write_text(f'[terminal]\n{terminal}\n[gpu]\napi = "{api}"\n[window]\nwidth = 800.0\nheight = 500.0\nhide_mouse = false\n[font]\n{font}\n[colors]\n{colors}\n[keys]\n"f5" = "select-all"\n')
         new.rename(d / "config.toml")
 
     def open(self, **env):
@@ -138,6 +140,11 @@ class Desk:
             return before == now and now[1] > 20
         until("nothing is drawn, or it never stops", same)
 
+    def color(self, x, y):
+        self.alive()
+        out = subprocess.run(["convert", self.picture(), "-format", f"%[hex:p{{{x},{y}}}]", "info:"], capture_output=True, text=True, check=True).stdout
+        return "#" + out[:6]
+
     def colors(self):
         return int(subprocess.run(["identify", "-format", "%k", self.dir / "now.png"], capture_output=True, text=True, check=True).stdout)
 
@@ -174,7 +181,8 @@ class Desk:
 
     def give(self, text, primary=False):
         """Another program copies something."""
-        argv = ["wl-copy", *["-p"] * primary] if self.wayland else ["xclip", "-selection", "primary" if primary else "clipboard"]
+        # Otherwise wl-copy asks xdg-mime, for which control characters are no text.
+        argv = ["wl-copy", "-t", "text/plain", *["-p"] * primary] if self.wayland else ["xclip", "-selection", "primary" if primary else "clipboard"]
         subprocess.run(argv, env=self.env, input=text, text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=True)
         self.expect(text, primary)
 
@@ -197,10 +205,20 @@ class Desk:
 
 def looks(d):
     d.open()
+    compare(d, "window")
+    # Another theme, as soon as the settings are saved.
+    d.configure(colors='theme = "light"')
+    until("the light theme did not come", lambda: d.color(300, 300) == "#EFF1F5", 5)
+    # When it has been said that the settings have been read.
+    until("the message stays", lambda: d.color(400, 466) == "#EFF1F5", 10)
+    compare(d, "window-light")
+
+
+def compare(d, name):
     # In weston there is no header, and nothing to compare with.
     if d.wayland:
         return
-    want = HERE / "window.png"
+    want = HERE / f"{name}.png"
     got = d.picture("looks")
     if os.environ.get("UPDATE"):
         shutil.copy(got, want)
@@ -210,7 +228,218 @@ def looks(d):
     r = subprocess.run(["compare", *part, "-metric", "AE", "-fuzz", "12%", want, got, d.dir / "difference.png"], capture_output=True, text=True)
     n = float(r.stderr.split()[0])
     if n > 40:
-        raise Failed(f"{n:.0f} pixels are not as in tests/window.png")
+        raise Failed(f"{n:.0f} pixels are not as in tests/{name}.png")
+
+
+def follows_the_desktop(d):
+    """Light or dark, as xdg-desktop-portal says, and themes in files."""
+    says = d.dir / "portal"
+    says.write_text("2")
+    with bus(d):
+        portal = d.start([python_with("dbus", "gi"), str(HERE / "fake_portal.py"), str(says)])
+        log = d.dir / f"{pathlib.Path(portal.args[0]).name}.log"
+        until("no portal", lambda: "ready" in log.read_text())
+        d.configure(colors='theme = "system"\nwhen_dark = "mine"')
+        d.open()
+        until("not light like the desktop", lambda: d.color(300, 300) == "#EFF1F5", 5)
+        themes = d.dir / "config/ai-terminal/themes"
+        themes.mkdir()
+        time.sleep(0.2)
+        (themes / "mine.toml").write_text("background = '#102030'\n")
+        says.write_text("1")
+        until("not dark like the desktop", lambda: d.color(300, 300) == "#102030", 5)
+        (themes / "mine.toml").write_text("background = '#203040'\n")
+        until("the theme's file is not read again", lambda: d.color(300, 300) == "#203040", 5)
+
+
+@contextlib.contextmanager
+def bus(d):
+    """A D-Bus session of its own."""
+    path = d.dir / "bus"
+    path.unlink(missing_ok=True)
+    daemon = d.start(["dbus-daemon", "--session", "--nofork", "--address", f"unix:path={path}"])
+    until("no dbus", path.exists)
+    d.env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={path}"
+    try:
+        yield
+    finally:
+        del d.env["DBUS_SESSION_BUS_ADDRESS"]
+        daemon.terminate()
+
+
+def settings(d):
+    """Changed in the window, written in the file, and nothing else in it."""
+    d.configure(terminal="# mine", colors='theme = "dark" # my own')
+    d.open()
+    file = d.dir / "config/ai-terminal/config.toml"
+    before = file.read_text()
+    d.x("key", "ctrl+comma")
+    time.sleep(0.3)
+    d.x("key", "Right")
+    until("the theme was not written", lambda: file.read_text() == before.replace('"dark" #', '"light" #'))
+    # The background, below what the settings cover.
+    until("the theme was not changed", lambda: d.color(3, 480 if not d.wayland else 690) != "#1E1E2E", 5)
+    d.x("key", "Down", "Down", "Right")
+    until("the size was not written", lambda: "size = 11.5" in file.read_text())
+    d.x("key", "End", "Return")
+    time.sleep(0.3)
+    d.x("type", "still here")
+    d.x("key", "Return")
+    until("the keys do not go back to the terminal", lambda: d.written() == "still here\n", 5)
+
+
+def buttons(d):
+    """All with the keyboard. Without a header there is the menu instead."""
+    d.open()
+    d.x("key", "ctrl+shift+f")
+    time.sleep(0.2)
+    d.x("type", "--delay", 20, "line")
+    # Backwards from the field: past the buttons in the header, if there are
+    # any, to the panel's.
+    d.x("key", "Tab")
+    time.sleep(0.2)
+    ring = d.picture("ring").read_bytes()
+    d.x("key", "Tab")
+    until("the ring does not move", lambda: d.picture().read_bytes() != ring, 5)
+    # .* older newer close: the search is gone, and the keys are the terminal's.
+    d.x("key", "Tab", "Tab", "Return")
+    time.sleep(0.3)
+    d.x("type", "typed")
+    d.x("key", "Return")
+    until("the search was not closed", lambda: d.written() == "typed\n", 5)
+    d.x("key", "ctrl+shift+b", "Escape")
+    d.x("type", "more")
+    d.x("key", "Return")
+    until("Escape does not go back", lambda: d.written() == "typed\nmore\n", 5)
+
+
+def screen_reader(d):
+    """What is written, where the keyboard is, and pressing buttons."""
+    launcher = next((p for p in map(pathlib.Path, ("/usr/libexec/at-spi-bus-launcher", "/usr/lib/at-spi2-core/at-spi-bus-launcher")) if p.exists()), None)
+    if not launcher:
+        raise Failed("at-spi2-core is not installed")
+    with bus(d):
+        d.start([launcher, "--launch-immediately", "--a11y=1", "--screen-reader=1"])
+        d.open()
+        with open(d.dir / "reader.log", "ab") as log:
+            reader = subprocess.Popen([python_with("gi"), HERE / "screen_reader.py"], env=d.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True)
+        d.children.append(reader)
+
+        def ask(question):
+            reader.stdin.write(question + "\n")
+            reader.stdin.flush()
+            return json.loads(reader.stdout.readline())
+
+        def named(name):
+            return next((n for n in ask("tree") or [] if isinstance(n, dict) and n["name"] == name), None)
+
+        heard = []
+
+        def hears(what, check):
+            def look():
+                heard.extend(ask("heard"))
+                return any(check(kind, text) for kind, text in heard)
+            try:
+                until("", look, 5)
+            except Failed:
+                raise Failed(f"{what} is not heard: {heard} {ask('tree')}") from None
+            heard.clear()
+
+        terminal = until("the reader sees no terminal", lambda: next((n for n in ask("tree") or [] if n["role"] == "terminal"), None))
+        text = "alpha beta gamma\nsecond line\n\n\n\nred green turned ┌─┐ åäö\n"
+        if not terminal["text"].startswith(text) or terminal["caret"] != len(text) or not terminal.get("focused"):
+            raise Failed(f"the reader sees {terminal}")
+        ask("heard")
+        d.x("type", "--delay", 30, "hej")
+        d.x("key", "Return")
+        hears("what is typed", lambda kind, text: kind.startswith("text-changed:insert") and "h" in text)
+        d.x("key", "ctrl+shift+b")
+        hears("the button", lambda kind, text: [kind, text] == ["focus", "Menu" if d.wayland else "New tab"])
+        d.x("key", "Escape", "ctrl+comma")
+        hears("the setting", lambda kind, text: [kind, text] == ["focus", "Colours"])
+        d.x("key", "Escape")
+        if d.wayland:
+            d.x("key", "ctrl+shift+b")
+        else:
+            until("the menu's button cannot be pressed", lambda: ask("press The main menu"), 5)
+        d.x("key", "Down")
+        hears("the menu", lambda kind, text: [kind, text] == ["focus", "Larger text"])
+        d.x("key", "Escape")
+        until("the window does not come back", lambda: named("The main menu") or d.wayland and named("bash"), 5)
+
+
+def the_agent(d):
+    """Marks and copies an answer, looks at a question before it is sent, and
+    goes on with the conversation when goose has been started again."""
+    log = d.dir / "goose.txt"
+    log.write_text("")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    (d.dir / "agent.toml").write_text(f"[goose]\nport = {port}\n")
+    more = {"AI_AGENT_CONFIG": str(d.dir / "agent.toml"), "AI_ACP_SECRET": "test"}
+    goose = [python_with("websockets"), str(HERE / "fake_goose.py"), "--port", str(port), "--log", str(log), "--state", str(d.dir / "goose.json")]
+    d.env |= more
+    try:
+        running = d.start(goose)
+        until("no goose", lambda: subprocess.run([d.exe, "--check"], env=d.env, capture_output=True).returncode == 0)
+        d.open()
+        d.x("key", "ctrl+shift+a")
+        time.sleep(0.3)
+        d.x("type", "--delay", 20, "forsta fragan")
+        # With all that goes along, and one word more.
+        d.x("key", "ctrl+Return")
+        time.sleep(0.3)
+        d.x("type", "--delay", 20, "Extra ")
+        d.x("key", "Return")
+        until("the question was not sent", lambda: "0 before: Extra forsta fragan" in log.read_text())
+        time.sleep(1.5)
+        d.settled()
+        # The panel is the right part, and the answer's last line of code is
+        # above its buttons: the user would drag over all of it.
+        w, h = (1000, 700) if d.wayland else (800, 500)
+        d.x("mousemove", w - 30, h - 150, "mousedown", 1)
+        for y in (h // 2, 150, 110):
+            time.sleep(0.1)
+            d.x("mousemove", w - 385, y)
+        time.sleep(0.1)
+        d.x("mouseup", 1)
+        until("the answer was not copied", lambda: "rm -rf ~/finns" in d.clipboard())
+        if "- Stavade du fel?" not in d.clipboard():
+            raise Failed(f"copied: {d.clipboard()!r}")
+
+        running.terminate()
+        running.wait(5)
+        time.sleep(0.5)
+        d.start(goose)
+        until("the session was not opened again", lambda: "load: s" in log.read_text(), 15)
+        time.sleep(0.5)
+        d.x("type", "--delay", 20, "andra fragan")
+        d.x("key", "Return")
+        # The question and the answer from before.
+        until("the conversation did not go on", lambda: "2 before: andra fragan" in log.read_text())
+    finally:
+        for k in more:
+            del d.env[k]
+
+
+def python_with(*modules):
+    """The one that runs this, or one of the system's."""
+    pythons = [sys.executable, *sorted(map(str, pathlib.Path("/usr/bin").glob("python3*[0-9]")))]
+    return next(p for p in pythons if subprocess.run([p, "-c", f"import {', '.join(modules)}"], capture_output=True).returncode == 0)
+
+
+def ligatures(d):
+    pictures = []
+    for on in ("false", "true"):
+        d.configure(font=f'family = "Fira Code"\nligatures = {on}')
+        d.open()
+        d.x("type", "--delay", 20, "a => b != c")
+        d.settled()
+        pictures.append(d.picture(f"ligatures-{on}").read_bytes())
+        d.close()
+    if pictures[0] == pictures[1]:
+        raise Failed("=> is drawn as before")
 
 
 def marking_copies(d):
@@ -254,12 +483,197 @@ def pasting(d):
     d.x("key", "ctrl+shift+v")
     d.x("key", "Return")
     until("ctrl+shift+v did not paste", lambda: d.written() == "från ett annat program\n", 5)
+    # A whole line would run at once here: it asks first. Control characters
+    # would rub out what is seen.
+    d.give("en\x15 hel\x7f rad\n")
+    d.x("key", "ctrl+shift+v")
+    time.sleep(0.5)
+    if d.written().count("\n") != 1:
+        raise Failed("a whole line was pasted without a question")
+    d.x("key", "Return")
+    until("the line did not come", lambda: d.written() == "från ett annat program\nen hel rad\n", 5)
     if d.wayland:
         return
     d.give("the middle button", primary=True)
     d.click((30, 8), button=2)
     d.x("key", "Return")
     until("the middle button did not paste", lambda: d.written().endswith("\nthe middle button\n"), 5)
+
+
+FAKE_SSH = r"""#!/bin/bash
+# In the place of ssh: "the server" is a bash here with a home of its own.
+if [[ $1 == -G ]]; then echo "sessiontype default"; exit; fi
+echo "$PWD ${@:1:$#-1} dir=$AIT_SSH_DIRECTORY" >> "$OUT.ssh"
+exec -a ssh python3 -c '
+import os, pty, sys
+home = os.environ["HOME"] + "/server"
+os.makedirs(home, exist_ok=True)
+[os.environ.pop(k) for k in list(os.environ) if k.startswith("AIT_")]
+os.environ |= {"HOME": home, "SHELL": "/bin/bash"}
+sys.exit(os.waitstatus_to_exitcode(pty.spawn(["sh", "-c", sys.argv[-1]])))' "$@"
+"""
+
+
+def over_ssh(d):
+    """A shell on a server, and one more on the same."""
+    d.configure(terminal='ssh_integration = true\nshell = ["/bin/bash"]')
+    out = pathlib.Path(d.env["OUT"])
+    calls = pathlib.Path(f"{out}.ssh")
+    for p in (out, calls):
+        p.unlink(missing_ok=True)
+    (d.dir / "bin").mkdir(exist_ok=True)
+    (d.dir / "bin/ssh").write_text(FAKE_SSH)
+    (d.dir / "bin/ssh").chmod(0o755)
+    (d.dir / ".bashrc").write_text("PS1='here> '\n")
+    path = d.env["PATH"]
+    d.env["PATH"] = f"{d.dir}/bin:{path}"
+    try:
+        d.app = d.start([d.exe])
+    finally:
+        d.env["PATH"] = path
+    if not d.wayland:
+        w = until("no window", lambda: d.x("search", "--onlyvisible", "--classname", "ai-terminal").split())[-1]
+        d.x("windowfocus", "--sync", w)
+    d.settled()
+
+    def says(command, text):
+        out.unlink(missing_ok=True)
+        d.x("type", "--delay", 8, command + ' > "$OUT"')
+        d.x("key", "Return")
+        until(f"{command}: {d.written()!r}, not {text!r}", lambda: d.written() == text + "\n", 8)
+
+    d.x("type", "--delay", 8, "ssh -p 22 me@web1")
+    d.x("key", "Return")
+    until("ssh was not started", calls.exists, 8)
+    d.settled()
+    says("cd /usr; echo ~", str(d.dir / "server"))
+    # What is copied is the output there: the marks work.
+    d.x("type", "--delay", 8, "echo over there")
+    d.x("key", "Return")
+    d.settled()
+    d.x("key", "ctrl+shift+alt+c")
+    d.expect("over there")
+    d.x("key", "ctrl+shift+p")
+    d.x("type", "--delay", 8, "same server tab")
+    time.sleep(0.3)
+    d.x("key", "Return")
+    until("no other tab came", lambda: calls.read_text().count("-p 22 -- me@web1 dir=\n") == 2, 8)
+    d.settled()
+    says("echo $PWD ~", f"/usr {d.dir}/server")
+
+
+# Red and blue, a tenth of a second each. A line: it goes out of sight.
+FILM = r"""film() { printf '\033_Ga=%s,i=1,q=2,f=24,s=1,v=1,%s;%s\033\\' "$@"; }
+film T c=40,r=10 /wAA; film f z=100 AAD/
+printf '\033_Ga=a,i=1,r=1,z=100,s=3\033\\'
+read -r line; seq 100; read -r line"""
+
+
+def films(d):
+    """Pictures that move, only while they are seen."""
+    d.env["AI_TERMINAL_TRACE"] = "1"
+    try:
+        d.app = d.start([d.exe, "-e", "bash", "-c", FILM])
+    finally:
+        del d.env["AI_TERMINAL_TRACE"]
+    log = d.dir / "ai-terminal.log"
+
+    def drawn(seconds):
+        """How many times the window is drawn."""
+        before = log.read_text().count("frame:")
+        time.sleep(seconds)
+        return log.read_text().count("frame:") - before
+
+    def both():
+        seen = set()
+        until(f"the film stands still: {seen}", lambda: seen.add(d.color(*d.at(20, 4))) or {"#FF0000", "#0000FF"} <= seen)
+        # Ten in a second, and not many more. Slow computers make fewer.
+        if not 4 <= (n := drawn(1.5)) <= 22:
+            raise Failed(f"drawn {n} times in 1.5 s, not about 15")
+
+    def still(what):
+        time.sleep(1)
+        if (n := drawn(1.5)) > 1:
+            raise Failed(f"{what}: drawn {n} times in 1.5 s")
+
+    both()
+    if not d.wayland:
+        w = until("no window", lambda: d.x("search", "--onlyvisible", "--classname", "ai-terminal").split())[-1]
+        d.x("windowfocus", "--sync", w)
+    d.x("key", "Return")
+    still("above the window")
+    d.x("key", "shift+Prior", "shift+Prior", "shift+Prior", "shift+Prior", "shift+Prior", "shift+Prior")
+    both()
+
+
+def sets(d):
+    """Tabs saved under a name, and opened again with what ran in them."""
+    d.configure(terminal='shell = ["/bin/bash"]')
+    (d.dir / ".bashrc").write_text("PS1='here> '\n")
+    (d.dir / "kod").mkdir(exist_ok=True)
+    folder = d.dir / "config/ai-terminal/sets"
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir()
+    out = pathlib.Path(d.env["OUT"])
+    out.unlink(missing_ok=True)
+    (folder / "work.toml").write_text("""[[tab]]
+name = "koden"
+part = 0.3
+beside = [
+  { cwd = "~/kod", command = "pwd >> $OUT; sleep 1000" },
+  { cwd = "/usr" },
+]
+
+[[tab]]
+command = "echo two >> $OUT"
+""")
+
+    def begin():
+        d.app = d.start([d.exe, "--set", "work"])
+        if not d.wayland:
+            w = until("no window", lambda: d.x("search", "--onlyvisible", "--classname", "ai-terminal").split())[-1]
+            d.x("windowfocus", "--sync", w)
+        d.settled()
+
+    def save(name):
+        d.x("key", "ctrl+shift+p")
+        d.x("type", "--delay", 8, "save the tabs")
+        time.sleep(0.3)
+        d.x("key", "Return")
+        time.sleep(0.3)
+        d.x("key", "ctrl+a")
+        d.x("type", "--delay", 8, name)
+        d.x("key", "Return")
+
+    def ran():
+        return sorted(d.written().split()) == sorted([str(d.dir / "kod"), "two"])
+
+    begin()
+    until(f"the commands did not run: {d.written()!r}", ran, 8)
+    save("again")
+    until("nothing was saved", (folder / "again.toml").exists, 8)
+    text = (folder / "again.toml").read_text()
+    for part in ('name = "koden"', "part = 0.30", 'cwd = "~/kod", command = "pwd >> $OUT; sleep 1000"', '{ cwd = "/usr" }'):
+        if part not in text:
+            raise Failed(f"no {part} in\n{text}")
+    if "echo two" in text:
+        raise Failed(f"a command that has ended:\n{text}")
+    # Once more, from the palette. The other name asks first.
+    out.unlink()
+    d.x("key", "ctrl+shift+p")
+    d.x("type", "--delay", 8, "open saved")
+    time.sleep(0.3)
+    d.x("key", "Return")
+    time.sleep(0.3)
+    d.x("type", "--delay", 8, "wor")
+    d.x("key", "Return")
+    until(f"it was not opened: {d.written()!r}", ran, 8)
+    save("again")
+    time.sleep(1)
+    if (folder / "again.toml").read_text() != text:
+        raise Failed("the file was replaced without a question")
+    d.x("key", "Return")
+    until("it was not replaced", lambda: (folder / "again.toml").read_text().count("[[tab]]") == 4, 8)
 
 
 def typing(d):
@@ -292,7 +706,7 @@ def crashes(d):
         raise Failed("the user was not told of the crash")
 
 
-TESTS = [looks, marking_copies, marking_need_not_copy, pasting, typing, crashes]
+TESTS = [looks, follows_the_desktop, settings, buttons, screen_reader, the_agent, ligatures, marking_copies, marking_need_not_copy, pasting, over_ssh, films, sets, typing, crashes]
 
 
 def main():
@@ -341,4 +755,5 @@ def main():
     sys.exit(bool(wrong))
 
 
-main()
+if __name__ == "__main__":
+    main()

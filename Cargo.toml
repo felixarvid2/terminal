@@ -1,6 +1,6 @@
 [package]
 name = "ai-terminal"
-version = "0.2.1"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.95"
 description = "GPU-drawn terminal for AI-native LFS: the system's AI agent explains errors and suggests commands"
@@ -36,11 +36,18 @@ zeno = "0.3"
 unicode-script = "0.5"
 # As alacritty_terminal measures characters.
 unicode-width = "0.2"
+# Screen readers.
+accesskit = "0.25"
+accesskit_winit = { version = "0.34", default-features = false, features = ["accesskit_unix", "rwh_06", "tokio"] }
+# The desktop tells whether it is light or dark over D-Bus.
+zbus = { version = "5.19", default-features = false, features = ["tokio"] }
 
 [profile.release]
 opt-level = 3
 panic = "abort"
 lto = "thin"
+# Smaller, and the speed does not hang on how the code happened to be divided.
+codegen-units = 1
 
 [profile.dev.package."*"]
 opt-level = 2

@@ -2,6 +2,8 @@
 
 Ett förslag, skrivet efter 0.2.1. Ordningen är viktigare än numren, och det finns inga datum. Varje version släpps när raden *Klar när* stämmer.
 
+0.6.0 innehåller även det som står under 1.1 och 1.2. De numren släpps inte för sig. Det som är kvar till 1.0 väntar på daglig användning och riktiga datorer.
+
 Tre regler gäller hela vägen:
 
 - Inget skickas till agenten förrän du ber om det, och hemligheter stryks först.
@@ -33,32 +35,32 @@ Till och med 0.2.0 var allt provat med programvarurendering och en låtsasagent.
 
 ## 0.4: Utseende
 
-Färgerna i rutnätet går att ändra. Rubrikraden, flikarna och panelen har fasta färger. Program som frågar får alltid svaret att temat är mörkt.
+Till och med 0.2 gick bara färgerna i rutnätet att ändra, och program som frågade fick alltid svaret att temat var mörkt.
 
-- [ ] Ljust tema, och ett val som följer skrivbordets
-- [ ] Teman i egna filer som även färgar rubrikraden, flikarna och panelen
-- [ ] Ligaturer för typsnitt som har dem, avstängda från början
+- [x] Ljust tema, och ett val som följer skrivbordets. Program som frågar får veta vilket det är, även när det ändras
+- [x] Teman i [egna filer](themes.md) som även färgar rubrikraden, flikarna och panelen
+- [x] Ligaturer för typsnitt som har dem, avstängda från början
 
 **Klar när** det ljusa temat är läsbart i alla menyer och `src/bench.rs` inte visar att ritningen blivit långsammare.
 
 ## 0.5: Agenten
 
-Agenten glömmer samtalet när anslutningen bryts. Svaren går inte att markera med musen.
+Till och med 0.4 glömde agenten samtalet när anslutningen bröts, och svaren gick inte att markera med musen.
 
-- [ ] Markera och kopiera text i svaren
-- [ ] Fortsätt samtalet efter ett avbrott, om `goose serve` kan läsa in det igen
-- [ ] Välj flera kommandon och fråga om dem tillsammans
-- [ ] Granska och ändra frågan innan den skickas
-- [ ] Fler mönster för hemligheter, med ett test för varje
+- [x] Markera och kopiera text i svaren
+- [x] Fortsätt samtalet efter ett avbrott, om `goose serve` säger att den kan läsa in det igen. Provat med en låtsasagent, inte med en riktig
+- [x] Välj flera kommandon och fråga om dem tillsammans
+- [x] Granska och ändra frågan innan den skickas
+- [x] Fler mönster för hemligheter, med ett test för varje
 
 **Klar när** ett samtal överlever att `goose serve` startas om.
 
 ## 0.6: Tillgänglighet och inställningar
 
-- [ ] Stöd för skärmläsare: menyerna, panelen och det som skrivs ut i terminalen
-- [ ] Nå allt med tangentbordet och se var fokus är
-- [ ] Ett fönster för de vanligaste inställningarna. Det skriver i samma `config.toml` och rör inte dina kommentarer
-- [ ] Översättningar i egna filer, så att fler språk än svenska och engelska går att lägga till
+- [x] Stöd för skärmläsare: menyerna, panelen och det som skrivs ut i terminalen. Provat över AT-SPI, men inte med Orca och någon som lyssnar
+- [x] Nå allt med tangentbordet och se var fokus är
+- [x] Ett fönster för de vanligaste inställningarna. Det skriver i samma `config.toml` och rör inte dina kommentarer
+- [x] Översättningar i egna filer, så att fler språk än svenska och engelska går att lägga till
 
 **Klar när** det går att köra ett kommando, läsa svaret och fråga agenten med Orca och utan mus.
 
@@ -66,29 +68,27 @@ Agenten glömmer samtalet när anslutningen bryts. Svaren går inte att markera 
 
 Inga nya funktioner.
 
-- [ ] Inställningar, kommandonamn och flaggor ändras inte på ett sätt som kräver något av dig före 2.0
-- [ ] Ett paketförråd för `apt`, så att nya versioner kommer med systemets uppdateringar
-- [ ] Paket för arm64
-- [ ] Slumpade tester av tolken, bilderna och svaren från agenten, som körs regelbundet
-- [ ] En genomgång av säkerheten: urklipp, länkar, bilder, inklistring och agenten
-- [ ] En handbok utöver README
+- [x] Inställningar, kommandonamn och flaggor ändras inte på ett sätt som kräver något av dig före 2.0. [Löftet](handbook.md#det-du-kan-lita-på) gäller från 1.0
+- [ ] Ett paketförråd för `apt`, så att nya versioner kommer med systemets uppdateringar. Allt är klart utom nyckeln, som du skapar och [slår på](apt.md)
+- [x] Paket för arm64
+- [x] Slumpade tester av tolken, bilderna och svaren från agenten, som körs varje vecka
+- [x] [En genomgång av säkerheten](security.md): urklipp, länkar, bilder, inklistring och agenten
+- [x] [En handbok](handbook.md) utöver README
 
 **Klar när** 0.6 har använts dagligen i en månad utan krasch.
 
 ## 1.1: SSH
 
-I dag märks kommandon bara ut i skal på den egna datorn.
-
-- [ ] Se var kommandon börjar och slutar även över SSH, utan att lämna filer på servern
-- [ ] Ny flik eller ruta på samma server som den du är i
-- [ ] Visa tydligt vilken dator rutan är på, och berätta det för agenten
+- [x] Se var kommandon börjar och slutar även över SSH, utan att lämna filer på servern. Slås på med `ssh_integration = true`
+- [x] Ny flik eller ruta på samma server som den du är i
+- [x] Visa tydligt vilken dator rutan är på, och berätta det för agenten
 
 **Klar när** *Förklara* fungerar likadant för ett kommando på en server.
 
 ## 1.2: Bilder och sparade uppsättningar
 
-- [ ] Rörliga bilder i kittys protokoll. De pausas när de inte syns
-- [ ] Spara en uppsättning flikar, rutor och kommandon under ett namn, och öppna den igen
+- [x] Rörliga bilder i kittys protokoll. De pausas när de inte syns
+- [x] Spara en uppsättning flikar, rutor och kommandon under ett namn, och öppna den igen
 
 **Klar när** en rörlig bild utanför synfältet inte kostar någon processortid.
 

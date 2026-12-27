@@ -57,15 +57,9 @@ fn secret() -> Result<String, String> {
         return Ok(s.trim().to_string());
     }
     fs::read_to_string(CLIENT_SECRET).map(|s| s.trim().to_string()).map_err(|e| match e.kind() {
-        ErrorKind::PermissionDenied => tr(
-            "Du är inte med i gruppen ai-users. Kör: sudo usermod -aG ai-users $USER, och logga sedan ut och in.",
-            "You are not in the group ai-users. Run: sudo usermod -aG ai-users $USER, then log out and in again.",
-        )
+        ErrorKind::PermissionDenied => tr("You are not in the group ai-users. Run: sudo usermod -aG ai-users $USER, then log out and in again.")
         .into(),
-        ErrorKind::NotFound => tr(
-            "Agenten är inte installerad: /etc/ai/client/goose-secret saknas. Kör system/install-agent.sh som root.",
-            "The agent is not installed: /etc/ai/client/goose-secret is missing. Run system/install-agent.sh as root.",
-        )
+        ErrorKind::NotFound => tr("The agent is not installed: /etc/ai/client/goose-secret is missing. Run system/install-agent.sh as root.")
         .into(),
         _ => format!("{CLIENT_SECRET}: {e}"),
     })
@@ -88,8 +82,7 @@ fn from_privacy(config: &toml::Table) -> Result<Redactor, String> {
         }
     };
     Redactor::new(&list("redact_keys")?, &list("redact_patterns")?).map_err(|p| {
-        format!("{} {p}", tr("[privacy] redact_patterns har en regel som inte går att läsa:",
-                             "[privacy] redact_patterns has a rule that cannot be read:"))
+        format!("{} {p}", tr("[privacy] redact_patterns has a rule that cannot be read:"))
     })
 }
 

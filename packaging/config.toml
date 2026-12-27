@@ -8,6 +8,8 @@
 #size = 11.0
 # 1.0 är typsnittets eget radavstånd.
 #line_height = 1.0
+# Rita till exempel => och != som ett tecken, i typsnitt som har sådana.
+#ligatures = false
 
 [terminal]
 # Tomt: $SHELL. Annars programmet och dess argument, till exempel ["/usr/bin/fish"].
@@ -19,6 +21,9 @@
 # Märker ut var kommandon börjar och slutar i bash, zsh och fish. Behövs för att
 # terminalen ska se att ett kommando misslyckades.
 #shell_integration = true
+# Detsamma på servrar när du skriver "ssh server" i ett sådant skal. Inget sparas på
+# servern. "command ssh server" gör som vanligt, till exempel för en router.
+#ssh_integration = false
 # Fråga innan en flik där ett program körs stängs.
 #confirm_close = true
 # Program får lägga text i urklipp (OSC 52). De får aldrig läsa det.
@@ -58,9 +63,18 @@
 #enabled = true
 # Erbjud en förklaring när ett kommando misslyckas. Inget skickas förrän du ber om det.
 #offer_help = true
+# Visa allt som är på väg att skickas, så att du kan ändra det först.
+#review = false
 #panel_width = 400.0
 
 [colors]
+# "dark", "light", "system" (som skrivbordet) eller namnet på en egen fil:
+# "gruvbox" är ~/.config/ai-terminal/themes/gruvbox.toml. Se docs/themes.md.
+#theme = "dark"
+# Temana för "system".
+#when_dark = "dark"
+#when_light = "light"
+# Färgerna nedan går före temats. De här är de mörka.
 #background = "#1e1e2e"
 #foreground = "#cdd6f4"
 #cursor = "#f5e0dc"

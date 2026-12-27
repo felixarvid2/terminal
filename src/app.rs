@@ -5,7 +5,7 @@ use std::{
     os::unix::process::CommandExt,
     path::PathBuf,
     process::Stdio,
-    sync::Arc,
+    sync::{Arc, mpsc::{Receiver, channel}},
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -32,6 +32,7 @@ use winit::{
 };
 
 use crate::{
+    access::Reader,
     agent::{
         Agent,
         acp,
@@ -53,14 +54,15 @@ use crate::{
     saved,
     search::Index,
     session::{Proxy, SessionEvent},
+    settings::Sheet,
     shell::{self, Launch},
     stream::{Progress, Screen},
     tabs::{Closed, Pane, STALE, Tab},
     text::{Cell, Fonts, POINT, Text},
-    theme::Theme,
+    theme::{self, Theme},
     ui::{Action, Hit, MenuKind, Ui},
     view,
-    words::{sv, tr},
+    words::{fill, tr},
 };
 
 /// The least time between two times that the tabs are written down.
@@ -76,6 +78,16 @@ pub enum UserEvent {
     Fonts(Box<Fonts>),
     /// config.toml has been written.
     Config,
+    /// The desktop is light, or dark.
+    Light(bool),
+    /// A screen reader wants something.
+    Reader(accesskit_winit::Event),
+}
+
+impl From<accesskit_winit::Event> for UserEvent {
+    fn from(e: accesskit_winit::Event) -> Self {
+        Self::Reader(e)
+    }
 }
 
 /// What the command line asked for.
@@ -83,6 +95,8 @@ pub enum UserEvent {
 pub struct Options {
     pub command: Vec<String>,
     pub cwd: Option<PathBuf>,
+    /// Tabs that have been saved under a name.
+    pub set: Option<String>,
 }
 
 /// The window's size and state, in pixels.
@@ -115,6 +129,8 @@ pub enum Confirm {
     Close(u64, Vec<String>),
     Window(Vec<String>),
     Paste(String),
+    /// A set that has this name already.
+    Replace(String),
 }
 
 pub enum Overlay {
@@ -124,7 +140,9 @@ pub enum Overlay {
     Overview(usize),
     Palette(Box<Palette>),
     Help,
-    Confirm(Confirm),
+    /// And whether Cancel is marked.
+    Confirm(Confirm, bool),
+    Settings(Box<Sheet>),
 }
 
 pub struct Search {
@@ -151,6 +169,8 @@ enum Drag {
     Panel(f32),
     Scrollbar(f32),
     Field,
+    /// In the agent's answers.
+    Transcript,
     SearchField,
 }
 
@@ -158,6 +178,10 @@ pub struct App {
     pub proxy: EventLoopProxy<UserEvent>,
     pub config: Config,
     pub theme: Theme,
+    /// Whether the desktop is, if somebody has asked.
+    light: bool,
+    /// The first answer to that, while the window opens.
+    asked: Option<Receiver<bool>>,
     options: Options,
     pub win: Option<Win>,
     pub shape: Shape,
@@ -189,6 +213,11 @@ pub struct App {
     pub zoom: f32,
     pub clipboard: Option<Clipboard>,
     pub hits: Vec<Hit>,
+    /// The hits from here on are in what lies on top of the window.
+    pub over: usize,
+    /// The button that the keyboard is at, and which of them it is.
+    pub button: Option<(Action, usize)>,
+    pub reader: Option<Reader>,
     pub mouse: Option<(f32, f32)>,
     /// While the user types.
     mouse_hidden: bool,
@@ -208,6 +237,10 @@ pub struct App {
     input_at: Instant,
     drawn_at: Instant,
     redraw_at: Option<Instant>,
+    /// When a picture that moves, and that is in the window, is to change.
+    pub frame_at: Option<Instant>,
+    /// Other windows are over all of this one, or it is not shown.
+    covered: bool,
     /// Something besides the terminal is to be drawn anew.
     all: std::cell::Cell<bool>,
     pub started: Instant,
@@ -215,6 +248,8 @@ pub struct App {
     /// The tabs for the next time, if that is wanted. They are written when
     /// the window closes, and now and then before that: it may not get to it.
     pub store: Option<saved::Store>,
+    /// The set that was last opened or saved.
+    pub set: Option<String>,
     /// The settings are those in the file, or there is none.
     config_read: bool,
     /// The window was not opened for something in particular.
@@ -234,6 +269,8 @@ const BEAT: Duration = Duration::from_millis(400);
 const TOAST: Duration = Duration::from_secs(5);
 const FRAME: Duration = Duration::from_millis(6);
 const AUTOSCROLL: Duration = Duration::from_millis(40);
+/// Commands that each terminal remembers, for questions about them.
+const REMEMBERED: usize = 20;
 
 /// What can be done while the program connects to the screen.
 pub struct Early {
@@ -259,9 +296,11 @@ impl App {
         let Early { config, problem, fonts, gpu } = early;
         let config_read = problem.is_none();
         let now = Instant::now();
-        Self {
+        let mut app = Self {
             proxy,
-            theme: theme(&config),
+            theme: Theme::choose(&config.colors, false).0,
+            light: false,
+            asked: None,
             watching: false,
             options,
             win: None,
@@ -288,6 +327,9 @@ impl App {
             zoom: 0.0,
             clipboard: None,
             hits: Vec::new(),
+            over: 0,
+            button: None,
+            reader: None,
             mouse: None,
             mouse_hidden: false,
             mods: ModifiersState::empty(),
@@ -302,10 +344,13 @@ impl App {
             input_at: now,
             drawn_at: now,
             redraw_at: None,
+            frame_at: None,
+            covered: false,
             all: std::cell::Cell::new(true),
             started: now,
             exit: false,
             store: None,
+            set: None,
             config_read,
             plain: false,
             to_save: false,
@@ -313,7 +358,9 @@ impl App {
             error: None,
             trace: std::env::var_os("AI_TERMINAL_TRACE").is_some(),
             config,
-        }
+        };
+        app.ask_desktop();
+        app
     }
 
     /// Why the window could not be opened.
@@ -322,6 +369,13 @@ impl App {
     }
 
     fn open_window(&mut self, events: &ActiveEventLoop) -> Result<(), String> {
+        // Not dark for a moment and then light.
+        if let Some(light) = self.asked.as_ref().and_then(|a| a.recv_timeout(Duration::from_millis(150)).ok()) {
+            self.light = light;
+        }
+        if let Some(p) = self.set_theme() && self.toast.is_none() {
+            self.toast = Some((p, Instant::now() + 3 * TOAST));
+        }
         let c = &self.config.window;
         let mut attributes = Window::default_attributes()
             .with_title("Terminal")
@@ -329,6 +383,8 @@ impl App {
             .with_min_inner_size(LogicalSize::new(360.0, 200.0))
             .with_decorations(false)
             .with_transparent(true)
+            // Until the screen reader can be told of it.
+            .with_visible(false)
             .with_name(APP_ID, "ai-terminal");
         if let Some(token) = events.read_token_from_env() {
             // Not for the programs in the terminal.
@@ -336,6 +392,9 @@ impl App {
             attributes = attributes.with_activation_token(token);
         }
         let window = Arc::new(events.create_window(attributes).map_err(|e| e.to_string())?);
+        let adapter = accesskit_winit::Adapter::with_event_loop_proxy(events, &window, self.proxy.clone());
+        self.reader = Some(Reader::new(adapter));
+        window.set_visible(true);
         window.set_ime_allowed(true);
         let mut system = self.fonts.take();
         let own = system.as_ref().and_then(|_| Fonts::own(&self.config.font));
@@ -353,7 +412,7 @@ impl App {
             argv => Launch::command(argv),
         };
         // A window for something else has nothing to do with the saved tabs.
-        self.plain = self.options.command.is_empty() && self.options.cwd.is_none();
+        self.plain = self.options.command.is_empty() && self.options.cwd.is_none() && self.options.set.is_none();
         if !self.config.window.restore_tabs {
             // Not when the file could not be read: that may say otherwise.
             if self.config_read {
@@ -362,7 +421,8 @@ impl App {
         } else if self.plain {
             self.store = saved::Store::open();
         }
-        if !self.restore() {
+        let set = self.options.set.take().is_some_and(|name| self.open_set(&name));
+        if !set && !self.restore() {
             let cwd = self.options.cwd.take().or_else(|| std::env::current_dir().ok());
             self.open_tab(launch, cwd, None);
         }
@@ -388,8 +448,7 @@ impl App {
             return;
         }
         if let Some(path) = crate::crash::unseen() {
-            let what = tr("Terminalen avslutades av ett fel förra gången. Rapporten finns bara på den här datorn:",
-                          "The terminal was ended by an error the last time. The report is only on this computer:");
+            let what = tr("The terminal was ended by an error the last time. The report is only on this computer:");
             self.toast = Some((format!("{what} {}", path.display()), Instant::now() + 3 * TOAST));
         }
         // For tests/window.py.
@@ -490,7 +549,9 @@ impl App {
     }
 
     pub fn shell(&self) -> Launch {
-        Launch::shell(&self.config.terminal.shell, self.config.terminal.shell_integration)
+        let c = &self.config.terminal;
+        let launch = Launch::shell(&c.shell, c.shell_integration);
+        if c.shell_integration && c.ssh_integration { launch.with_ssh() } else { launch }
     }
 
     pub fn cell(&self) -> (u32, u32) {
@@ -532,25 +593,28 @@ impl App {
         self.open_tab(Launch::command(&argv), None, None);
     }
 
-    fn watch_config(&mut self) {
+    pub fn watch_config(&mut self) {
         let proxy = self.proxy.clone();
         self.watching = self.watching || config::watch(move || drop(proxy.send_event(UserEvent::Config)));
     }
 
     /// What can be changed in a window that is open: all but its size, the
     /// graphics card and the shells that already run.
-    fn reload(&mut self) {
+    pub fn reload(&mut self) {
         let (config, problem) = config::load();
         if let Some(p) = problem {
             // The old ones are better than the defaults.
             return self.say(p);
         }
-        if config == self.config {
+        let old = std::mem::replace(&mut self.config, config);
+        // A theme in a file of its own may be what has been written.
+        let before = (self.theme.clone(), theme::now());
+        self.ask_desktop();
+        let problem = self.set_theme();
+        if self.config == old && problem.is_none() && before == (self.theme.clone(), theme::now()) {
             return;
         }
-        let old = std::mem::replace(&mut self.config, config);
         let config = &self.config;
-        self.theme = theme(config);
         self.keys = Keys::new(&config.keys).unwrap_or_else(|_| Keys::usual());
         if config.terminal != old.terminal {
             self.tabs.iter().flat_map(|t| &t.panes).for_each(|p| p.session.set_options(&config.terminal));
@@ -561,6 +625,7 @@ impl App {
                 w.text = Text::new(Fonts::find(&config.font), &config.font, self.shape.scale);
                 w.text.generation = glyphs;
             }
+            w.text.ligatures = config.font.ligatures;
             // Everything is drawn anew, with the new colours.
             w.text.generation += 1;
         }
@@ -584,7 +649,41 @@ impl App {
         // Not smaller or larger than it can be, whatever it was zoomed from.
         self.zoom = self.zoom.clamp(5.0 - size, 60.0 - size);
         self.set_font_size();
-        self.say(tr("Inställningarna har lästs in.", "The settings have been read."));
+        match (problem, &mut self.overlay) {
+            (problem, Overlay::Settings(sheet)) => sheet.problem = problem,
+            (Some(p), _) => self.say(p),
+            _ => self.say(tr("The settings have been read.")),
+        }
+    }
+
+    /// Follow the desktop, the first time a theme does.
+    fn ask_desktop(&mut self) {
+        if self.asked.is_some() || self.config.colors.theme != "system" {
+            return;
+        }
+        let (first, answer) = channel();
+        let proxy = self.proxy.clone();
+        crate::desktop::watch(move |light| {
+            let _ = first.send(light);
+            proxy.send_event(UserEvent::Light(light)).is_ok()
+        });
+        self.asked = Some(answer);
+    }
+
+    /// The colours as the settings and the desktop want them, and what was
+    /// wrong if something was.
+    fn set_theme(&mut self) -> Option<String> {
+        let (mut theme, window, problem) = Theme::choose(&self.config.colors, self.light);
+        theme.contrast = self.config.terminal.minimum_contrast;
+        if self.theme != theme || theme::now() != window {
+            self.theme = theme;
+            theme::set(window);
+            self.tabs.iter().flat_map(|t| &t.panes).for_each(|p| p.session.set_light(!window.dark));
+            // Every row is made anew.
+            self.win.iter_mut().for_each(|w| w.text.generation += 1);
+            self.redraw();
+        }
+        problem
     }
 
     fn set_zoom(&mut self, step: i8) {
@@ -637,6 +736,9 @@ impl App {
             }
             Action::Reopen => self.reopen(),
             Action::Rename => self.rename(),
+            Action::SaveSet => self.name_set(),
+            Action::OpenSet => self.choose_set(),
+            Action::OpenNamed(name) => drop(self.open_set(&name)),
             Action::StepTab(step) => self.step_tab(step),
             Action::MoveTab(step) => self.move_tab(step),
             Action::NthTab(i) => {
@@ -645,6 +747,7 @@ impl App {
                 }
             }
             Action::Split(beside) => self.split(beside),
+            Action::OnServer(split) => self.on_server(split),
             Action::ToPane(way) => self.step_pane(way),
             Action::Grow(way) => self.grow_pane(way),
             Action::ZoomPane => {
@@ -692,7 +795,7 @@ impl App {
             }
             Action::CopyText(text) => {
                 self.clipboard.iter_mut().for_each(|c| c.copy(text.clone()));
-                self.say(tr("Kopierat", "Copied"));
+                self.say(tr("Copied"));
             }
             Action::Zoom(step) => self.set_zoom(step),
             Action::Search => {
@@ -737,9 +840,10 @@ impl App {
             }
             Action::CloseOverlay => self.overlay = Overlay::None,
             Action::Confirm => match std::mem::replace(&mut self.overlay, Overlay::None) {
-                Overlay::Confirm(Confirm::Close(id, _)) => self.close(id, false),
-                Overlay::Confirm(Confirm::Window(_)) => self.exit = true,
-                Overlay::Confirm(Confirm::Paste(text)) => self.type_text(&text),
+                Overlay::Confirm(Confirm::Close(id, _), _) => self.close(id, false),
+                Overlay::Confirm(Confirm::Window(_), _) => self.exit = true,
+                Overlay::Confirm(Confirm::Paste(text), _) => self.type_text(&text),
+                Overlay::Confirm(Confirm::Replace(name), _) => self.save_set(name, true),
                 other => self.overlay = other,
             },
             Action::Help => self.overlay = Overlay::Help,
@@ -766,7 +870,13 @@ impl App {
             }),
             Action::ToggleAgent if self.panel.open && self.focus != Focus::Panel => self.focus(Focus::Panel),
             Action::ToggleAgent => self.act(Action::Panel),
-            Action::Settings => self.open_settings(),
+            Action::Settings => self.overlay = Overlay::Settings(Box::default()),
+            Action::SettingsFile => {
+                self.overlay = Overlay::None;
+                self.open_settings();
+            }
+            Action::Set(row, way) => self.change_setting(row, way),
+            Action::Buttons => self.step_button(true),
             Action::Panel => {
                 if self.panel.open {
                     self.panel.open = false;
@@ -783,16 +893,23 @@ impl App {
             Action::Stop => self.agent.stop(),
             Action::NewConversation => {
                 self.agent.new_conversation();
-                self.panel.attach = None;
+                self.panel.forget_commands();
+                self.panel.unmark();
                 self.panel.scroll = 0.0;
                 self.focus(Focus::Panel);
             }
-            Action::ShowSent(i) => self.agent.toggle(i),
-            Action::Attach => {
-                if let Some(f) = self.pane().and_then(|t| t.last.as_ref()) {
-                    self.panel.attach = Some(!self.panel.attach.unwrap_or(f.failed()));
+            Action::ShowSent(i) => {
+                self.agent.toggle(i);
+                self.panel.unmark();
+            }
+            Action::Attach(id) => {
+                if let Some(t) = self.tabs.get(self.active) {
+                    self.panel.attach(id, &t.pane().ran);
                 }
             }
+            Action::MoreCommands => self.panel.show_more(),
+            Action::Review => self.review(),
+            Action::StopReview => self.panel.stop_review(),
             Action::Insert(command) => self.insert(&command),
             Action::Answer(choice) => {
                 // It came up under the mouse a moment ago: that click was
@@ -818,6 +935,7 @@ impl App {
             self.focus = focus;
             self.preedit.clear();
         }
+        self.button = None;
         self.input_at = Instant::now();
         self.redraw();
     }
@@ -826,7 +944,7 @@ impl App {
 
     fn open_panel(&mut self) {
         if !self.config.agent.enabled {
-            return self.say(tr("Agenten är avstängd i config.toml.", "The agent is turned off in config.toml."));
+            return self.say(tr("The agent is turned off in config.toml."));
         }
         self.panel.open = true;
         let proxy = self.proxy.clone();
@@ -836,8 +954,7 @@ impl App {
     }
 
     fn place(&self) -> Place {
-        let Some(tab) = self.pane() else { return Place::default() };
-        Place { shell: tab.session.launch.name().to_string(), cwd: tab.session.cwd().map(|c| shell::tilde(&c)) }
+        self.pane().map_or_else(Place::default, |p| p.session.place())
     }
 
     /// What is marked, else the last failure, else what the window shows.
@@ -845,12 +962,37 @@ impl App {
         let Some(tab) = self.pane() else { return };
         let place = self.place();
         let marked = tab.session.term.lock().selection_to_string().filter(|t| !t.trim().is_empty());
-        let question = match (marked, tab.last.as_ref().filter(|f| f.failed())) {
+        let question = match (marked, tab.ran.back().filter(|f| f.failed())) {
             (Some(text), _) if !screen => question::explain_text(&text, true, &place),
-            (_, Some(f)) if !screen => question::explain(f, &place),
+            (_, Some(f)) if !screen => question::explain(f),
             _ => question::explain_text(&view::screen_text(&*tab.session.term.lock()), false, &place),
         };
-        self.ask(question);
+        if self.config.agent.review {
+            self.open_panel();
+            self.look_over(question);
+        } else {
+            self.ask(question);
+        }
+    }
+
+    fn own_question(&self) -> Question {
+        let none = Default::default();
+        let ran = self.pane().map_or(&none, |t| &t.ran);
+        question::own(&self.panel.field.text(), &self.panel.attached(ran), &self.place())
+    }
+
+    /// The question in the field with all that goes along, to change before
+    /// it is sent.
+    fn review(&mut self) {
+        if self.panel.review.is_none() && !self.panel.field.text().trim().is_empty() {
+            self.look_over(self.own_question());
+        }
+    }
+
+    fn look_over(&mut self, question: Question) {
+        if self.panel.open && let Some(q) = self.agent.redacted(question) {
+            self.panel.start_review(q);
+        }
     }
 
     fn ask(&mut self, question: Question) -> bool {
@@ -859,13 +1001,11 @@ impl App {
             return false;
         }
         if self.agent.busy() {
-            self.say(tr("Agenten arbetar redan. Vänta, eller stoppa den först.", "The agent is already working. Wait, or stop it first."));
+            self.say(tr("The agent is already working. Wait, or stop it first."));
             return false;
         }
         self.agent.ask(question);
-        self.panel.scroll = 0.0;
-        // The conversation has the last command now.
-        self.panel.attach = Some(false);
+        self.panel.asked();
         if let Some(pane) = self.pane_mut() {
             pane.offer = false;
         }
@@ -877,10 +1017,13 @@ impl App {
         if text.trim().is_empty() {
             return;
         }
-        let last = self.pane().and_then(|t| t.last.as_ref());
-        let question = question::own(&text, self.panel.attached(last), &self.place());
+        let question = match self.panel.reviewed() {
+            Some(q) => q,
+            None if self.config.agent.review => return self.review(),
+            None => self.own_question(),
+        };
         if self.ask(question) {
-            self.panel.field.set("");
+            self.panel.sent();
         }
     }
 
@@ -899,11 +1042,9 @@ impl App {
         } else {
             self.clipboard.iter_mut().for_each(|c| c.copy(text.clone()));
             self.say(if at_prompt {
-                tr("Kopierat: skalet kan inte ta emot flera rader utan att köra dem.",
-                   "Copied: the shell cannot take several lines without running them.")
+                tr("Copied: the shell cannot take several lines without running them.")
             } else {
-                tr("Kopierat: fliken står inte vid en ledig kommandorad.",
-                   "Copied: the tab is not at a free command line.")
+                tr("Copied: the tab is not at a free command line.")
             });
         }
     }
@@ -912,7 +1053,7 @@ impl App {
 
     pub fn copy(&mut self) {
         let text = match self.focus {
-            Focus::Panel => self.panel.field.marked(),
+            Focus::Panel => self.panel.field.marked().or_else(|| self.panel.marked()),
             Focus::Search => self.search.as_ref().and_then(|s| s.field.marked()),
             Focus::Terminal => None,
         };
@@ -926,6 +1067,10 @@ impl App {
     /// button, and on the clipboard too unless the user has turned that off.
     pub fn selected(&mut self) {
         let text = self.pane().and_then(|t| t.session.term.lock().selection_to_string());
+        self.marked(text);
+    }
+
+    fn marked(&mut self, text: Option<String>) {
         if let (Some(text), Some(c)) = (text, &mut self.clipboard) {
             // Marking an empty place must not cost what was copied before.
             if self.config.terminal.copy_on_select && !text.trim().is_empty() {
@@ -937,9 +1082,9 @@ impl App {
 
     fn paste(&mut self, text: String) {
         let raw = |id: &u64| self.find(*id).is_some_and(|p| !p.mode().contains(TermMode::BRACKETED_PASTE));
-        if text.trim_end().contains(['\n', '\r']) && self.receivers().iter().any(raw) {
-            // Every line would run at once.
-            self.overlay = Overlay::Confirm(Confirm::Paste(text));
+        if text.contains(['\n', '\r']) && self.receivers().iter().any(raw) {
+            // Every line would run at once, one alone as well.
+            self.overlay = Overlay::Confirm(Confirm::Paste(text), false);
             return self.redraw();
         }
         self.type_text(&text);
@@ -985,9 +1130,9 @@ impl App {
         tab.broadcast = !tab.broadcast;
         let on = tab.broadcast;
         self.say(if on {
-            tr("Det du skriver går till alla rutor i fliken.", "What you type goes to all panes in the tab.")
+            tr("What you type goes to all panes in the tab.")
         } else {
-            tr("Det du skriver går till en ruta.", "What you type goes to one pane.")
+            tr("What you type goes to one pane.")
         });
     }
 
@@ -1052,10 +1197,16 @@ impl App {
                 action,
                 Action::Hints | Action::CopyMode | Action::Palette | Action::Overview | Action::Fullscreen | Action::ZoomPane | Action::ToggleAgent
                     | Action::Broadcast | Action::NewTab | Action::NewWindow | Action::Split(_) | Action::Close | Action::Settings
-                    | Action::Help | Action::Menu(_) | Action::Explain | Action::ExplainScreen | Action::OpenHistory
+                    | Action::SettingsFile | Action::Buttons | Action::Help | Action::Menu(_) | Action::Explain | Action::ExplainScreen | Action::OpenHistory
             );
             if !(once && event.repeat) {
                 self.act(action);
+            }
+            return;
+        }
+        if self.button.is_some() {
+            if pressed {
+                self.button_key(&event);
             }
             return;
         }
@@ -1074,8 +1225,12 @@ impl App {
             Focus::Panel => {
                 match event.logical_key {
                     Key::Named(NamedKey::Enter) if self.mods.shift_key() => self.panel.field.insert("\n"),
+                    Key::Named(NamedKey::Enter) if self.mods.control_key() => self.review(),
                     Key::Named(NamedKey::Enter) => self.send(),
+                    Key::Named(NamedKey::Escape) if self.panel.review.is_some() => self.panel.stop_review(),
                     Key::Named(NamedKey::Escape) => self.focus(Focus::Terminal),
+                    Key::Named(NamedKey::Tab) => self.step_button(!self.mods.shift_key()),
+                    Key::Character(ref c) if self.mods.control_key() && c.eq_ignore_ascii_case("c") && self.panel.field.marked().is_none() => self.copy(),
                     Key::Named(NamedKey::PageUp) => self.panel.scroll_by(300.0),
                     Key::Named(NamedKey::PageDown) => self.panel.scroll_by(-300.0),
                     _ => drop(self.panel.field.key(fonts, &event, self.mods, clipboard)),
@@ -1088,6 +1243,7 @@ impl App {
                     Key::Named(NamedKey::ArrowUp) => self.search_step(true),
                     Key::Named(NamedKey::ArrowDown) => self.search_step(false),
                     Key::Named(NamedKey::Escape) => self.act(Action::CloseSearch),
+                    Key::Named(NamedKey::Tab) => self.step_button(!self.mods.shift_key()),
                     _ => {
                         let Some(s) = &mut self.search else { return };
                         if s.field.key(fonts, &event, self.mods, clipboard) == Did::Edited {
@@ -1103,6 +1259,9 @@ impl App {
     fn overlay_key(&mut self, event: &KeyEvent) {
         if matches!(self.overlay, Overlay::Palette(_)) {
             return self.palette_key(event);
+        }
+        if matches!(self.overlay, Overlay::Settings(_)) {
+            return self.settings_key(event);
         }
         let Key::Named(key) = &event.logical_key else { return };
         let count = match &self.overlay {
@@ -1130,7 +1289,13 @@ impl App {
                 self.overlay = Overlay::None;
                 self.activate(s);
             }
-            (Overlay::Confirm(_), NamedKey::Enter) => self.act(Action::Confirm),
+            (Overlay::Confirm(_, no), NamedKey::Tab | NamedKey::ArrowLeft | NamedKey::ArrowRight) => *no = !*no,
+            (Overlay::Confirm(_, true), NamedKey::Enter) => self.overlay = Overlay::None,
+            (Overlay::Confirm(..), NamedKey::Enter) => self.act(Action::Confirm),
+            (Overlay::Overview(s), NamedKey::Delete) => {
+                let id = self.tabs.get(*s).map(|t| t.id);
+                id.into_iter().for_each(|id| self.act(Action::CloseTab(id)));
+            }
             _ => {}
         }
         self.redraw();
@@ -1200,6 +1365,7 @@ impl App {
             return self.redraw();
         }
         match self.focus {
+            _ if self.button.is_some() => {}
             Focus::Terminal if self.copy_mode.is_some() => {}
             Focus::Terminal => {
                 self.preedit = preedit;
@@ -1321,6 +1487,10 @@ impl App {
                 self.win.iter_mut().for_each(|w| self.panel.field.drag(&mut w.text.fonts, x - at.x, y - at.y));
                 self.redraw();
             }
+            Drag::Transcript => {
+                self.panel.drag(x, y);
+                self.redraw();
+            }
             Drag::SearchField => {
                 if let (Some(w), Some(s)) = (&mut self.win, &mut self.search) {
                     s.field.drag(&mut w.text.fonts, x - s.field_at.x, y - s.field_at.y);
@@ -1392,6 +1562,7 @@ impl App {
             (_, Action::Terminal(_)) if self.link.is_some() => CursorIcon::Pointer,
             (_, Action::Terminal(_)) if self.hovered_pane().is_some_and(|p| !self.program_has_mouse(p)) => CursorIcon::Text,
             (_, Action::Field | Action::SearchField | Action::PaletteField) => CursorIcon::Text,
+            (_, Action::Transcript) if self.mouse.is_some_and(|(x, y)| self.panel.over_text(x, y)) => CursorIcon::Text,
             _ => CursorIcon::Default,
         };
         win.window.set_cursor(icon);
@@ -1439,6 +1610,7 @@ impl App {
 
     fn pressed(&mut self, button: MouseButton) {
         self.input_at = Instant::now();
+        self.button = None;
         let Some((x, y)) = self.mouse else { return };
         let action = self.action_at_mouse();
         let (at, px, py, n) = self.clicks;
@@ -1477,8 +1649,14 @@ impl App {
                 self.drag = Drag::Scrollbar(grab);
                 self.drag_scrollbar(y - grab);
             }
+            (MouseButton::Left, Action::Transcript) => {
+                self.focus(Focus::Panel);
+                self.panel.press(x, y, clicks);
+                self.drag = Drag::Transcript;
+            }
             (MouseButton::Left, Action::Field) => {
                 self.focus(Focus::Panel);
+                self.panel.unmark();
                 let at = self.panel.field_at;
                 self.win.iter_mut().for_each(|w| self.panel.field.press(&mut w.text.fonts, x - at.x, y - at.y, clicks));
                 self.drag = Drag::Field;
@@ -1575,6 +1753,10 @@ impl App {
                 self.clicked_in_prompt();
                 self.selected();
             }
+            Drag::Transcript => {
+                let text = self.panel.marked();
+                self.marked(text);
+            }
             Drag::Report(n) => self.pane().into_iter().for_each(|p| self.report(p, n, MouseKind::Release)),
             _ => {}
         }
@@ -1586,7 +1768,13 @@ impl App {
             MouseScrollDelta::LineDelta(_, y) => y * 3.0,
             MouseScrollDelta::PixelDelta(p) => p.y as f32 / cell,
         };
+        if matches!(self.overlay, Overlay::Settings(_)) {
+            return self.scroll_settings(lines * cell);
+        }
         let action = self.action_at_mouse();
+        if action == Action::Field && self.panel.field.scroll_by(lines * cell) {
+            return self.redraw();
+        }
         if matches!(action, Action::Transcript | Action::Insert(_) | Action::CopyText(_) | Action::ShowSent(_) | Action::Answer(_) | Action::Explain | Action::ExplainScreen)
             && matches!(self.overlay, Overlay::None)
         {
@@ -1651,7 +1839,8 @@ impl App {
                 }
             }
             SessionEvent::Title(title) => {
-                tab.title = title;
+                let seen = |c: &char| !c.is_control() && !answer::invisible(*c);
+                tab.title = title.map(|t| t.chars().filter(seen).take(300).collect());
                 if active {
                     self.update_title();
                 }
@@ -1682,7 +1871,12 @@ impl App {
                 tab.offer = false;
                 self.redraw();
             }
-            SessionEvent::CommandEnded(finished) => {
+            SessionEvent::Moved => {
+                // The title was that of the other computer.
+                (tab.running, tab.offer, tab.title) = (None, false, None);
+                self.redraw();
+            }
+            SessionEvent::CommandEnded(mut finished) => {
                 let took = tab.running.take().map_or(Duration::ZERO, |t| t.elapsed());
                 (tab.took, tab.progress) = (took, None);
                 tab.offer = offers && finished.failed();
@@ -1691,11 +1885,15 @@ impl App {
                     self.notify_finished(&finished, took);
                 }
                 let Some(tab) = self.find_mut(id) else { return };
-                tab.last = Some(finished);
+                finished.id = tab.ran.back().map_or(1, |f| f.id + 1);
+                if tab.ran.len() == REMEMBERED {
+                    tab.ran.pop_front();
+                }
+                tab.ran.push_back(finished);
                 // It may have been cd.
                 self.to_save = true;
                 if active {
-                    self.panel.attach = None;
+                    self.panel.command_ended();
                 }
                 self.redraw();
             }
@@ -1723,7 +1921,7 @@ impl App {
             self.panel.asked = Some(Instant::now());
             self.panel.scroll = 0.0;
             if !self.panel.open {
-                self.say(tr("Agenten vill ha ditt godkännande.", "The agent wants your approval."));
+                self.say(tr("The agent wants your approval."));
             }
             if !self.focused {
                 self.win.iter().for_each(|w| w.window.request_user_attention(Some(UserAttentionType::Informational)));
@@ -1738,7 +1936,7 @@ impl App {
         if self.exit || self.tabs.is_empty() {
             return;
         }
-        self.redraw_at = None;
+        (self.redraw_at, self.frame_at) = (None, None);
         self.drawn_at = Instant::now();
         self.look_at_window();
         let overview = matches!(self.overlay, Overlay::Overview(_));
@@ -1781,6 +1979,7 @@ impl App {
             (Focus::Search, Some(s)) => s.cursor_at,
             _ => self.cursor_at,
         };
+        self.tell_reader();
         let Some(win) = &mut self.win else { return };
         if self.ime_at != at {
             self.ime_at = at;
@@ -1830,7 +2029,9 @@ impl App {
             self.started + BEAT * n as u32
         });
         let autoscroll = (self.drag == Drag::Select && self.outside() != 0).then(|| now + AUTOSCROLL);
-        [blink, beat, progress, autoscroll, self.redraw_at, self.toast.as_ref().map(|(_, t)| *t)].into_iter().flatten().min()
+        // Not more often than other things are drawn.
+        let frame = self.frame_at.filter(|_| !self.covered).map(|t| t.max(self.drawn_at + FRAME));
+        [blink, beat, progress, autoscroll, frame, self.redraw_at, self.toast.as_ref().map(|(_, t)| *t), self.reader_waits()].into_iter().flatten().min()
     }
 
     /// Lines to scroll while marking text past the edge of the window.
@@ -1848,6 +2049,11 @@ impl App {
     }
 
     fn time_passed(&mut self) {
+        // The picture that comes says when the next one is, if it is seen.
+        self.frame_at.take_if(|t| *t <= Instant::now());
+        if self.reader_waits().is_some_and(|t| t <= Instant::now()) {
+            self.tell_reader();
+        }
         if self.toast.as_ref().is_some_and(|(_, t)| *t <= Instant::now()) {
             self.toast = None;
             self.redraw();
@@ -1869,12 +2075,6 @@ impl App {
         }
         self.refresh();
     }
-}
-
-fn theme(config: &Config) -> Theme {
-    let mut theme = Theme::new(&config.colors);
-    theme.contrast = config.terminal.minimum_contrast;
-    theme
 }
 
 /// How long this thread has worked.
@@ -1902,11 +2102,16 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Session(id, e) => self.session_event(id, e),
             UserEvent::Agent(e) => self.agent_event(e),
             UserEvent::Config => self.reload(),
+            UserEvent::Light(light) => {
+                self.light = light;
+                self.set_theme();
+            }
             UserEvent::Fonts(fonts) => {
                 if self.win.as_mut().is_some_and(|w| w.text.complete(*fonts)) {
                     self.redraw();
                 }
             }
+            UserEvent::Reader(e) => self.reader_event(e.window_event),
             UserEvent::Containers(names) => {
                 self.containers = names;
                 self.redraw();
@@ -1915,6 +2120,9 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if let (Some(reader), Some(win)) = (&mut self.reader, &self.win) {
+            reader.adapter.process_event(&win.window, &event);
+        }
         match event {
             WindowEvent::RedrawRequested => self.draw(events),
             WindowEvent::CloseRequested => self.close_window(),
@@ -1923,6 +2131,10 @@ impl ApplicationHandler<UserEvent> for App {
                 self.look_at_window();
                 self.fit();
                 self.redraw();
+            }
+            WindowEvent::Occluded(covered) => {
+                self.covered = covered;
+                self.refresh();
             }
             WindowEvent::ScaleFactorChanged { .. } => self.set_font_size(),
             WindowEvent::Focused(focused) => {
@@ -1976,6 +2188,7 @@ impl ApplicationHandler<UserEvent> for App {
         // Before the event loop and its connection to the screen.
         self.tabs.clear();
         self.clipboard = None;
+        self.reader = None;
         self.win = None;
     }
 }
@@ -1996,14 +2209,14 @@ impl App {
         let mut out = Vec::new();
         match kind {
             MenuKind::New => {
-                out.push(item(tr("Ny flik", "New tab"), "new-tab", Action::NewTab));
-                out.push(item(tr("Nytt fönster", "New window"), "new-window", Action::NewWindow));
+                out.push(item(tr("New tab"), "new-tab", Action::NewTab));
+                out.push(item(tr("New window"), "new-window", Action::NewWindow));
                 out.push(line());
-                out.push(item(tr("Ny ruta till höger", "New pane to the right"), "split-right", Action::Split(true)));
-                out.push(item(tr("Ny ruta under", "New pane below"), "split-down", Action::Split(false)));
+                out.push(item(tr("New pane to the right"), "split-right", Action::Split(true)));
+                out.push(item(tr("New pane below"), "split-down", Action::Split(false)));
                 if !self.closed.is_empty() {
                     out.push(line());
-                    out.push(item(tr("Öppna stängd flik", "Reopen closed tab"), "reopen-tab", Action::Reopen));
+                    out.push(item(tr("Reopen closed tab"), "reopen-tab", Action::Reopen));
                 }
                 if !self.containers.is_empty() {
                     out.push(line());
@@ -2011,48 +2224,52 @@ impl App {
                 }
             }
             MenuKind::Main => {
-                out.push(item(tr("Större text", "Larger text"), "larger-text", Action::Zoom(1)));
-                out.push(item(tr("Mindre text", "Smaller text"), "smaller-text", Action::Zoom(-1)));
-                out.push(item(tr("Vanlig storlek", "Normal size"), "normal-text", Action::Zoom(0)));
+                out.push(item(tr("Larger text"), "larger-text", Action::Zoom(1)));
+                out.push(item(tr("Smaller text"), "smaller-text", Action::Zoom(-1)));
+                out.push(item(tr("Normal size"), "normal-text", Action::Zoom(0)));
                 out.push(line());
-                out.push(item(tr("Sök", "Search"), "search", Action::Search));
-                out.push(item(tr("Markera allt", "Select all"), "select-all", Action::SelectAll));
-                out.push(item(tr("Kopiera senaste utskriften", "Copy the last output"), "copy-output", Action::CopyOutput));
+                out.push(item(tr("Search"), "search", Action::Search));
+                out.push(item(tr("Select all"), "select-all", Action::SelectAll));
+                out.push(item(tr("Copy the last output"), "copy-output", Action::CopyOutput));
                 if agent {
-                    out.push(item(tr("Förklara", "Explain"), "explain", Action::Explain));
+                    out.push(item(tr("Explain"), "explain", Action::Explain));
                 }
                 out.push(line());
-                out.push(item(tr("Alla kommandon", "All commands"), "commands", Action::Palette));
-                out.push(item(tr("Helskärm", "Full screen"), "full-screen", Action::Fullscreen));
-                out.push(item(tr("Inställningar", "Settings"), "settings", Action::Settings));
-                out.push(item(tr("Kortkommandon", "Keyboard shortcuts"), "help", Action::Help));
+                out.push(item(tr("All commands"), "commands", Action::Palette));
+                out.push(item(tr("Full screen"), "full-screen", Action::Fullscreen));
+                out.push(item(tr("Settings"), "settings", Action::Settings));
+                out.push(item(tr("Keyboard shortcuts"), "help", Action::Help));
             }
             MenuKind::Context { link, output, .. } => {
                 if let Some(uri) = link {
-                    let open = item(tr("Öppna länken", "Open link"), "", Action::OpenLink(uri.clone()));
-                    out.push(Item { keys: tr("Ctrl+klick", "Ctrl+click").into(), ..open });
-                    out.push(item(tr("Kopiera länken", "Copy link"), "", Action::CopyText(uri.clone())));
+                    let open = item(tr("Open link"), "", Action::OpenLink(uri.clone()));
+                    out.push(Item { keys: tr("Ctrl+click").into(), ..open });
+                    out.push(item(tr("Copy link"), "", Action::CopyText(uri.clone())));
                     out.push(line());
                 }
                 let marked = self.pane().is_some_and(|t| t.session.term.lock().selection.as_ref().is_some_and(|s| !s.is_empty()));
                 if marked {
-                    out.push(item(tr("Kopiera", "Copy"), "copy", Action::Copy));
+                    out.push(item(tr("Copy"), "copy", Action::Copy));
                 }
-                out.push(item(tr("Klistra in", "Paste"), "paste", Action::Paste));
+                out.push(item(tr("Paste"), "paste", Action::Paste));
                 if let Some(line) = output {
-                    out.push(item(tr("Kopiera kommandots utskrift", "Copy the command's output"), "", Action::CopyOutputAt(*line)));
-                    out.push(item(tr("Markera kommandots utskrift", "Select the command's output"), "", Action::SelectOutputAt(*line)));
+                    out.push(item(tr("Copy the command's output"), "", Action::CopyOutputAt(*line)));
+                    out.push(item(tr("Select the command's output"), "", Action::SelectOutputAt(*line)));
                 }
                 if agent {
                     out.push(line());
-                    let label = if marked { tr("Förklara markeringen", "Explain selection") } else { tr("Förklara", "Explain") };
+                    let label = if marked { tr("Explain selection") } else { tr("Explain") };
                     out.push(item(label, "explain", Action::Explain));
                 }
                 out.push(line());
-                out.push(item(tr("Ny ruta till höger", "New pane to the right"), "split-right", Action::Split(true)));
-                out.push(item(tr("Ny ruta under", "New pane below"), "split-down", Action::Split(false)));
+                out.push(item(tr("New pane to the right"), "split-right", Action::Split(true)));
+                out.push(item(tr("New pane below"), "split-down", Action::Split(false)));
+                if self.pane().is_some_and(|p| p.session.server().is_some()) {
+                    out.push(item(tr("Same server: new tab"), "server-tab", Action::OnServer(None)));
+                    out.push(item(tr("Same server: new pane to the right"), "server-right", Action::OnServer(Some(true))));
+                }
                 if self.tab().is_some_and(|t| t.panes.len() > 1) {
-                    out.push(item(tr("Stäng rutan", "Close the pane"), "close", Action::Close));
+                    out.push(item(tr("Close the pane"), "close", Action::Close));
                 }
             }
         }
@@ -2063,20 +2280,27 @@ impl App {
     pub fn confirmation(&self, c: &Confirm) -> (String, String, &'static str) {
         match c {
             Confirm::Close(id, programs) => (
-                if self.index(*id).is_some() { tr("Stäng fliken?", "Close the tab?") } else { tr("Stäng rutan?", "Close the pane?") }.into(),
+                if self.index(*id).is_some() { tr("Close the tab?") } else { tr("Close the pane?") }.into(),
                 running(programs),
-                tr("Stäng", "Close"),
+                tr("Close"),
             ),
-            Confirm::Window(programs) => (tr("Stäng fönstret?", "Close the window?").into(), running(programs), tr("Stäng", "Close")),
-            Confirm::Paste(text) => (
-                tr("Klistra in flera rader?", "Paste several lines?").into(),
-                format!(
-                    "{}\n\n{}",
-                    tr("Programmet i terminalen kan köra varje rad direkt.", "The program in the terminal may run each line at once."),
-                    text.lines().take(8).map(|l| question::first_line(l, 80)).collect::<Vec<_>>().join("\n")
-                ),
-                tr("Klistra in", "Paste"),
-            ),
+            Confirm::Replace(name) => {
+                (fill("Replace {name}?", &[("name", name)]), tr("Tabs have already been saved under that name. What you have changed in the file yourself goes away.").into(), tr("Replace"))
+            }
+            Confirm::Window(programs) => (tr("Close the window?").into(), running(programs), tr("Close")),
+            Confirm::Paste(text) => {
+                const SHOWN: usize = 8;
+                let mut lines: Vec<String> = text.lines().take(SHOWN).map(|l| question::first_line(l, 80)).collect();
+                let count = text.lines().count();
+                if count > SHOWN {
+                    lines.push(fill("… and {n} more lines", &[("n", &(count - SHOWN))]));
+                }
+                (
+                    if count > 1 { tr("Paste several lines?") } else { tr("Paste a whole line?") }.into(),
+                    format!("{}\n\n{}", tr("The program in the terminal may run each line at once."), lines.join("\n")),
+                    tr("Paste"),
+                )
+            }
         }
     }
 }
@@ -2085,10 +2309,8 @@ fn running(programs: &[String]) -> String {
     let mut names = programs.to_vec();
     names.sort();
     names.dedup();
-    match (names.as_slice(), sv()) {
-        ([one], true) => format!("{one} körs och avslutas då."),
-        ([one], false) => format!("{one} is running and will be ended."),
-        (all, true) => format!("Program körs och avslutas då: {}.", all.join(", ")),
-        (all, false) => format!("Programs are running and will be ended: {}.", all.join(", ")),
+    match names.as_slice() {
+        [one] => fill("{name} is running and will be ended.", &[("name", one)]),
+        all => fill("Programs are running and will be ended: {names}.", &[("names", &all.join(", "))]),
     }
 }

@@ -23,7 +23,7 @@ use crate::{
     blocks,
     shell::Launch,
     stream::Screen,
-    words::{sv, tr},
+    words::{fill, tr},
 };
 
 /// At most one notification in this time: a program may ask for thousands.
@@ -48,8 +48,7 @@ impl App {
     }
 
     fn no_commands(&mut self) {
-        self.say(tr("Skalet har inte berättat var kommandona är (bara bash, zsh och fish gör det).",
-                    "The shell has not told where the commands are (only bash, zsh and fish do)."));
+        self.say(tr("The shell has not told where the commands are (only bash, zsh and fish do)."));
     }
 
     pub fn go_to_line(&mut self, line: u64) {
@@ -71,11 +70,11 @@ impl App {
         drop(screen);
         match found {
             None => self.no_commands(),
-            Some((_, None)) => self.say(tr("Kommandot skrev inget.", "The command printed nothing.")),
+            Some((_, None)) => self.say(tr("The command printed nothing.")),
             Some((command, Some(text))) => {
                 self.clipboard.iter_mut().for_each(|c| c.copy(text.clone()));
                 let command = question::first_line(&command.unwrap_or_default(), 50);
-                self.say(if sv() { format!("Kopierat: utskriften från {command}") } else { format!("Copied: the output of {command}") });
+                self.say(fill("Copied: the output of {command}", &[("command", &command)]));
             }
         }
     }
@@ -119,7 +118,7 @@ impl App {
             command -v less >/dev/null 2>&1 && exec less +G <&3
             exec more <&3"#;
         let argv = ["sh", "-c", script, "sh", &path.to_string_lossy()].map(String::from);
-        let name = tr("Historik", "History").to_string();
+        let name = tr("History").to_string();
         self.open_tab(Launch::command(&argv), None, Some(name));
     }
 
@@ -156,16 +155,12 @@ impl App {
 
     pub fn notify_finished(&mut self, f: &Finished, took: Duration) {
         let name = f.title();
-        let title = match (f.failed(), sv()) {
-            (false, true) => format!("Klart: {name}"),
-            (false, false) => format!("Done: {name}"),
-            (true, true) => format!("Misslyckades: {name}"),
-            (true, false) => format!("Failed: {name}"),
-        };
+        let title = fill(if f.failed() { "Failed: {name}" } else { "Done: {name}" }, &[("name", &name)]);
         let took = how_long(took);
-        let mut body = if sv() { format!("Det tog {took}.") } else { format!("It took {took}.") };
+        let mut body = fill("It took {time}.", &[("time", &took)]);
         if let Some(status) = f.status.filter(|s| *s != 0) {
-            body += &if sv() { format!(" Kod {status}.") } else { format!(" Status {status}.") };
+            body.push(' ');
+            body += &fill("Status {status}.", &[("status", &status)]);
         }
         self.notify(&title, &body);
     }
@@ -183,7 +178,7 @@ impl App {
             text.chars().filter(|c| !c.is_control()).take(300).collect()
         };
         let mut cmd = std::process::Command::new("notify-send");
-        cmd.arg(format!("--app-name={}", tr("Terminal", "Terminal"))).arg(format!("--icon={APP_ID}"));
+        cmd.arg(format!("--app-name={}", tr("Terminal"))).arg(format!("--icon={APP_ID}"));
         let title: String = title.chars().filter(|c| !c.is_control()).take(100).collect();
         cmd.arg("--").arg(title).arg(clean(body));
         // Without it the window's own way of asking for attention will do.
@@ -252,7 +247,8 @@ pub fn how_long(d: Duration) -> String {
     match s {
         0..10 => {
             let text = format!("{:.1} s", d.as_secs_f32());
-            if sv() { text.replace('.', ",") } else { text }
+            // The decimal sign.
+            text.replace('.', tr("."))
         }
         10..60 => format!("{s} s"),
         60..3600 => format!("{} min {} s", s / 60, s % 60),

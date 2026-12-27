@@ -1,17 +1,21 @@
 //! ai-terminal: a terminal drawn by the GPU, where the system's AI agent
 //! explains errors and suggests commands. README.md tells the rest.
 
+mod access;
 mod agent;
 mod app;
 #[cfg(test)]
 mod bench;
 mod blocks;
+#[cfg(test)]
+mod chance;
 mod clipboard;
 mod commands;
 mod config;
 mod copy_mode;
 mod crash;
 mod custom_glyphs;
+mod desktop;
 mod field;
 mod frame;
 mod gfx;
@@ -24,10 +28,14 @@ mod marks;
 mod palette;
 mod panel;
 mod pictures;
+mod reach;
 mod saved;
 mod search;
 mod session;
+mod sets;
+mod settings;
 mod shell;
+mod ssh;
 mod stream;
 mod tabs;
 mod text;
@@ -41,29 +49,19 @@ use std::{path::PathBuf, process::exit};
 use winit::event_loop::EventLoop;
 
 use app::{App, Options, UserEvent};
-use words::sv;
+use words::tr;
 
-const HELP: &str = "ai-terminal [--working-directory DIR] [-e COMMAND [ARGUMENTS...]]
+const HELP: &str = "ai-terminal [--working-directory DIR | --set NAME] [-e COMMAND [ARGUMENTS...]]
 
   -e, --                   run a command instead of the shell; the rest is its own
   --working-directory DIR  start there
+  --set NAME               open the tabs that have been saved under this name
   --check [QUESTION]       try the connection to the AI agent, and ask it something
   --keys                   every command and its keys, for [keys] in the settings
   --version
   --help
 
 Settings: ~/.config/ai-terminal/config.toml";
-
-const HELP_SV: &str = "ai-terminal [--working-directory KATALOG] [-e KOMMANDO [ARGUMENT...]]
-
-  -e, --                       kör ett kommando i stället för skalet; resten är dess eget
-  --working-directory KATALOG  börja där
-  --check [FRÅGA]              prova förbindelsen med AI-agenten, och fråga den något
-  --keys                       alla kommandon och deras tangenter, för [keys] i inställningarna
-  --version
-  --help
-
-Inställningar: ~/.config/ai-terminal/config.toml";
 
 fn options() -> Options {
     let mut out = Options::default();
@@ -81,6 +79,12 @@ fn options() -> Options {
                 Some(d) => out.cwd = Some(PathBuf::from(d)),
                 None => wrong(&arg),
             },
+            "--set" => match args.next() {
+                Some(name) => out.set = Some(name),
+                None => wrong(&arg),
+            },
+            // For the shells' own `ssh`: see ssh.rs.
+            "--ssh" => ssh::run(&args.collect::<Vec<_>>()),
             "--check" => exit(agent::acp::check(args.next())),
             "--keys" => {
                 let (config, problem) = config::load();
@@ -93,7 +97,7 @@ fn options() -> Options {
                 exit(0);
             }
             "--help" | "-h" => {
-                println!("{}", if sv() { HELP_SV } else { HELP });
+                println!("{}", tr(HELP));
                 exit(0);
             }
             other => match other.strip_prefix("--working-directory=") {
@@ -106,7 +110,7 @@ fn options() -> Options {
 }
 
 fn wrong(arg: &str) -> ! {
-    eprintln!("ai-terminal: {arg}?\n\n{}", if sv() { HELP_SV } else { HELP });
+    eprintln!("ai-terminal: {arg}?\n\n{}", tr(HELP));
     exit(2);
 }
 

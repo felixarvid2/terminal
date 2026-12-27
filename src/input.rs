@@ -314,12 +314,12 @@ pub fn mouse(button: u8, kind: MouseKind, col: usize, row: usize, mods: Modifier
 }
 
 pub fn paste(text: &str, mode: TermMode) -> Vec<u8> {
-    if mode.contains(TermMode::BRACKETED_PASTE) {
-        // The text must not be able to end the paste itself.
-        let text = text.replace("\r\n", "\n").replace(['\x1b', '\x03'], "");
-        return format!("\x1b[200~{}\x1b[201~", text.replace('\n', "\r")).into_bytes();
-    }
-    text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
+    // Control characters are keys to the program: they would end the paste,
+    // rub out what is seen before them or stop what is running.
+    let keep = |c: &char| !c.is_control() || matches!(c, '\n' | '\r' | '\t');
+    let text: String = text.chars().filter(keep).collect();
+    let text = text.replace("\r\n", "\r").replace('\n', "\r");
+    if mode.contains(TermMode::BRACKETED_PASTE) { format!("\x1b[200~{text}\x1b[201~").into_bytes() } else { text.into_bytes() }
 }
 
 #[cfg(test)]
@@ -412,5 +412,7 @@ mod tests {
     fn pastes() {
         assert_eq!(paste("a\r\nb\n", TermMode::NONE), b"a\rb\r");
         assert_eq!(paste("a\nb\x1b[201~\nrm x", TermMode::BRACKETED_PASTE), b"\x1b[200~a\rb[201~\rrm x\x1b[201~");
+        assert_eq!(paste("a\tå\u{9b}201~\x03b\x7f\x15", TermMode::BRACKETED_PASTE), "\x1b[200~a\tå201~b\x1b[201~".as_bytes());
+        assert_eq!(paste("ls\x1b\x04\x08", TermMode::NONE), b"ls");
     }
 }

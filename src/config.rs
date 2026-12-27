@@ -28,6 +28,8 @@ pub struct Font {
     pub size: f32,
     /// 1.0 is the font's own line height.
     pub line_height: f32,
+    /// => and != as one sign, in fonts that have such.
+    pub ligatures: bool,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq)]
@@ -47,6 +49,7 @@ pub struct Terminal {
     pub cursor: CursorShape,
     pub cursor_blink: bool,
     pub shell_integration: bool,
+    pub ssh_integration: bool,
     /// Ask before closing a tab where a program is running.
     pub confirm_close: bool,
     /// Programs may put text on the clipboard (OSC 52). They can never read it.
@@ -93,12 +96,20 @@ pub struct AgentConfig {
     /// Offer an explanation when a command fails. Nothing is sent until you
     /// ask for it.
     pub offer_help: bool,
+    /// Show every question, with all that goes along, before it is sent.
+    pub review: bool,
     pub panel_width: f32,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Colors {
+    /// "dark", "light", "system" (as the desktop), or the name of a file in
+    /// themes/. The colours below go before those of the theme.
+    pub theme: String,
+    /// The themes for "system".
+    pub when_dark: String,
+    pub when_light: String,
     pub background: Option<String>,
     pub foreground: Option<String>,
     pub cursor: Option<String>,
@@ -107,9 +118,37 @@ pub struct Colors {
     pub palette: Vec<String>,
 }
 
+/// themes/NAME.toml. What is not there is chosen to go with the rest.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ThemeFile {
+    pub background: Option<String>,
+    pub foreground: Option<String>,
+    pub cursor: Option<String>,
+    pub selection: Option<String>,
+    pub palette: Vec<String>,
+    /// The header, the tabs, the menus and the panel (theme.rs).
+    pub window: BTreeMap<String, String>,
+}
+
+impl Default for Colors {
+    fn default() -> Self {
+        Self {
+            theme: "dark".into(),
+            when_dark: "dark".into(),
+            when_light: "light".into(),
+            background: None,
+            foreground: None,
+            cursor: None,
+            selection: None,
+            palette: Vec::new(),
+        }
+    }
+}
+
 impl Default for Font {
     fn default() -> Self {
-        Self { family: "Ubuntu Sans Mono".into(), size: 11.0, line_height: 1.0 }
+        Self { family: "Ubuntu Sans Mono".into(), size: 11.0, line_height: 1.0, ligatures: false }
     }
 }
 
@@ -121,6 +160,7 @@ impl Default for Terminal {
             cursor: CursorShape::Block,
             cursor_blink: false,
             shell_integration: true,
+            ssh_integration: false,
             confirm_close: true,
             clipboard_write: true,
             copy_on_select: true,
@@ -145,7 +185,7 @@ impl Default for Gpu {
 
 impl Default for AgentConfig {
     fn default() -> Self {
-        Self { enabled: true, offer_help: true, panel_width: 400.0 }
+        Self { enabled: true, offer_help: true, review: false, panel_width: 400.0 }
     }
 }
 
@@ -155,6 +195,18 @@ pub fn path() -> Option<PathBuf> {
         .filter(|p| p.is_absolute())
         .or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".config")))?;
     Some(dir.join("ai-terminal/config.toml"))
+}
+
+/// A theme of the user's own.
+pub fn theme_file(name: &str) -> Result<ThemeFile, String> {
+    if name.is_empty() || name.starts_with('.') || name.contains('/') {
+        return Err(tr("that is not the name of a file in themes/").into());
+    }
+    let path = path().ok_or("$HOME?")?.with_file_name("themes").join(format!("{name}.toml"));
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let file: ThemeFile = toml::from_str(&text).map_err(|e| said(&e, &text))?;
+    check(&[&file.background, &file.foreground, &file.cursor, &file.selection], &file.palette)?;
+    Ok(file)
 }
 
 /// The configuration, and what was wrong with it if something was.
@@ -167,11 +219,94 @@ pub fn load() -> (Config, Option<String>) {
             Ok(c) => (c, None),
             Err(e) => (
                 Config::default(),
-                Some(format!("{} {e}", tr("Fel i config.toml, så standardinställningarna gäller.",
-                                          "Error in config.toml, so the defaults are used."))),
+                Some(format!("{} {e}", tr("Error in config.toml, so the defaults are used."))),
             ),
         },
     }
+}
+
+/// Changes one setting in the file, and nothing else in it.
+pub fn write(section: &str, key: &str, value: toml::Value) -> Result<(), String> {
+    use std::{fs, io::ErrorKind::NotFound};
+    let path = path().ok_or("$HOME?")?;
+    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    // The file may be a link to one that is kept somewhere else.
+    let real = path.canonicalize().unwrap_or_else(|_| path.clone());
+    let text = match fs::read_to_string(&real) {
+        Err(e) if e.kind() == NotFound => EXAMPLE.to_string(),
+        read => read.map_err(failed)?,
+    };
+    let text = change(&text, section, key, value)?;
+    // Never half a file.
+    let new = real.with_extension(format!("toml.{}", std::process::id()));
+    if let Some(dir) = real.parent() {
+        fs::create_dir_all(dir).map_err(failed)?;
+    }
+    let written = fs::write(&new, text).and_then(|()| match fs::metadata(&real) {
+        Ok(old) => fs::set_permissions(&new, old.permissions()),
+        Err(_) => Ok(()),
+    });
+    written.and_then(|()| fs::rename(&new, &real)).map_err(|e| {
+        let _ = fs::remove_file(&new);
+        failed(e)
+    })
+}
+
+/// The line that has the setting gets the new value, or the one that shows
+/// the default does. Otherwise there is a new line.
+fn change(text: &str, section: &str, key: &str, value: toml::Value) -> Result<String, String> {
+    let mut wanted: toml::Table = toml::from_str(text).map_err(|e| said(&e, text))?;
+    let line = format!("{key} = {value}");
+    let table = wanted.entry(section).or_insert_with(|| toml::Table::new().into());
+    table.as_table_mut().ok_or_else(|| format!("[{section}]?"))?.insert(key.into(), value);
+
+    let mut lines: Vec<String> = text.split_inclusive('\n').map(String::from).collect();
+    let heading = |l: &str| Some(l.trim().strip_prefix('[')?.split_once(']')?.0.trim().to_string());
+    match lines.iter().position(|l| heading(l).is_some_and(|h| h == section)) {
+        Some(start) => {
+            let end = lines[start + 1..].iter().position(|l| heading(l).is_some()).map_or(lines.len(), |n| start + 1 + n);
+            let sets = |l: &str| l.strip_prefix(key).is_some_and(|r| r.trim_start().starts_with('='));
+            let find = |mark: &str| (start + 1..end).find(|i| lines[*i].trim_start().strip_prefix(mark).is_some_and(sets));
+            match find("").or_else(|| find("#")) {
+                Some(i) => {
+                    let old = lines[i].trim_end_matches(['\n', '\r']);
+                    let (ending, active) = (&lines[i][old.len()..], sets(old.trim_start()));
+                    let comment = if active { comment(old) } else { "" };
+                    lines[i] = format!("{line}{comment}{ending}");
+                }
+                None => {
+                    if !lines[start].ends_with('\n') {
+                        lines[start].push('\n');
+                    }
+                    lines.insert(start + 1, line + "\n");
+                }
+            }
+        }
+        None => {
+            let before = if text.is_empty() { "" } else if text.ends_with('\n') { "\n" } else { "\n\n" };
+            lines.push(format!("{before}[{section}]\n{line}\n"));
+        }
+    }
+    let new = lines.concat();
+    // The file may be written in some other way than the usual.
+    if toml::from_str::<toml::Table>(&new).ok() != Some(wanted) {
+        return Err(tr("The setting could not be changed in config.toml. Open it, and change it there.").into());
+    }
+    Ok(new)
+}
+
+/// The end of a line, from the space before the #.
+fn comment(line: &str) -> &str {
+    let mut quote = None;
+    for (i, c) in line.char_indices() {
+        match (quote, c) {
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(q), _) if q == c => quote = None,
+            (None, '#') => return &line[line[..i].trim_end().len()..],
+            _ => {}
+        }
+    }
+    ""
 }
 
 /// Tells when the file has been written, in a thread that sleeps until then.
@@ -183,12 +318,16 @@ pub fn watch(tell: impl Fn() + Send + 'static) -> bool {
     };
     let Some(path) = path() else { return false };
     let Ok(fd) = inotify::init(CreateFlags::CLOEXEC) else { return false };
+    const WRITTEN: WatchFlags = WatchFlags::CLOSE_WRITE.union(WatchFlags::MOVED_TO);
+    // Any file in themes/ may be the one in use. The directory may come later.
+    let themes = path.with_file_name("themes");
+    let _ = inotify::add_watch(&fd, &themes, WRITTEN);
     // The file may be a link to one that is kept somewhere else.
     let mut names = Vec::new();
     for p in [Some(path.clone()), path.canonicalize().ok()].into_iter().flatten() {
         let (Some(dir), Some(name)) = (p.parent(), p.file_name()) else { continue };
         // Editors write a new file and move it into place, or write in the old one.
-        if inotify::add_watch(&fd, dir, WatchFlags::CLOSE_WRITE | WatchFlags::MOVED_TO).is_ok() {
+        if inotify::add_watch(&fd, dir, WRITTEN | WatchFlags::CREATE).is_ok() {
             names.push(name.to_owned());
         }
     }
@@ -197,11 +336,19 @@ pub fn watch(tell: impl Fn() + Send + 'static) -> bool {
     }
     let look = move || {
         let mut buf = [std::mem::MaybeUninit::uninit(); 4096];
-        let mut events = inotify::Reader::new(fd, &mut buf);
+        let mut events = inotify::Reader::new(&fd, &mut buf);
         loop {
             match events.next() {
-                Ok(e) if e.file_name().is_some_and(|n| names.iter().any(|name| name.as_encoded_bytes() == n.to_bytes())) => tell(),
-                Ok(_) | Err(Errno::INTR) => {}
+                Ok(e) => {
+                    let name = e.file_name().map_or(&b""[..], |n| n.to_bytes());
+                    let new = name == b"themes" && inotify::add_watch(&fd, &themes, WRITTEN).is_ok();
+                    // A new file has nothing in it yet.
+                    let written = e.events().intersects(inotify::ReadFlags::CLOSE_WRITE | inotify::ReadFlags::MOVED_TO);
+                    if new || written && (name.ends_with(b".toml") || names.iter().any(|n| n.as_encoded_bytes() == name)) {
+                        tell();
+                    }
+                }
+                Err(Errno::INTR) => {}
                 Err(_) => return,
             }
         }
@@ -210,13 +357,7 @@ pub fn watch(tell: impl Fn() + Send + 'static) -> bool {
 }
 
 fn parse(text: &str) -> Result<Config, String> {
-    let mut c: Config = toml::from_str(text).map_err(|e| {
-        let line = e.span().map(|s| text[..s.start].matches('\n').count() + 1);
-        match line {
-            Some(n) => format!("{} {n}: {}", tr("Rad", "Line"), e.message()),
-            None => e.message().to_string(),
-        }
-    })?;
+    let mut c: Config = toml::from_str(text).map_err(|e| said(&e, text))?;
     c.font.size = c.font.size.clamp(5.0, 60.0);
     c.font.line_height = c.font.line_height.clamp(0.8, 3.0);
     c.window.width = c.window.width.clamp(360.0, 10_000.0);
@@ -227,19 +368,25 @@ fn parse(text: &str) -> Result<Config, String> {
     c.terminal.minimum_contrast = c.terminal.minimum_contrast.clamp(1.0, 21.0);
     crate::keys::Keys::new(&c.keys)?;
     c.terminal.scrollback = c.terminal.scrollback.min(1_000_000);
-    if !matches!(c.colors.palette.len(), 0 | 16) {
-        return Err(format!("[colors] palette: 16, {} {}", tr("inte", "not"), c.colors.palette.len()));
-    }
-    for color in [&c.colors.background, &c.colors.foreground, &c.colors.cursor, &c.colors.selection]
-        .into_iter()
-        .flatten()
-        .chain(&c.colors.palette)
-    {
-        if crate::theme::hex(color).is_none() {
-            return Err(format!("[colors] {color:?}: #rrggbb"));
-        }
-    }
+    check(&[&c.colors.background, &c.colors.foreground, &c.colors.cursor, &c.colors.selection], &c.colors.palette)?;
     Ok(c)
+}
+
+pub fn said(e: &toml::de::Error, text: &str) -> String {
+    match e.span().map(|s| text[..s.start].matches('\n').count() + 1) {
+        Some(n) => format!("{} {n}: {}", tr("Line"), e.message()),
+        None => e.message().to_string(),
+    }
+}
+
+fn check(colors: &[&Option<String>], palette: &[String]) -> Result<(), String> {
+    if !matches!(palette.len(), 0 | 16) {
+        return Err(format!("palette: 16, {} {}", tr("not"), palette.len()));
+    }
+    match colors.iter().copied().flatten().chain(palette).find(|c| crate::theme::hex(c).is_none()) {
+        Some(color) => Err(format!("{color:?}: #rrggbb")),
+        None => Ok(()),
+    }
 }
 
 /// The file as it is written the first time it is opened from the menu.
@@ -263,6 +410,30 @@ mod tests {
         let c = parse(&on).unwrap();
         assert_eq!(c.colors.palette.len(), 16);
         assert_eq!(Config { colors: Colors::default(), ..c }, Config::default());
+    }
+
+    #[test]
+    fn a_change_leaves_the_rest_alone() {
+        let to = |text: &str, value: &str| change(text, "font", "size", value.parse().unwrap());
+        // The line with the default is used, where the comment explains it.
+        let new = to(EXAMPLE, "12.5").unwrap();
+        assert_eq!(new, EXAMPLE.replace("#size = 11.0\n", "size = 12.5\n"));
+        assert_eq!(to(&new, "13.0").unwrap(), EXAMPLE.replace("#size = 11.0\n", "size = 13.0\n"));
+
+        assert_eq!(to("", "9.0").unwrap(), "[font]\nsize = 9.0\n");
+        assert_eq!(to("[agent]\nenabled = false", "9.0").unwrap(), "[agent]\nenabled = false\n\n[font]\nsize = 9.0\n");
+        assert_eq!(to("[font]", "9.0").unwrap(), "[font]\nsize = 9.0\n");
+        // Not that of another section, and what is on the line stays.
+        let text = "[a]\nsize = 1\n[ font ] # x\r\n#size = 2\r\n  size=3 # big \"x\"\r\n[b]\nsize = 4\n";
+        assert_eq!(to(text, "9.0").unwrap(), text.replace("  size=3 #", "size = 9.0 #"));
+        // Written in another way: nothing is done rather than something wrong.
+        assert!(to("font.size = 3\n", "9.0").is_err());
+        assert!(to("font = { size = 3 }\n", "9.0").is_err());
+        assert!(to("[font\n", "9.0").is_err());
+
+        let name = change("[font]\nfamily = \"A # b\" # mine\n", "font", "family", toml::Value::String("It's \"C\"".into())).unwrap();
+        assert!(name.ends_with(" # mine\n"), "{name}");
+        assert_eq!(parse(&name).unwrap().font.family, "It's \"C\"");
     }
 
     #[test]

@@ -117,7 +117,7 @@ impl App {
         let Some(pane) = self.pane() else { return };
         let all = find(&pane.session.term.lock());
         if all.is_empty() {
-            return self.say(tr("Här finns inga länkar, sökvägar eller hashar.", "There are no links, paths or hashes here."));
+            return self.say(tr("There are no links, paths or hashes here."));
         }
         self.focus(Focus::Terminal);
         self.toast = None;
@@ -169,24 +169,23 @@ impl App {
                 let b = if row == to.line.0 { to.column.0 } else { columns - 1 };
                 let (cx, cy) = at(Point::new(Line(row), Column(a)));
                 let w = (b + 1 - a) as f32 * cell.w;
-                ui.scene.rect(Rect::new(cx, cy, w, cell.h), theme::BLUE.alpha(0.18));
-                ui.scene.rect(Rect::new(cx, cy + cell.h - line, w, line), theme::BLUE);
+                ui.scene.rect(Rect::new(cx, cy, w, cell.h), theme::now().blue.alpha(0.18));
+                ui.scene.rect(Rect::new(cx, cy + cell.h - line, w, line), theme::now().blue);
             }
         }
         for hint in h.all.iter().filter(|x| x.label.starts_with(&h.typed)) {
             let (cx, cy) = at(*hint.place.start());
             let left = &hint.label[h.typed.len()..];
-            let span = Span::new(left, theme::CRUST).mono().weight(700);
+            let span = Span::new(left, theme::now().found_text).mono().weight(700);
             let w = ui.width(SMALL, span.clone()) + ui.s(8.0);
             let bounds = Rect::new(cx, cy, w, cell.h).round();
             let radius = ui.s(4.0);
-            ui.scene.rounded(bounds, radius, theme::YELLOW);
+            ui.scene.rounded(bounds, radius, theme::now().found);
             ui.label(bounds, 0.5, SMALL, span);
         }
         ui.scene.pop_clip();
-        let help = tr("Bokstaven öppnar en länk och kopierar annat. Stor bokstav: till kommandoraden. Esc: avbryt.",
-                      "The letter opens a link and copies the rest. Capital letter: to the command line. Esc: cancel.");
-        let span = Span::new(help, theme::TITLE);
+        let help = tr("The letter opens a link and copies the rest. Capital letter: to the command line. Esc: cancel.");
+        let span = Span::new(help, theme::now().title);
         let w = (ui.width(SMALL, span.clone()) + ui.s(26.0)).min(r.w - ui.s(16.0));
         let bounds = Rect::new(r.x + (r.w - w) / 2.0, r.bottom() - ui.s(44.0), w, ui.s(32.0)).round();
         ui.popup(bounds);

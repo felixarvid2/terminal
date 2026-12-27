@@ -122,6 +122,10 @@ pub struct Cell {
 /// A glyph, and how far from the cell's corner its origin is.
 type Placed = (Sprite, f32, f32);
 
+/// A glyph that stands for some of several characters: the cell it belongs to
+/// comes first.
+type Joined = Rc<[(usize, Placed)]>;
+
 /// How a cell's character is drawn. These bits together with the character
 /// are where its glyph is found.
 pub const BOLD: u8 = 1;
@@ -183,6 +187,38 @@ pub struct Layout {
     glyphs: Vec<(CacheKey, f32, f32, Rgba)>,
     pub w: f32,
     pub h: f32,
+    /// For what is wrapped, so that it can be marked: the text, and where it
+    /// ended up.
+    pub text: String,
+    rows: Vec<Row>,
+}
+
+struct Row {
+    top: f32,
+    h: f32,
+    /// Where an empty row is in the text.
+    at: usize,
+    /// From one x to another, and what part of the text that is.
+    parts: Vec<(f32, f32, usize, usize)>,
+}
+
+impl Layout {
+    /// The place in the text that is nearest.
+    pub fn at(&self, x: f32, y: f32) -> usize {
+        let Some(row) = self.rows.iter().rfind(|r| r.top <= y).or(self.rows.first()) else { return 0 };
+        let next = row.parts.iter().find(|(a, b, ..)| x < (a + b) / 2.0);
+        next.map(|p| p.2).or(row.parts.last().map(|p| p.3)).unwrap_or(row.at)
+    }
+
+    /// What a part of the text covers.
+    pub fn covers(&self, from: usize, to: usize) -> impl Iterator<Item = Rect> {
+        self.rows.iter().filter_map(move |r| {
+            let mut parts = r.parts.iter().filter(|p| p.3 > from && p.2 < to);
+            let (a, b, ..) = *parts.next()?;
+            let (a, b) = parts.fold((a, b), |(a, b), p| (a.min(p.0), b.max(p.1)));
+            Some(Rect::new(a, r.top, b - a, r.h))
+        })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -205,6 +241,9 @@ pub struct Text {
     cells: HashMap<u32, Glyph, BuildHasherDefault<Mix>>,
     /// Those with accents and the like of their own.
     composed: HashMap<(u32, Vec<char>), Glyph>,
+    /// Several characters that the font may draw as one, and how it does.
+    joined: HashMap<(u8, String), Option<Joined>>,
+    pub ligatures: bool,
     /// Another one when all glyphs have moved.
     pub generation: u64,
     icons: HashMap<(Icon, u32), Option<Sprite>>,
@@ -281,6 +320,8 @@ impl Text {
             ascii: vec![None; 4 * 128],
             cells: HashMap::default(),
             composed: HashMap::new(),
+            joined: HashMap::new(),
+            ligatures: font.ligatures,
             generation: 0,
             icons: HashMap::new(),
             layouts: HashMap::new(),
@@ -321,6 +362,7 @@ impl Text {
         self.ascii.fill(None);
         self.cells.clear();
         self.composed.clear();
+        self.joined.clear();
         self.generation += 1;
     }
 
@@ -447,6 +489,40 @@ impl Text {
         &self.cells[&key]
     }
 
+    /// How the font draws these ASCII characters together. None: as it draws
+    /// them one by one.
+    pub fn ligature(&mut self, text: &str, style: u8) -> Option<Joined> {
+        let key = (style, text.to_string());
+        if let Some(j) = self.joined.get(&key) {
+            return j.clone();
+        }
+        let family = self.family.clone();
+        let weight = if style & BOLD != 0 { 700 } else { 400 };
+        let mut shape = |t: &str| {
+            let b = self.shape(t, &family, weight, style & ITALIC != 0, self.size);
+            b.layout_runs().flat_map(|r| r.glyphs.to_vec()).collect::<Vec<_>>()
+        };
+        let together = shape(text);
+        let alone = text.char_indices().flat_map(|(i, c)| shape(&text[i..i + c.len_utf8()])).map(|g| g.glyph_id);
+        let out = (!together.iter().map(|g| g.glyph_id).eq(alone)).then(|| {
+            let baseline = self.cell.baseline;
+            together
+                .iter()
+                .filter_map(|g| {
+                    // From the corner of its own cell: those are whole pixels.
+                    let p = g.physical((-g.x, 0.0), 1.0);
+                    Some((g.start, (self.glyph(p.cache_key)?, p.x as f32, baseline + p.y as f32)))
+                })
+                .collect()
+        });
+        // Whatever a program prints may end up here.
+        if self.joined.len() > 4096 {
+            self.joined.clear();
+        }
+        self.joined.insert(key, out.clone());
+        out
+    }
+
     fn make_glyph(&mut self, c: char, more: &[char], style: u8) -> Glyph {
         let placed = self.shape_cell(c, more, style);
         let mut out = Glyph { uv: [0; 4], offset: [0; 2], kind: 0, more: [].into() };
@@ -526,13 +602,29 @@ impl Text {
             return l.clone();
         }
         let buffer = self.buffer(spans, size, line_height, fit);
-        let mut out = Layout { glyphs: Vec::new(), w: 0.0, h: 0.0 };
+        let mut out = Layout { glyphs: Vec::new(), w: 0.0, h: 0.0, text: String::new(), rows: Vec::new() };
+        // Where each line begins in the text.
+        let mut starts = Vec::new();
+        if matches!(fit, Fit::Wrap(_)) {
+            // The last one has an ending too, whether it was there or not.
+            let mut ending = "";
+            for line in &buffer.lines {
+                out.text.push_str(ending);
+                starts.push(out.text.len());
+                out.text.push_str(line.text());
+                ending = line.ending().as_str();
+            }
+        }
         for run in buffer.layout_runs() {
+            if let Some(at) = starts.get(run.line_i) {
+                let parts = run.glyphs.iter().map(|g| (g.x, g.x + g.w, at + g.start, at + g.end)).collect();
+                out.rows.push(Row { top: run.line_top, h: run.line_height, at: *at, parts });
+            }
             out.w = out.w.max(run.line_w);
             out.h = out.h.max(run.line_top + run.line_height);
             for g in run.glyphs {
                 let p = g.physical((0.0, run.line_y.round()), 1.0);
-                let color = spans.get(g.metadata).map_or(crate::theme::TEXT, |s| s.color);
+                let color = spans.get(g.metadata).map_or(crate::theme::now().text, |s| s.color);
                 out.glyphs.push((p.cache_key, p.x as f32, p.y as f32, color));
             }
         }
@@ -595,7 +687,7 @@ impl Text {
         for run in b.layout_runs() {
             if let Some((from, to)) = marked {
                 for (mx, mw) in run.highlight(from, to) {
-                    scene.rect(Rect::new(x + mx, y + run.line_top, mw, run.line_height).round(), crate::theme::BLUE.alpha(0.35));
+                    scene.rect(Rect::new(x + mx, y + run.line_top, mw, run.line_height).round(), crate::theme::now().blue.alpha(0.35));
                 }
             }
             for g in run.glyphs {
@@ -773,7 +865,7 @@ mod tests {
     #[test]
     fn layouts() {
         let mut t = text(1.0);
-        let long = [Span::new("ett två tre fyra fem sex sju åtta nio tio", crate::theme::TEXT)];
+        let long = [Span::new("ett två tre fyra fem sex sju åtta nio tio", crate::theme::now().text)];
         let free = t.layout(&long, 15.0, 20.0, Fit::Free);
         let cut = t.layout(&long, 15.0, 20.0, Fit::Cut(100.0));
         let wrap = t.layout(&long, 15.0, 20.0, Fit::Wrap(100.0));

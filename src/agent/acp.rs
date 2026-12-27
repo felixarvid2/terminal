@@ -18,19 +18,20 @@ use tokio_tungstenite::{
     tungstenite::{Error as WsError, Message as Ws, client::IntoClientRequest, http::HeaderValue},
 };
 
-use super::endpoint;
-use crate::words::tr;
+use super::{answer::invisible, endpoint};
+use crate::words::{fill, tr};
 
 const PROTOCOL_VERSION: u64 = 1;
 /// goose's working directory for sessions: the agent's own home.
 const AGENT_CWD: &str = "/var/lib/ai";
-const MAX_ARGS_SHOWN: usize = 600;
+const MAX_ARGS_SHOWN: usize = 10_000;
 
 /// From the connection to the terminal.
 #[derive(Debug, Clone)]
 pub enum Event {
     /// A new session is open (after connecting, or after Command::NewSession).
-    SessionStarted { reconnected: bool },
+    /// `remembers`: it is the one from before the connection was lost.
+    SessionStarted { reconnected: bool, remembers: bool },
     Disconnected(String),
     Text(String),
     ToolCall { id: String, title: String },
@@ -84,8 +85,9 @@ fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
 async fn keep_connected(out: Out<'_>, mut rx: mpsc::UnboundedReceiver<Command>) {
     let mut delay = 1u64;
     let mut was_connected = false;
+    let mut session = None;
     loop {
-        let End { opened, reason } = connection(out, &mut rx, was_connected).await;
+        let End { opened, reason } = connection(out, &mut rx, was_connected, &mut session).await;
         was_connected |= opened;
         if opened {
             delay = 1;
@@ -100,8 +102,8 @@ async fn keep_connected(out: Out<'_>, mut rx: mpsc::UnboundedReceiver<Command>) 
                 () = &mut wait => break,
                 cmd = rx.recv() => match cmd {
                     None => return,
-                    Some(Command::Prompt(_)) => out(Event::PromptFailed(tr(
-                        "ingen kontakt med agenten", "not connected to the agent").into())),
+                    Some(Command::Prompt(_)) => out(Event::PromptFailed(tr("not connected to the agent").into())),
+                    Some(Command::NewSession) => session = None,
                     Some(_) => {}
                 },
             }
@@ -162,6 +164,7 @@ pub fn check(question: Option<String>) -> i32 {
 enum Pending {
     Initialize,
     NewSession,
+    LoadSession,
     Prompt,
 }
 
@@ -170,6 +173,8 @@ struct Conn {
     next_id: u64,
     pending: HashMap<u64, Pending>,
     session: Option<String>,
+    /// goose can open an old session.
+    loads: bool,
     prompting: bool,
     tools: HashMap<String, String>,
 }
@@ -186,6 +191,14 @@ impl Conn {
         self.request(Pending::NewSession, "session/new", json!({"cwd": AGENT_CWD, "mcpServers": []}))
     }
 
+    /// The one from before, if there is one and goose can.
+    fn open_session(&mut self, before: Option<&String>) -> Value {
+        match before.filter(|_| self.loads) {
+            Some(sid) => self.request(Pending::LoadSession, "session/load", json!({"sessionId": sid, "cwd": AGENT_CWD, "mcpServers": []})),
+            None => self.new_session(),
+        }
+    }
+
     fn cancel(&self) -> Option<Value> {
         let sid = self.session.as_ref().filter(|_| self.prompting)?;
         Some(json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}}))
@@ -199,9 +212,10 @@ struct End {
     reason: Option<String>,
 }
 
-async fn connection(out: Out<'_>, rx: &mut mpsc::UnboundedReceiver<Command>, reconnecting: bool) -> End {
+/// `memory`: the session that is, or was, open.
+async fn connection(out: Out<'_>, rx: &mut mpsc::UnboundedReceiver<Command>, reconnecting: bool, memory: &mut Option<String>) -> End {
     let mut opened = false;
-    let reason = talk(out, rx, reconnecting, &mut opened).await.err();
+    let reason = talk(out, rx, reconnecting, &mut opened, memory).await.err();
     End { opened, reason }
 }
 
@@ -210,24 +224,24 @@ async fn talk(
     rx: &mut mpsc::UnboundedReceiver<Command>,
     reconnecting: bool,
     opened: &mut bool,
+    memory: &mut Option<String>,
 ) -> Result<(), String> {
     let ep = endpoint::endpoint()?;
     let mut req = ep.url.as_str().into_client_request().map_err(|e| format!("{}: {e}", ep.url))?;
     let secret = HeaderValue::from_str(&ep.secret).map_err(|_| "the ACP secret is not a valid header value")?;
     req.headers_mut().insert("X-Secret-Key", secret);
     let ws = match tokio::time::timeout(Duration::from_secs(10), connect_async(req)).await {
-        Err(_) => return Err(format!("{} {}", tr("Inget svar från goose på", "No answer from goose at"), ep.url)),
+        Err(_) => return Err(format!("{} {}", tr("No answer from goose at"), ep.url)),
         Ok(Err(WsError::Http(r))) if r.status().as_u16() == 401 => {
-            return Err(tr("goose godtog inte ACP-hemligheten (401). Kör system/install-agent.sh igen.",
-                          "goose refused the ACP secret (401). Run system/install-agent.sh again.").into());
+            return Err(tr("goose refused the ACP secret (401). Run system/install-agent.sh again.").into());
         }
         Ok(Err(e)) => {
-            return Err(format!("{} {} ({e}). {}", tr("Når inte goose på", "Cannot reach goose at"), ep.url,
-                               tr("Körs ai-goose.service?", "Is ai-goose.service running?")));
+            return Err(format!("{} {} ({e}). {}", tr("Cannot reach goose at"), ep.url,
+                               tr("Is ai-goose.service running?")));
         }
         Ok(Ok((ws, _))) => ws,
     };
-    let lost = |e: WsError| format!("{}: {e}", tr("Kontakten med goose bröts", "The connection to goose was lost"));
+    let lost = |e: WsError| format!("{}: {e}", tr("The connection to goose was lost"));
     let (mut sink, mut incoming) = ws.split();
     let mut conn = Conn::default();
     let mut first_session = true;
@@ -247,7 +261,7 @@ async fn talk(
             msg = incoming.next() => {
                 let raw = match msg {
                     None | Some(Ok(Ws::Close(_))) => {
-                        return Err(tr("goose stängde anslutningen", "goose closed the connection").into());
+                        return Err(tr("goose closed the connection").into());
                     }
                     Some(Err(e)) => return Err(lost(e)),
                     Some(Ok(Ws::Text(t))) => t,
@@ -256,14 +270,31 @@ async fn talk(
                 let Ok(msg) = serde_json::from_str::<Value>(raw.as_str()) else { continue };
                 match classify(&msg) {
                     Incoming::Response { id, result } => match (conn.pending.remove(&id), result) {
-                        (Some(Pending::Initialize), Ok(_)) => send.push(conn.new_session()),
+                        (Some(Pending::Initialize), Ok(result)) => {
+                            conn.loads = result.pointer("/agentCapabilities/loadSession") == Some(&Value::Bool(true));
+                            send.push(conn.open_session(memory.as_ref()));
+                        }
                         (Some(Pending::NewSession), Ok(result)) => {
                             let sid = result.get("sessionId").and_then(Value::as_str)
                                 .ok_or("goose sent no session id")?;
                             conn.session = Some(sid.to_string());
+                            memory.clone_from(&conn.session);
                             *opened = true;
-                            out(Event::SessionStarted { reconnected: reconnecting && first_session });
+                            out(Event::SessionStarted { reconnected: reconnecting && first_session, remembers: false });
                             first_session = false;
+                        }
+                        // All that was said has come again before this, and
+                        // been passed over: the panel has it already.
+                        (Some(Pending::LoadSession), Ok(_)) => {
+                            conn.session.clone_from(memory);
+                            *opened = true;
+                            out(Event::SessionStarted { reconnected: true, remembers: true });
+                            first_session = false;
+                        }
+                        // It may have been removed.
+                        (Some(Pending::LoadSession), Err(_)) => {
+                            *memory = None;
+                            send.push(conn.new_session());
                         }
                         (Some(Pending::Prompt), result) => {
                             conn.prompting = false;
@@ -299,9 +330,9 @@ async fn talk(
                 None => return Ok(()),
                 Some(Command::Prompt(prompt)) => match (&conn.session, conn.prompting) {
                     (None, _) => out(Event::PromptFailed(
-                        tr("samtalet är inte öppet än", "the session is not open yet").into())),
+                        tr("the session is not open yet").into())),
                     (Some(_), true) => out(Event::PromptFailed(
-                        tr("agenten svarar fortfarande", "the agent is still answering").into())),
+                        tr("the agent is still answering").into())),
                     (Some(sid), false) => {
                         let params = json!({"sessionId": sid, "prompt": [{"type": "text", "text": prompt}]});
                         send.push(conn.request(Pending::Prompt, "session/prompt", params));
@@ -312,12 +343,16 @@ async fn talk(
                 Some(Command::Answer { request_id, option_id }) => send.push(answer(request_id, option_id)),
                 Some(Command::NewSession) => {
                     send.extend(conn.cancel());
-                    // The cancelled answer's end is not the new session's business.
-                    conn.pending.retain(|_, p| !matches!(p, Pending::Prompt));
+                    *memory = None;
+                    // Nor is the cancelled answer's end, or a session that was
+                    // about to open, the new one's business.
+                    conn.pending.retain(|_, p| matches!(p, Pending::Initialize));
                     conn.prompting = false;
                     conn.session = None;
                     conn.tools.clear();
-                    send.push(conn.new_session());
+                    if conn.pending.is_empty() {
+                        send.push(conn.new_session());
+                    }
                 }
             },
         }
@@ -410,7 +445,7 @@ fn permission(request_id: Value, params: &Value, tools: &HashMap<String, String>
     };
     PermissionRequest {
         request_id,
-        title,
+        title: shown(&title),
         arguments,
         allow_once: option("allow_once"),
         allow_always: option("allow_always"),
@@ -418,11 +453,31 @@ fn permission(request_id: Value, params: &Value, tools: &HashMap<String, String>
     }
 }
 
+/// What the user says yes or no to: its beginning and its end, and how much
+/// there is between them that is not shown.
 fn short(text: &str) -> String {
-    match text.char_indices().nth(MAX_ARGS_SHOWN) {
-        Some((i, _)) => format!("{} …", &text[..i]),
-        None => text.to_string(),
+    let text = shown(text);
+    let n = text.chars().count();
+    if n <= MAX_ARGS_SHOWN {
+        return text;
     }
+    let at = |i: usize| text.char_indices().nth(i).map_or(text.len(), |(i, _)| i);
+    let left_out = fill("[… {n} characters are not shown …]", &[("n", &(n - MAX_ARGS_SHOWN))]);
+    format!("{}\n\n{left_out}\n\n{}", &text[..at(MAX_ARGS_SHOWN / 2)], &text[at(n - MAX_ARGS_SHOWN / 2)..])
+}
+
+/// Characters that hide, or that make the text look like something else, as
+/// their numbers.
+fn shown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if invisible(c) || c.is_control() && !matches!(c, '\n' | '\t') {
+            out.push_str(&format!("<U+{:04X}>", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn answer(request_id: Value, option_id: Option<String>) -> Value {
@@ -510,9 +565,17 @@ mod tests {
 
     #[test]
     fn long_arguments_are_cut() {
-        let cut = short(&"å".repeat(700));
-        assert!(cut.ends_with(" …"));
-        assert_eq!(cut.chars().count(), MAX_ARGS_SHOWN + 2);
+        let long = format!("ls {}; rm -rf ~", "å".repeat(MAX_ARGS_SHOWN));
+        let cut = short(&long);
+        assert!(cut.starts_with("ls å") && cut.contains("å; rm -rf ~") && cut.contains(" 13 "), "{}", &cut[cut.len() - 40..]);
+        assert_eq!(short("a\tb\nc"), "a\tb\nc");
+    }
+
+    #[test]
+    fn nothing_hides_in_what_is_asked() {
+        assert_eq!(short("ls \u{202e}txt.exe\u{200b}\x1b[8m"), "ls <U+202E>txt.exe<U+200B><U+001B>[8m");
+        let p = permission(json!(1), &json!({"toolCall": {"title": "read\u{202e}daer"}}), &HashMap::new());
+        assert_eq!(p.title, "read<U+202E>daer");
     }
 
     #[test]

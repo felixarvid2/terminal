@@ -7,11 +7,13 @@
 
 It answers with a fixed text, and asks for approval when the question
 contains "starta om" or "restart". What it was sent is printed (or logged).
+With --state FILE it remembers its sessions when it is started again.
 """
 
 import argparse
 import asyncio
 import json
+import pathlib
 import sys
 
 import websockets
@@ -42,9 +44,10 @@ rm -rf ~/finns
 
 
 class Session:
-    def __init__(self, ws, log):
-        self.ws, self.log = ws, log
-        self.sessions = 0
+    def __init__(self, ws, log, state):
+        self.ws, self.log, self.state = ws, log, state
+        # What has been said in each session.
+        self.sessions = json.loads(state.read_text()) if state and state.exists() else {}
         self.cancelled = asyncio.Event()
         self.answers = {}
 
@@ -54,7 +57,13 @@ class Session:
     async def update(self, sid, **update):
         await self.send(method="session/update", params={"sessionId": sid, "update": update})
 
+    def remember(self, sid, who, text):
+        self.sessions[sid].append([who, text])
+        if self.state:
+            self.state.write_text(json.dumps(self.sessions))
+
     async def say(self, sid, text):
+        self.remember(sid, "agent", text)
         for i in range(0, len(text), 12):
             if self.cancelled.is_set():
                 return
@@ -77,7 +86,8 @@ class Session:
         return outcome.get("optionId") in ("once", "always")
 
     async def prompt(self, rid, sid, text):
-        print("prompt:", text, file=self.log, flush=True)
+        print(f"prompt in {sid}, {len(self.sessions[sid])} before:", text, file=self.log, flush=True)
+        self.remember(sid, "user", text)
         self.cancelled.clear()
         await asyncio.sleep(0.6)
         await self.update(sid, sessionUpdate="tool_call", toolCallId="t1", title="filesystem: read file", status="pending")
@@ -100,10 +110,21 @@ class Session:
             msg = json.loads(raw)
             method, rid, params = msg.get("method"), msg.get("id"), msg.get("params", {})
             if method == "initialize":
-                await self.send(id=rid, result={"protocolVersion": 1, "agentCapabilities": {}})
+                await self.send(id=rid, result={"protocolVersion": 1, "agentCapabilities": {"loadSession": bool(self.state)}})
             elif method == "session/new":
-                self.sessions += 1
-                await self.send(id=rid, result={"sessionId": f"s{self.sessions}"})
+                sid = f"s{len(self.sessions) + 1}"
+                self.sessions[sid] = []
+                await self.send(id=rid, result={"sessionId": sid})
+            elif method == "session/load":
+                sid = params["sessionId"]
+                print("load:", sid, file=self.log, flush=True)
+                if sid not in self.sessions:
+                    await self.send(id=rid, error={"code": -32602, "message": "no such session"})
+                    continue
+                # All of it again, as the protocol says.
+                for who, text in self.sessions[sid]:
+                    await self.update(sid, sessionUpdate=f"{who}_message_chunk", content={"type": "text", "text": text})
+                await self.send(id=rid, result=None)
             elif method == "session/prompt":
                 text = "".join(p.get("text", "") for p in params["prompt"])
                 asyncio.create_task(self.prompt(rid, params["sessionId"], text))
@@ -118,15 +139,16 @@ async def main():
     args.add_argument("--port", type=int, default=3284)
     args.add_argument("--secret", default="test")
     args.add_argument("--log")
+    args.add_argument("--state", type=pathlib.Path)
     args = args.parse_args()
-    log = open(args.log, "w", encoding="utf-8") if args.log else sys.stdout
+    log = open(args.log, "a", encoding="utf-8") if args.log else sys.stdout
 
     def check(connection, request):
         if request.path != "/acp" or request.headers.get("X-Secret-Key") != args.secret:
             return connection.respond(401, "Unauthorized\n")
         return None
 
-    async with websockets.serve(lambda ws: Session(ws, log).run(), "127.0.0.1", args.port, process_request=check):
+    async with websockets.serve(lambda ws: Session(ws, log, args.state).run(), "127.0.0.1", args.port, process_request=check):
         await asyncio.Future()
 
 

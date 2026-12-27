@@ -216,6 +216,7 @@ impl Grid {
     }
 
     /// Whether the row was different.
+    #[inline(never)]
     pub fn set(&mut self, row: usize, cells: &[Cell]) -> bool {
         let slot = self.slot(row);
         let old = &mut self.cells[slot * self.columns..][..self.columns];
@@ -454,7 +455,7 @@ impl Scene {
     }
 
     pub fn shadow(&mut self, r: Rect, radius: f32, reach: f32) {
-        let color = Rgba::new(0x000000).alpha(0.45);
+        let color = Rgba::new(0x000000).alpha(if crate::theme::now().dark { 0.45 } else { 0.2 });
         let down = reach / 4.0;
         self.push(Rect::new(r.x, r.y + down, r.w, r.h).inset(-reach, -reach), [0.0; 4], color, color, [radius, reach], 3);
     }

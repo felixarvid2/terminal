@@ -4,6 +4,7 @@
 
 use std::{
     borrow::Cow,
+    cell::RefCell,
     collections::VecDeque,
     fs::File,
     io::{self, ErrorKind, Read, Write},
@@ -20,18 +21,20 @@ use alacritty_terminal::{
     grid::Dimensions,
     index::{Column, Line, Point},
     sync::FairMutex,
-    term::{self, ClipboardType, Osc52, Term, cell::Flags},
+    term::{self, ClipboardType, Osc52, Term, TermMode, cell::Flags},
     tty::{self, ChildEvent, EventedPty, EventedReadWrite},
     vte::ansi::{CursorShape as VteShape, CursorStyle, Rgb},
 };
 use polling::{Event as PollEvent, Events, PollMode, Poller};
 
 use crate::{
-    agent::question::Finished,
+    agent::question::{Finished, Place},
     blocks,
     config::{self, CursorShape},
+    input,
     marks::{Capture, Mark},
-    stream::{Piece, Progress, Screen, Stream},
+    ssh::Call,
+    stream::{Piece, Progress, Screen, Stream, scheme},
     shell::{self, Launch},
     words::tr,
 };
@@ -51,6 +54,8 @@ pub enum SessionEvent {
     ColorRequest(usize, Arc<dyn Fn(Rgb) -> String + Send + Sync>),
     CommandStarted,
     CommandEnded(Finished),
+    /// To a server, or back.
+    Moved,
     Notify { title: Option<String>, body: String },
     Progress(Progress),
     /// The program ended. `stay`: with an error worth reading.
@@ -68,6 +73,8 @@ type Notify = Arc<dyn Fn(SessionEvent) + Send + Sync>;
 enum Msg {
     Write(Cow<'static, [u8]>),
     Resize(WindowSize),
+    /// The colours have changed.
+    Theme,
     Quit,
 }
 
@@ -82,8 +89,14 @@ struct Shared {
     just_drawn: Condvar,
     /// The program asked to be told whenever the size changes.
     tell_size: AtomicBool,
+    /// Or the colours (mode 2031).
+    tell_theme: AtomicBool,
+    light: AtomicBool,
     /// Nobody will see what is left.
     closing: AtomicBool,
+    away: Mutex<Option<Away>>,
+    /// What the user has started, if it is not private.
+    running: Mutex<Option<String>>,
 }
 
 /// What the program has written and the screen does not show yet. One thread
@@ -133,7 +146,11 @@ impl Shared {
             drawn: Mutex::new(Instant::now()),
             just_drawn: Condvar::new(),
             tell_size: AtomicBool::new(false),
+            tell_theme: AtomicBool::new(false),
+            light: AtomicBool::new(false),
             closing: AtomicBool::new(false),
+            away: Mutex::default(),
+            running: Mutex::default(),
         })
     }
 
@@ -221,12 +238,15 @@ pub struct Session {
     pub launch: Launch,
     /// The program has ended; the tab shows its last words.
     pub ended: bool,
+    /// The program that has the terminal, when that was looked up, and the
+    /// server if it is ssh.
+    server: RefCell<Option<(i32, Instant, Option<Call>)>>,
 }
 
 impl Session {
     pub fn start(
         config: &config::Terminal,
-        launch: Launch,
+        mut launch: Launch,
         cwd: Option<PathBuf>,
         size: Size,
         cell: (u32, u32),
@@ -248,6 +268,9 @@ impl Session {
         let notify: Notify = Arc::new(notify);
         let proxy = Proxy { shared: shared.clone(), notify: notify.clone() };
         let term = Arc::new(FairMutex::new(Screen::new(Term::new(options_for(config), &size, proxy), config.scrollback)));
+        // Each line as if it had been typed. A tab would be a question.
+        let first = launch.first.take().map(|f| input::paste(&f.replace('\t', " "), TermMode::NONE)).filter(|f| !f.is_empty());
+        let mut first = first.map(|f| [f, b"\r".to_vec()].concat());
         let session = Self {
             term: term.clone(),
             size,
@@ -257,7 +280,11 @@ impl Session {
             child: pty.child().id() as i32,
             launch: launch.clone(),
             ended: false,
+            server: RefCell::new(None),
         };
+        if !launch.tells() {
+            first.take().into_iter().for_each(|f| session.write(f));
+        }
         let worker = Worker {
             term,
             shared,
@@ -266,7 +293,10 @@ impl Session {
             shell: launch.shell,
             stream: Stream::new(),
             prompt_end: None,
+            first,
             running: None,
+            name: launch.name().to_string(),
+            outer: None,
         };
         std::thread::Builder::new().name("pty".into()).spawn(move || worker.run(pty))?;
         Ok(session)
@@ -275,6 +305,12 @@ impl Session {
     /// The settings have changed.
     pub fn set_options(&self, config: &config::Terminal) {
         self.term.lock().set_options(options_for(config), config.scrollback);
+    }
+
+    pub fn set_light(&self, light: bool) {
+        if self.shared.light.swap(light, Ordering::Relaxed) != light {
+            self.shared.send(Msg::Theme);
+        }
     }
 
     pub fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
@@ -324,6 +360,56 @@ impl Session {
         Some(name.trim().to_string())
     }
 
+    /// The server that ssh shows a shell on. Asked for in every picture, so
+    /// it is remembered; for long only when it cannot become something else.
+    pub fn server(&self) -> Option<Call> {
+        if self.ended {
+            return None;
+        }
+        let pid = self.foreground();
+        let mut known = self.server.borrow_mut();
+        if let Some((of, when, call)) = &*known
+            && *of == pid
+            && (call.is_some() || self.launch.shell && pid == self.child || when.elapsed() < Duration::from_millis(200))
+        {
+            return call.clone();
+        }
+        let call = Call::of(pid);
+        *known = Some((pid, Instant::now(), call.clone()));
+        call
+    }
+
+    /// How to start again what runs here now. None: only a shell.
+    pub fn command(&self) -> Option<String> {
+        if self.ended {
+            return None;
+        }
+        if let Some(call) = self.server() {
+            return Some(shell::line(["ssh".into()].into_iter().chain(call.again())));
+        }
+        if !self.launch.shell {
+            return Some(shell::line([&self.launch.program].into_iter().chain(&self.launch.args)));
+        }
+        self.shared.running.lock().unwrap().clone()
+    }
+
+    /// Where a command would run now.
+    pub fn place(&self) -> Place {
+        let Some(call) = self.server() else {
+            return Place { shell: self.launch.name().to_string(), cwd: self.cwd().map(|c| shell::tilde(&c)), server: None };
+        };
+        let server = Some(call.name().to_string());
+        match &*self.shared.away.lock().unwrap() {
+            Some(a) => Place { server, ..a.place() },
+            None => Place { server, ..Default::default() },
+        }
+    }
+
+    /// A shell on a server that tells what runs in it.
+    pub fn away(&self) -> bool {
+        self.server().is_some() && self.shared.away.lock().unwrap().is_some()
+    }
+
     pub fn cwd(&self) -> Option<PathBuf> {
         cwd(self.foreground()).or_else(|| cwd(self.child))
     }
@@ -340,10 +426,26 @@ fn cwd(pid: i32) -> Option<PathBuf> {
     std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
 }
 
+/// The shell on a server, when it tells about itself.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Away {
+    pub server: String,
+    pub shell: String,
+    pub directory: Option<String>,
+}
+
+impl Away {
+    fn place(&self) -> Place {
+        Place { shell: self.shell.clone(), cwd: self.directory.clone(), server: Some(self.server.clone()) }
+    }
+}
+
 struct Running {
     command: Option<String>,
     private: bool,
     full_screen: bool,
+    /// It has been a shell on a server, whose last command's status ssh has.
+    visited: bool,
     capture: Capture,
 }
 
@@ -356,7 +458,13 @@ pub(crate) struct Worker {
     stream: Stream,
     /// The column where the command line starts.
     prompt_end: Option<Column>,
+    /// To be typed at the first prompt.
+    first: Option<Vec<u8>>,
     running: Option<Running>,
+    /// The shell, when it is this computer's.
+    name: String,
+    /// The command that led to the server (ssh), while a shell there runs its own.
+    outer: Option<Running>,
 }
 
 impl Worker {
@@ -382,7 +490,7 @@ impl Worker {
 
     fn run(self, mut pty: tty::Pty) {
         let started = Instant::now();
-        let (shared, notify, shell) = (self.shared.clone(), self.notify.clone(), self.shell);
+        let (shared, notify, shell, ssh) = (self.shared.clone(), self.notify.clone(), self.shell, self.name == "ssh");
         let pipe = Arc::new(Pipe::default());
         let other_end = pipe.clone();
         let screen = std::thread::Builder::new().name("screen".into()).spawn(move || self.carry_out(&other_end));
@@ -418,6 +526,11 @@ impl Worker {
                         pty.on_resize(size);
                         if shared.tell_size.load(Ordering::Relaxed) {
                             unwritten.extend(size_report(size).bytes());
+                        }
+                    }
+                    Msg::Theme => {
+                        if shared.tell_theme.load(Ordering::Relaxed) {
+                            unwritten.extend(scheme(shared.light.load(Ordering::Relaxed)).as_bytes());
                         }
                     }
                     Msg::Quit => {
@@ -480,13 +593,14 @@ impl Worker {
             }
         };
         let _ = pty.deregister(&shared.poller);
-        let failed = status.is_none_or(|s| !s.success());
+        // ssh ends as the shell on the server did, but for its own mistakes.
+        let failed = status.is_none_or(|s| if ssh { s.code() == Some(255) } else { !s.success() });
         let stay = failed && (!shell || started.elapsed() < Duration::from_secs(1));
         finish(stay.then(|| {
             let how = status.map(|s| s.to_string()).unwrap_or_default();
             format!("\r\n\x1b[0;2m[{} ({how}). {}]\x1b[0m\x1b[?25l",
-                    tr("Programmet avslutades", "The program ended"),
-                    tr("Tryck Enter för att stänga", "Press Enter to close"))
+                    tr("The program ended"),
+                    tr("Press Enter to close"))
         }));
         notify(SessionEvent::Exited { stay });
     }
@@ -518,7 +632,10 @@ impl Worker {
             shell: true,
             stream: Stream::new(),
             prompt_end: None,
+            first: None,
             running: None,
+            name: String::new(),
+            outer: None,
         }
     }
 
@@ -554,8 +671,9 @@ impl Worker {
     }
 
     fn turn(&mut self, bytes: &[u8]) -> usize {
+        self.stream.light = self.shared.light.load(Ordering::Relaxed);
         let mut screen = self.term.lock();
-        let (running, prompt_end) = (&mut self.running, &mut self.prompt_end);
+        let (running, prompt_end, first, outer) = (&mut self.running, &mut self.prompt_end, &mut self.first, &mut self.outer);
         let used = self.stream.feed(&mut screen, bytes, |screen, piece| match piece {
             Piece::Bytes(b) => {
                 if let Some(r) = running {
@@ -568,6 +686,10 @@ impl Worker {
                 let line = screen.id(cursor.line);
                 // Marks on the other screen say nothing about this one.
                 let here = screen.counts();
+                // fish does not tell where the prompt ends.
+                if matches!(mark, Mark::PromptEnd) || matches!(mark, Mark::PromptStart) && self.name == "fish" {
+                    first.take().into_iter().for_each(|f| self.shared.send(Msg::Write(f.into())));
+                }
                 match mark {
                     Mark::PromptStart if here => {
                         let oldest = screen.id(screen.topmost_line());
@@ -590,23 +712,54 @@ impl Worker {
                         if here {
                             screen.blocks.output_starts(line);
                         }
-                        *running = Some(Running { command, private, full_screen: false, capture: Capture::default() });
+                        self.shared.running.lock().unwrap().clone_from(&command);
+                        *running = Some(Running { command, private, full_screen: false, visited: false, capture: Capture::default() });
                         (self.notify)(SessionEvent::CommandStarted);
                     }
                     Mark::CommandEnd { status } => {
                         if let Some(r) = running.take() {
+                            *self.shared.running.lock().unwrap() = None;
+                            // Of ssh itself it is only this one.
+                            let status = status.filter(|s| !r.visited || *s == 255);
                             if here {
                                 // A last line without an end is output too.
                                 screen.blocks.ends(line + u64::from(cursor.column > 0), status);
                             }
                             (self.notify)(SessionEvent::CommandEnded(Finished {
+                                id: 0,
                                 command: r.command,
                                 status,
                                 output: r.capture.text(),
-                                cwd: cwd(self.child).map(|d| shell::tilde(&d)),
+                                place: match &*self.shared.away.lock().unwrap() {
+                                    Some(a) => a.place(),
+                                    None => Place { shell: self.name.clone(), cwd: cwd(self.child).map(|d| shell::tilde(&d)), server: None },
+                                },
                                 full_screen: r.full_screen,
                                 private: r.private,
                             }));
+                        }
+                    }
+                    Mark::Server { server, shell } => {
+                        let mut away = self.shared.away.lock().unwrap();
+                        if away.is_none() {
+                            *outer = running.take();
+                        }
+                        *away = Some(Away { server, shell, directory: None });
+                        (self.notify)(SessionEvent::Moved);
+                    }
+                    Mark::Directory(d) => {
+                        if let Some(a) = &mut *self.shared.away.lock().unwrap() {
+                            a.directory = Some(d);
+                        }
+                    }
+                    Mark::Home => {
+                        if self.shared.away.lock().unwrap().take().is_some() {
+                            if here {
+                                // `exit`, or what ran when the connection was lost.
+                                screen.blocks.ends(line + u64::from(cursor.column > 0), None);
+                            }
+                            *running = outer.take().map(|r| Running { visited: true, capture: Capture::default(), ..r });
+                            (self.notify)(SessionEvent::Moved);
                         }
                     }
                     Mark::PromptStart | Mark::CommandStart { .. } => {}
@@ -629,6 +782,7 @@ impl Worker {
         });
         screen.held = self.stream.sync.is_some();
         self.shared.tell_size.store(self.stream.tell_size, Ordering::Relaxed);
+        self.shared.tell_theme.store(self.stream.tell_theme, Ordering::Relaxed);
         used
     }
 }
@@ -719,13 +873,17 @@ mod tests {
     /// A shell with an empty home, so that the tests do not depend on (or
     /// touch) the history and settings of whoever runs them.
     fn shell(name: &str, rc: (&str, &str)) -> Option<(Tab, PathBuf)> {
+        shell_with(name, rc, None)
+    }
+
+    fn shell_with(name: &str, rc: (&str, &str), first: Option<&str>) -> Option<(Tab, PathBuf)> {
         let program = ["/usr/bin", "/bin", "/usr/local/bin"].iter().map(|d| format!("{d}/{name}")).find(|p| std::path::Path::new(p).exists())?;
         let home = std::env::temp_dir().join(format!("ait-test-{name}-{}-{:?}", std::process::id(), std::thread::current().id()));
         let rc_path = home.join(rc.0);
         std::fs::create_dir_all(rc_path.parent().unwrap()).unwrap();
         std::fs::write(rc_path, rc.1).unwrap();
         // Other tests may write the scripts at the same time; that is the point of the rename.
-        let mut launch = Launch::shell(&[program], true);
+        let mut launch = Launch::shell(&[program], true).with_first(first.map(Into::into));
         launch.env.extend([("HOME".into(), home.display().to_string()), ("XDG_CONFIG_HOME".into(), home.join(".config").display().to_string()),
                            ("XDG_DATA_HOME".into(), home.display().to_string()), ("HISTFILE".into(), home.join("hist").display().to_string())]);
         Some((Tab::new(launch), home))
@@ -742,7 +900,7 @@ mod tests {
         let f = tab.run("ls /finns-inte");
         assert_eq!(command_and_status(&f), (Some("ls /finns-inte"), Some(2)));
         assert!(f.output.contains("/finns-inte") && !f.output.contains("test>"), "{}", f.output);
-        assert_eq!(f.cwd.as_deref(), Some("/tmp"));
+        assert_eq!(f.place, Place { shell: "bash".into(), cwd: Some("/tmp".into()), server: None });
         assert!(f.failed());
         // The same again: no new history entry, but it is known all the same.
         let f = tab.run("ls /finns-inte");
@@ -770,6 +928,93 @@ mod tests {
     }
 
     #[test]
+    fn what_is_typed_first() {
+        // dash has no marks: it is typed before there is a prompt.
+        for (name, rc) in [("bash", ".bashrc"), ("zsh", ".zshrc"), ("fish", ".config/fish/config.fish"), ("dash", ".x")] {
+            let command = "echo one\necho \t'tw\x1b[Ao' && sleep 60";
+            let Some((tab, home)) = shell_with(name, (rc, ""), Some(command)) else { continue };
+            assert_eq!(tab.session.launch.first, None, "{name}: not once more when it is opened again");
+            let end = Instant::now() + Duration::from_secs(9);
+            let busy = || tab.session.busy().as_deref() == Some("sleep");
+            while !(busy() && (name == "dash" || tab.session.command().is_some_and(|c| c.contains("sleep")))) {
+                assert!(Instant::now() < end, "{name}:\n{}", tab.screen());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            // What is running, as it was typed. Not when nobody has told.
+            let runs = tab.session.command();
+            assert_eq!(runs.as_deref(), (name != "dash").then_some("echo  'tw[Ao' && sleep 60"), "{name}");
+            assert_eq!(tab.screen().matches("sleep 60").count(), 1, "{name}:\n{}", tab.screen());
+            assert!(tab.screen().matches("one").count() == 2 && tab.screen().matches("tw[Ao").count() == 2, "{name}:\n{}", tab.screen());
+            if name != "dash" {
+                tab.session.write(&b"\x03"[..]);
+                while tab.session.command().is_some() {
+                    assert!(Instant::now() < end, "{name}: it has ended");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            drop(tab);
+            let _ = std::fs::remove_dir_all(home);
+        }
+    }
+
+    /// Everything but ssh itself: the command that it takes to the server,
+    /// in the hands of the shell there.
+    #[test]
+    fn a_shell_on_a_server_tells_too() {
+        for (name, rc) in [("bash", ".bash_profile"), ("zsh", ".zshrc"), ("fish", ".config/fish/config.fish")] {
+            let rc_text = if name == "fish" { "set -g fish_greeting\nfunction hej; echo hej; end\n" } else { "PS1='there> '\nhej() { echo hej; }\n" };
+            let Some((there, home_there)) = shell(name, (rc, rc_text)) else { continue };
+            drop(there);
+            let Some((_, home)) = shell("bash", (".bashrc", "PS1='here> '\n")) else { return };
+            let program = ["/usr/bin", "/bin"].iter().map(|d| format!("{d}/{name}")).find(|p| std::path::Path::new(p).exists()).unwrap();
+            let there = crate::ssh::command("felix@web1", Some("/usr"));
+            let script = format!(
+                "#!/bin/sh\ncat > '{0}/command' <<'END'\n{there}\nEND\nexec env -u AIT_SSH -u ZDOTDIR HOME='{0}' XDG_CONFIG_HOME='{0}/.config' SHELL={program} TMPDIR='{0}' sh -c \"$(cat '{0}/command')\"\n",
+                home_there.display()
+            );
+            let ours = home.join("ait");
+            std::fs::write(&ours, script).unwrap();
+            std::fs::set_permissions(&ours, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            std::fs::create_dir_all(home.join("bin")).unwrap();
+            std::fs::copy("/bin/true", home.join("bin/ssh")).unwrap();
+            let mut launch = Launch::shell(&["/bin/bash".into()], true);
+            launch.env.extend([
+                ("HOME".into(), home.display().to_string()),
+                ("AIT_SSH".into(), ours.display().to_string()),
+                ("PATH".into(), format!("{}:/usr/bin:/bin", home.join("bin").display())),
+            ]);
+            let tab = Tab::new(launch);
+            tab.session.write(&b"ssh felix@web1\r"[..]);
+            tab.wait("shell there", |e| matches!(e, SessionEvent::Moved).then_some(()));
+            let f = tab.run("ls /finns-inte");
+            assert_eq!(command_and_status(&f), (Some("ls /finns-inte"), Some(2)), "{name}");
+            assert!(f.output.contains("/finns-inte") && f.failed(), "{name}: {}", f.output);
+            assert_eq!(f.place, Place { shell: name.into(), cwd: Some("/usr".into()), server: Some("felix@web1".into()) });
+            assert_eq!(tab.run("hej").output.lines().last(), Some("hej"), "{name}");
+            tab.run("cd '/tmp'");
+            assert_eq!(tab.run("true").place.cwd.as_deref(), Some("/tmp"), "{name}");
+            // Nothing is left there.
+            let left: Vec<_> = std::fs::read_dir(&home_there).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).filter(|n| n.starts_with("tmp")).collect();
+            assert!(left.is_empty(), "{name}: {left:?}");
+            // The status of the last command there is not ssh's.
+            tab.session.write(&b"false\r"[..]);
+            tab.wait("false", |e| matches!(e, SessionEvent::CommandEnded(_)).then_some(()));
+            tab.session.write(&b"exit 3\r"[..]);
+            // fish tells that `exit` has ended too.
+            let f = tab.wait("end of ssh", |e| match e {
+                SessionEvent::CommandEnded(f) if f.place.server.is_none() => Some(f),
+                _ => None,
+            });
+            assert_eq!((command_and_status(&f), f.place.server.as_deref()), ((Some("ssh felix@web1"), None), None), "{name}");
+            assert!(!f.output.contains("finns-inte"), "{name}: {}", f.output);
+            assert_eq!(command_and_status(&tab.run("(exit 7)")), (Some("(exit 7)"), Some(7)), "{name}");
+            drop(tab);
+            let _ = std::fs::remove_dir_all(home);
+            let _ = std::fs::remove_dir_all(home_there);
+        }
+    }
+
+    #[test]
     fn zsh_tells_what_failed() {
         let Some((tab, home)) = shell("zsh", (".zshrc", "PS1='test> '\nsetopt hist_ignore_space\nhej() { echo hej }\n")) else { return };
         let f = tab.run("ls /finns-inte");
@@ -792,6 +1037,24 @@ mod tests {
         assert!(tab.run("hej").output.contains("hej"));
         drop(tab);
         // Not always possible: the shell may be writing its history there.
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn programs_are_told_of_a_new_theme() {
+        let Some((tab, home)) = shell("bash", (".bashrc", "PS1='test> '\n")) else { return };
+        // Asks, and then waits for the change.
+        tab.session.write(&b"stty -echo; read -rs -t 9 -d n -p $'\\e[?996n\\e[?2031h' a; echo klar; read -rs -t 9 -d n b; echo \"${a:3} ${b:3}\"; stty echo\r"[..]);
+        let mut turned = false;
+        let f = tab.wait("end", |e| {
+            if !turned && tab.screen().lines().any(|l| l == "klar") {
+                turned = true;
+                tab.session.set_light(true);
+            }
+            match e { SessionEvent::CommandEnded(f) => Some(f), _ => None }
+        });
+        assert_eq!(f.output.lines().last(), Some("997;1 997;2"));
+        drop(tab);
         let _ = std::fs::remove_dir_all(home);
     }
 

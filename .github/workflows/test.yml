@@ -34,9 +34,29 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends xvfb xdotool xclip imagemagick weston wl-clipboard \
+            dbus-daemon python3-dbus python3-gi at-spi2-core gir1.2-atspi-2.0 fonts-firacode \
             mesa-vulkan-drivers libgl1-mesa-dri libegl1 libvulkan1 libwayland-egl1 libxkbcommon-x11-0 libxcursor1 libxi6 libx11-xcb1
-          python3 tests/window.py target/debug/ai-terminal
+          PATH="/tmp/venv/bin:$PATH" python3 tests/window.py target/debug/ai-terminal
       - name: Desktop file
         run: |
           sudo apt-get install -qy desktop-file-utils
           desktop-file-validate packaging/*.desktop
+
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal
+          rustup default 1.97.1
+      - name: Tests
+        run: cargo test --locked
+      - name: Package
+        run: |
+          packaging/deb.sh
+          sudo apt-get update -q
+          sudo apt-get install -qy ./target/deb/ai-terminal_*_arm64.deb
+          ai-terminal --version

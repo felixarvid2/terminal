@@ -13,6 +13,10 @@ if [[ $- == *i* && -z ${__ait_loaded-} ]] && ((BASH_VERSINFO[0] * 100 + BASH_VER
 
     __ait_precmd() {
         printf '\e]133;D;%s\a' "$?"
+        if [[ -n ${__ait_away-} ]]; then
+            local directory=${PWD//%/%25}
+            printf '\e]133;ait-dir;%s\a' "${directory//;/%3B}"
+        fi
         # \! and HISTCMD count differently in different versions of bash.
         __ait_last=$(HISTTIMEFORMAT='' builtin history 1)
     }
@@ -52,5 +56,17 @@ if [[ $- == *i* && -z ${__ait_loaded-} ]] && ((BASH_VERSINFO[0] * 100 + BASH_VER
         PROMPT_COMMAND="__ait_precmd${PROMPT_COMMAND:+
 $PROMPT_COMMAND}
 __ait_mark_prompt"
+    fi
+    # With ssh_integration = true: see src/ssh.rs. Your own ssh goes before.
+    if [[ -x ${AIT_SSH-} && $(type -t ssh) == file ]]; then
+        function ssh {
+            if [[ -t 0 && -t 1 && -x $AIT_SSH ]]; then
+                "$AIT_SSH" --ssh "$@"
+                local status_=$?
+                printf '\e]133;ait-home\a'
+                return "$status_"
+            fi
+            command ssh "$@"
+        }
     fi
 fi

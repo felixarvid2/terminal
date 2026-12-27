@@ -30,6 +30,8 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::stream::Screen;
 
+mod film;
+
 /// The longest side of a picture, in pixels, the bytes of one, and those of
 /// all pictures in a terminal. The oldest ones go first.
 const LONGEST: u32 = 10_000;
@@ -219,27 +221,36 @@ pub fn is_sixel(text: &[u8]) -> bool {
 pub struct Ready {
     keys: Keys,
     picture: Result<Picture, Error>,
+    /// Of a film.
+    frame: Result<Pixels, Error>,
     sixel: bool,
 }
 
+/// The width, the height and RGBA, multiplied with their alpha.
+type Pixels = (u32, u32, Vec<u8>);
+
 impl Request {
     pub fn refuse(self) -> Ready {
-        Ready { keys: self.keys, picture: Err("EBUSY:too many pictures at once"), sixel: self.sixel }
+        const BUSY: Error = "EBUSY:too many pictures at once";
+        Ready { keys: self.keys, picture: Err(BUSY), frame: Err(BUSY), sixel: self.sixel }
     }
 
     pub fn unpack(self) -> Ready {
         let keys = self.keys;
+        if keys.letter(b'a', b't') == b'f' && !self.sixel {
+            return Ready { picture: Err(""), frame: self.data.and_then(|data| unpack(&keys, data)), keys, sixel: false };
+        }
         let picture = match self.data {
             Err(e) => Err(e),
             Ok(data) if self.sixel => sixel(&data),
-            Ok(data) if matches!(keys.letter(b'a', b't'), b't' | b'T' | b'q') && keys.get(b'e') == 0 => unpack(&keys, data),
+            Ok(data) if matches!(keys.letter(b'a', b't'), b't' | b'T' | b'q') && keys.get(b'e') == 0 => unpack(&keys, data).map(|(w, h, pixels)| Picture::new(w, h, pixels)),
             Ok(_) => Err(""),
         };
-        Ready { keys, picture, sixel: self.sixel }
+        Ready { keys, picture, frame: Err(""), sixel: self.sixel }
     }
 }
 
-fn unpack(keys: &Keys, data: Vec<u8>) -> Result<Picture, Error> {
+fn unpack(keys: &Keys, data: Vec<u8>) -> Result<Pixels, Error> {
     if keys.letter(b't', b'd') != b'd' {
         // The same answer whatever there is.
         return Err("EBADF:send the picture in the text");
@@ -264,7 +275,7 @@ fn unpack(keys: &Keys, data: Vec<u8>) -> Result<Picture, Error> {
         }
         _ => return Err("EINVAL:unknown format"),
     };
-    Ok(Picture::new(w, h, pixels))
+    Ok((w, h, pixels))
 }
 
 fn fits(w: usize, h: usize) -> bool {
@@ -439,7 +450,9 @@ struct Held {
     /// 0: nobody can ask for it again.
     id: u32,
     number: u32,
+    /// The frame that is seen, if it is a film.
     picture: Arc<Picture>,
+    film: Option<Box<film::Film>>,
 }
 
 /// A picture in its place.
@@ -602,21 +615,25 @@ impl Pictures {
         self.virtuals.drain(..many);
         let (keys, ids) = self.used();
         self.held.retain(|h| h.id != 0 || keys.contains(&h.picture.key));
-        let mut bytes: usize = self.held.iter().map(|h| h.picture.bytes()).sum();
+        let mut bytes: usize = self.held.iter().map(Held::bytes).sum();
         while self.held.len() > 1 && (self.held.len() > MOST || bytes > MOST_BYTES) {
             // Not the last one, which has just come.
             let old = &self.held[..self.held.len() - 1];
             let i = old.iter().position(|h| !keys.contains(&h.picture.key) && !ids.contains(&h.id)).unwrap_or(0);
             let gone = self.held.remove(i);
-            bytes -= gone.picture.bytes();
+            bytes -= gone.bytes();
             self.placed.iter_mut().for_each(|p| p.retain(|p| p.picture.key != gone.picture.key));
         }
         self.sixels = self.placed.iter().flatten().any(|p| p.sixel);
     }
 
-    fn find(&self, keys: &Keys) -> Option<&Held> {
+    fn position(&self, keys: &Keys) -> Option<usize> {
         let (id, number) = (keys.id(b'i'), keys.id(b'I'));
-        self.held.iter().rev().find(|h| if id != 0 { h.id == id } else { number != 0 && h.number == number })
+        self.held.iter().rposition(|h| if id != 0 { h.id == id } else { number != 0 && h.number == number })
+    }
+
+    fn find(&self, keys: &Keys) -> Option<&Held> {
+        self.position(keys).map(|i| &self.held[i])
     }
 
     /// Takes a new picture in, in place of the one with the same name.
@@ -632,7 +649,7 @@ impl Pictures {
                 id = self.chosen | 1 << 31;
             }
         }
-        self.held.push(Held { id, number, picture });
+        self.held.push(Held { id, number, picture, film: None });
         id
     }
 
@@ -706,7 +723,7 @@ impl<T: EventListener> Screen<T> {
     /// Does what a program has asked for. `cell`: the size of one, in pixels.
     /// Returns the answer to the program.
     pub fn picture(&mut self, ready: Ready, cell: (u16, u16)) -> Option<String> {
-        let Ready { keys, picture, sixel } = ready;
+        let Ready { keys, picture, frame, sixel } = ready;
         let cell = if cell.0 == 0 || cell.1 == 0 { (10.0, 20.0) } else { (f32::from(cell.0), f32::from(cell.1)) };
         self.pictures.cell_shape = cell.0 / cell.1;
         let action = keys.letter(b'a', b't');
@@ -750,7 +767,11 @@ impl<T: EventListener> Screen<T> {
                     self.delete(&keys);
                     Err("")
                 }
-                _ => Err("EINVAL:animations are not shown"),
+                b'f' => self.pictures.frame(&keys, frame?),
+                b'c' => self.pictures.compose(&keys),
+                // Nobody waits for more than what is wrong.
+                b'a' => self.pictures.control(&keys).and(Err("")),
+                _ => Err("EINVAL:unknown action"),
             }
         })();
         let (id, number, placement, quiet) = (keys.id(b'i'), keys.id(b'I'), keys.id(b'p'), keys.get(b'q'));
@@ -983,6 +1004,9 @@ impl<T: EventListener> Screen<T> {
 
     fn delete(&mut self, keys: &Keys) {
         let what = keys.letter(b'd', b'a');
+        if let b'f' | b'F' = what {
+            return self.pictures.delete_frame(keys, what == b'F');
+        }
         let other = self.alternate();
         let first = if other { 0 } else { self.id(Line(0)) as i64 };
         let cursor = self.grid().cursor.point;
@@ -1037,7 +1061,7 @@ impl<T: EventListener> Screen<T> {
 /// Which of the keys in a question about what we can do we know.
 fn features(keys: &Keys) -> String {
     let action = keys.letter(b'e', b' ');
-    if !matches!(action, b't' | b'T' | b'p' | b'd' | b'q') {
+    if !matches!(action, b't' | b'T' | b'p' | b'd' | b'q' | b'f' | b'a' | b'c') {
         return String::new();
     }
     let mut out = format!(",e={}", char::from(action));
@@ -1048,8 +1072,9 @@ fn features(keys: &Keys) -> String {
             (b't', l) => l == Some(b'd'),
             (b'o', l) => l == Some(b'z'),
             (b'U' | b'C', _) => *n == 1,
+            (b'Y' | b'v', _) if matches!(action, b'f' | b'a') => *n != 0,
             (b's' | b'v' | b'x' | b'y' | b'w' | b'h' | b'X' | b'Y' | b'c' | b'r' | b'z' | b'p', _) => *n != 0,
-            (b'd', Some(l)) => b"aicnpqrxyz".contains(&l.to_ascii_lowercase()),
+            (b'd', Some(l)) => b"aicfnpqrxyz".contains(&l.to_ascii_lowercase()),
             _ => false,
         };
         if known {
@@ -1071,6 +1096,8 @@ pub fn level(z: i32) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use alacritty_terminal::{event::VoidListener, index::Point};
 
     use super::*;
@@ -1116,6 +1143,19 @@ mod tests {
             self.screen.pictures.shown(self.screen.alternate(), top, self.size.1, [].into_iter()).into_iter().map(|s| (s.at, s.part)).collect()
         }
 
+        fn play(&mut self, now: Instant) -> Option<Instant> {
+            let top = self.screen.id(Line(-(self.screen.grid().display_offset() as i32)));
+            let other = self.screen.alternate();
+            self.screen.pictures.play(other, top, self.size.1, [].iter(), now)
+        }
+
+        /// The first two pixels of what is seen.
+        fn pixels(&self) -> [u8; 8] {
+            let top = self.screen.id(Line(-(self.screen.grid().display_offset() as i32)));
+            let all = self.screen.pictures.shown(self.screen.alternate(), top, self.size.1, [].into_iter());
+            all[0].picture.levels[0].pixels[..8].try_into().unwrap()
+        }
+
         fn cursor(&self) -> (i32, usize) {
             let Point { line, column } = self.screen.grid().cursor.point;
             (line.0, column.0)
@@ -1157,7 +1197,7 @@ mod tests {
         // How programs find out.
         assert_eq!(t.write("\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c"), "\x1b_Gi=31;OK\x1b\\\x1b[?62;4;22c");
         assert_eq!(t.write("\x1b_Ga=q,i=31,e=T,U=1,C=1,P=3\x1b\\"), "\x1b_Gi=31,e=T,U=1,C=1;OK\x1b\\");
-        assert_eq!(t.write("\x1b_Ga=q,i=31,e=f,r=1\x1b\\"), "\x1b_Gi=31;OK\x1b\\");
+        assert_eq!(t.write("\x1b_Ga=q,i=31,e=x,r=1\x1b\\"), "\x1b_Gi=31;OK\x1b\\");
         assert!(t.shown().is_empty());
         // Files are not looked at, whether they are there or not.
         for file in ["L2V0Yy9wYXNzd2Q=", "L25vc3VjaA=="] {
@@ -1302,7 +1342,7 @@ mod tests {
         e.set_color(png::ColorType::GrayscaleAlpha);
         e.write_header().unwrap().write_image_data(&[200, 128, 255, 255]).unwrap();
         let level = |keys: &str, data: &[u8]| {
-            unpack(&Keys::read(keys.as_bytes()).unwrap(), data.to_vec()).map(|p| (p.levels[0].pixels.clone(), p.levels.len()))
+            unpack(&Keys::read(keys.as_bytes()).unwrap(), data.to_vec()).map(|(w, h, pixels)| Picture::new(w, h, pixels)).map(|p| (p.levels[0].pixels.clone(), p.levels.len()))
         };
         let pixels = vec![100, 100, 100, 128, 255, 255, 255, 255];
         assert_eq!(level("f=100", &file), Ok((pixels.clone(), 2)));
@@ -1367,8 +1407,7 @@ mod tests {
     #[test]
     fn as_the_text() {
         use alacritty_terminal::{index::Column, vte::ansi::{Color, Rgb}};
-        for seed in 1..=600u64 {
-            let mut dice = crate::stream::tests::Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        crate::chance::rounds(600, |mut dice| {
             let (cols, rows) = (2 + dice.roll(20), 1 + dice.roll(9));
             let mut t = Tab::new(cols, rows);
             let (mut marks, mut count, mut log) = (0u32, 0, Vec::new());
@@ -1426,10 +1465,10 @@ mod tests {
                 for (id, line) in before {
                     // Rows that have been emptied may be anywhere.
                     let Some(there) = on.get(&line).and_then(|mark| now.get(mark)) else { continue };
-                    assert_eq!(after.iter().find(|p| p.0 == id).map(|p| p.1), Some(*there), "{seed}, {cols}x{rows}, {:?}", &log[log.len().saturating_sub(6)..]);
+                    assert_eq!(after.iter().find(|p| p.0 == id).map(|p| p.1), Some(*there), "{cols}x{rows}, {:?}", &log[log.len().saturating_sub(6)..]);
                 }
             }
-        }
+        });
     }
 
     #[test]
@@ -1554,19 +1593,112 @@ mod tests {
     }
 
     /// Whatever comes, nothing breaks.
+    /// 2 by 1 pixels, or as the keys say.
+    fn frame(keys: &str, pixels: &[u8]) -> String {
+        let data = base64::engine::general_purpose::STANDARD.encode(pixels);
+        let size = if keys.contains("s=") { "" } else { "s=2,v=1," };
+        format!("\x1b_G{size}{keys};{data}\x1b\\")
+    }
+
+    const R: [u8; 4] = [255, 0, 0, 255];
+    const G: [u8; 4] = [0, 255, 0, 255];
+    const B: [u8; 4] = [0, 0, 255, 255];
+    const NONE: [u8; 4] = [0; 4];
+
+    #[test]
+    fn films_move_while_they_are_seen() {
+        let mut t = Tab::new(20, 4);
+        assert_eq!(t.write(&frame("a=T,i=1,c=2,r=1", &[R, R].concat())), "\x1b_Gi=1;OK\x1b\\");
+        assert_eq!(t.write(&frame("a=f,i=1,z=50", &[G, G].concat())), "\x1b_Gi=1;OK\x1b\\");
+        assert_eq!(t.write(&frame("a=f,i=1", &[B, B].concat())), "\x1b_Gi=1;OK\x1b\\");
+        let start = Instant::now();
+        let ms = |n: u64| start + Duration::from_millis(n);
+        // It stands still until it is told to move.
+        assert_eq!((t.play(start), t.pixels()[..4].to_vec()), (None, R.to_vec()));
+        assert_eq!(t.write("\x1b_Ga=a,i=1,r=1,z=100\x1b\\\x1b_Ga=a,i=1,s=3\x1b\\"), "");
+        assert_eq!(t.play(start), Some(ms(100)));
+        assert_eq!(t.play(ms(99)), Some(ms(100)));
+        assert_eq!((t.play(ms(100)), t.pixels()[..4].to_vec()), (Some(ms(150)), G.to_vec()));
+        // Two at once, if it is late.
+        assert_eq!((t.play(ms(195)), t.pixels()[..4].to_vec()), (Some(ms(290)), R.to_vec()));
+        // Out of sight: nobody waits for it, and it goes on from there.
+        t.write("\r\n\n\n\n\n\n");
+        assert_eq!(t.play(ms(290)), None);
+        t.screen.scroll_display(alacritty_terminal::grid::Scroll::Delta(9));
+        assert_eq!((t.play(ms(60_000)), t.pixels()[..4].to_vec()), (Some(ms(60_050)), G.to_vec()));
+        // Still, and at another frame.
+        t.write("\x1b_Ga=a,i=1,s=1,c=3\x1b\\");
+        assert_eq!((t.play(ms(70_000)), t.pixels()[..4].to_vec()), (None, B.to_vec()));
+        // Once more from there, and once from the beginning.
+        t.write("\x1b_Ga=a,i=1,s=3,v=3\x1b\\");
+        let mut now = ms(70_000);
+        let mut seen = vec![t.pixels()[0..3].to_vec()];
+        while let Some(next) = t.play(now) {
+            now = next;
+            t.play(now);
+            seen.push(t.pixels()[0..3].to_vec());
+        }
+        assert_eq!(seen, [&B[..3], &R[..3], &G[..3], &B[..3]]);
+        // It waits for more, and shows them at once.
+        t.write("\x1b_Ga=a,i=1,s=2\x1b\\");
+        assert_eq!(t.play(ms(80_000)), None);
+        t.write(&frame("a=f,i=1", &[G, R].concat()));
+        t.play(ms(90_000));
+        assert_eq!(t.pixels(), [G, R].concat()[..]);
+        // The picture goes, and the film with it.
+        t.write("\x1b_Ga=d,d=I,i=1\x1b\\");
+        assert!(t.shown().is_empty() && t.screen.pictures.held.is_empty());
+    }
+
+    #[test]
+    fn frames_from_other_frames() {
+        let mut t = Tab::new(20, 4);
+        let look = |t: &mut Tab, n: usize| {
+            t.write(&format!("\x1b_Ga=a,i=1,c={n}\x1b\\"));
+            t.pixels()
+        };
+        t.write(&frame("a=T,i=1", &[R, G].concat()));
+        // On the first one, on nothing, and on a colour.
+        t.write(&frame("a=f,i=1,c=1,s=1,v=1,x=1", &B));
+        t.write(&frame("a=f,i=1,s=1,v=1,x=1", &B));
+        t.write(&frame("a=f,i=1,s=1,v=1,Y=16711935", &B));
+        assert_eq!(look(&mut t, 2), [R, B].concat()[..]);
+        assert_eq!(look(&mut t, 3), [NONE, B].concat()[..]);
+        assert_eq!(look(&mut t, 4), [B, G].concat()[..]);
+        // Half of it can be seen through, or takes the place of what is there.
+        let half = [255, 255, 255, 128];
+        t.write(&frame("a=f,i=1,r=4,s=1,v=1", &half));
+        assert_eq!(look(&mut t, 4)[..4], [128, 128, 255, 255]);
+        t.write(&frame("a=f,i=1,r=4,s=1,v=1,X=1", &half));
+        assert_eq!(look(&mut t, 4)[..4], [128, 128, 128, 128]);
+        // From one to another, in another place.
+        assert_eq!(t.write("\x1b_Ga=c,i=1,r=1,c=3,w=1,h=1,X=1\x1b\\"), "\x1b_Gi=1;OK\x1b\\");
+        assert_eq!(look(&mut t, 3), [G, B].concat()[..]);
+        for wrong in ["r=9,c=1", "r=1,c=1", "r=1,c=2,w=2,X=1", "c=1"] {
+            let said = t.write(&format!("\x1b_Ga=c,i=1,{wrong}\x1b\\"));
+            assert!(said.contains(";E"), "{wrong}: {said:?}");
+        }
+        assert!(t.write(&frame("a=f,i=1,x=1", &[B, B].concat())).contains("EINVAL"));
+        assert!(t.write(&frame("a=f,i=2", &[B, B].concat())).contains("ENOENT"));
+        assert!(t.write("\x1b_Ga=a,i=1,c=9\x1b\\").contains("ENOENT"));
+        t.write("\x1b_Ga=d,d=f,i=1,r=1\x1b\\");
+        assert_eq!(look(&mut t, 1), [R, B].concat()[..]);
+        assert_eq!(t.write("\x1b_Ga=q,e=f,i=1,z=1,c=1,Y=5\x1b\\"), "\x1b_Gi=1,e=f,z=1,c=1,Y=5;OK\x1b\\");
+    }
+
     #[test]
     fn anything() {
-        let mut dice = crate::stream::tests::Dice(7);
-        for _ in 0..300 {
+        crate::chance::rounds(300, |mut dice| {
             // One column is less than alacritty_terminal can do with.
             let mut t = Tab::new(2 + dice.roll(30), 1 + dice.roll(8));
+            let mut now = Instant::now();
             for _ in 0..40 {
                 let mut keys: Vec<String> = Vec::new();
                 for _ in 0..dice.roll(9) {
-                    let key = b"aiIpcrxywhXYzUCdqmsvfPS"[dice.roll(23)] as char;
+                    let key = b"aiIpcrxywhXYzUCdqmsvfPSaaaiii"[dice.roll(29)] as char;
                     let value = match (key, dice.roll(6)) {
-                        ('a', _) => (b"tTpdqTTp"[dice.roll(8)] as char).to_string(),
-                        ('d', _) => (b"aAiInNcCpPqQrRxXyYzZ"[dice.roll(20)] as char).to_string(),
+                        ('a', _) => (b"tTpdqTTpfffac"[dice.roll(13)] as char).to_string(),
+                        ('d', _) => (b"aAiInNcCpPqQrRxXyYzZfF"[dice.roll(22)] as char).to_string(),
                         (_, 0) => "4294967295".into(),
                         (_, 1) => "-1".into(),
                         _ => dice.roll(12).to_string(),
@@ -1585,10 +1717,12 @@ mod tests {
                     4 => drop(t.write(&format!("\x1bP{keys}q{keys}~~!9~-#3~\x1b\\"))),
                     _ => drop(t.write(&red(&keys))),
                 }
+                now += Duration::from_millis(dice.roll(100) as u64);
+                t.play(now);
                 for s in t.shown() {
                     assert!(s.0.iter().chain(&s.1).all(|n| n.is_finite()), "{s:?}");
                 }
             }
-        }
+        });
     }
 }

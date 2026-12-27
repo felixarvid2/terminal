@@ -180,15 +180,12 @@ fn spans(text: &str) -> Vec<Span> {
 /// which could press Enter or end the paste, and without characters that make
 /// it look like something else than it is.
 pub fn clean(command: &str) -> String {
-    command
-        .trim()
-        .chars()
-        .filter(|c| (!c.is_control() || matches!(c, '\n' | '\t')) && !invisible(*c))
-        .collect()
+    let seen: String = command.chars().filter(|c| (!c.is_control() || matches!(c, '\n' | '\t')) && !invisible(*c)).collect();
+    seen.trim().to_string()
 }
 
 /// Zero-width characters and those that change the direction of the text.
-fn invisible(c: char) -> bool {
+pub fn invisible(c: char) -> bool {
     matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{ad}')
 }
 
@@ -196,29 +193,29 @@ fn invisible(c: char) -> bool {
 /// or misled by text it has read, so the terminal looks for itself. This is a
 /// help for the eye, not a guard: nothing runs until you press Enter.
 pub fn warning(command: &str) -> Option<&'static str> {
-    type Rule = (Regex, &'static str, &'static str);
+    type Rule = (Regex, &'static str);
     static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // The start of a command: of the line, after ; | & ( or after sudo.
         let start = r"(?m)(?:^|[;|&(`]|\bsudo\s(?:-\S+\s)*|\bxargs\s(?:-\S+\s)*|\bexec\s)\s*";
-        let rule = |p: &str, sv, en| (Regex::new(&p.replace("^^", start)).expect("built-in pattern"), sv, en);
+        let rule = |p: &str, says| (Regex::new(&p.replace("^^", start)).expect("built-in pattern"), says);
         vec![
             rule(r"^^(?:mkfs\S*|wipefs|sfdisk|fdisk|parted|cfdisk|gdisk|sgdisk|blkdiscard|shred|mkswap)\b|^^dd\b.*\bof=|>\s*/dev/(?:sd|nvme|vd|mmcblk|mapper)",
-                 "Skriver direkt till en disk", "Writes directly to a disk"),
+                 "Writes directly to a disk"),
             rule(r"\b(?:curl|wget)\b[^\n]*\|\s*(?:sudo\s+)?(?:\S*/)?(?:ba|z|da|fi)?sh\b|\b(?:ba|z|da)?sh\s+(?:-c\s+)?.?[<$]\(\s*(?:curl|wget)\b|\beval\b.*\b(?:curl|wget)\b",
-                 "Kör kod direkt från nätet", "Runs code straight from the network"),
+                 "Runs code straight from the network"),
             rule(r"^^(?:rm|rmdir|unlink)(?:\s|$)|\bfind\b.*\s-delete\b|\bfind\b.*-exec\s+rm\b|^^truncate\s|^^btrfs\s+subvolume\s+delete\b",
-                 "Tar bort filer", "Deletes files"),
+                 "Deletes files"),
             rule(r"\bgit\s+(?:reset\s+--hard|clean\s+-\S*f|checkout\s+(?:--\s|\.)|restore\s|branch\s+-D|stash\s+(?:drop|clear))",
-                 "Kastar ändringar som inte är sparade i git", "Throws away changes that git has not saved"),
-            rule(r"\bgit\s+push\b.*(?:\s-f\b|--force)", "Skriver över historiken på servern", "Overwrites the history on the server"),
-            rule(r"^^(?:chmod|chown|chgrp)\s+(?:-\S*R|--recursive)", "Ändrar rättigheter på många filer", "Changes permissions on many files"),
-            rule(r"\b(?:lpkg|apt|apt-get|dnf|pacman|flatpak)\s+(?:remove|purge|autoremove|uninstall|erase|-R)", "Tar bort program", "Removes programs"),
-            rule(r"^^(?:reboot|poweroff|shutdown|halt)\b|\bsystemctl\s+(?:reboot|poweroff|halt|kexec)", "Startar om eller stänger av datorn", "Restarts or shuts down the computer"),
-            rule(r"\bsystemctl\b.*\s(?:stop|disable|mask|restart|isolate)\s", "Påverkar en tjänst som kan vara i bruk", "Affects a service that may be in use"),
-            rule(r"(?m)(?:^|[;|&(])\s*(?:sudo|doas|pkexec|run0|su)\b", "Körs som root", "Runs as root"),
+                 "Throws away changes that git has not saved"),
+            rule(r"\bgit\s+push\b.*(?:\s-f\b|--force)", "Overwrites the history on the server"),
+            rule(r"^^(?:chmod|chown|chgrp)\s+(?:-\S*R|--recursive)", "Changes permissions on many files"),
+            rule(r"\b(?:lpkg|apt|apt-get|dnf|pacman|flatpak)\s+(?:remove|purge|autoremove|uninstall|erase|-R)", "Removes programs"),
+            rule(r"^^(?:reboot|poweroff|shutdown|halt)\b|\bsystemctl\s+(?:reboot|poweroff|halt|kexec)", "Restarts or shuts down the computer"),
+            rule(r"\bsystemctl\b.*\s(?:stop|disable|mask|restart|isolate)\s", "Affects a service that may be in use"),
+            rule(r"(?m)(?:^|[;|&(])\s*(?:sudo|doas|pkexec|run0|su)\b", "Runs as root"),
         ]
     });
-    RULES.iter().find(|(re, ..)| re.is_match(command)).map(|(_, sv, en)| tr(sv, en))
+    RULES.iter().find(|(re, _)| re.is_match(command)).map(|(_, says)| tr(says))
 }
 
 #[cfg(test)]
