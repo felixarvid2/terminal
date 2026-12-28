@@ -148,6 +148,14 @@ impl Pipe {
         self.changed.notify_all();
         !(into.is_empty() && waiting.1)
     }
+
+    /// It is quiet: the buffer is not needed.
+    fn rest(&self) {
+        let waiting = &mut self.waiting.lock().unwrap().0;
+        if waiting.is_empty() {
+            *waiting = Vec::new();
+        }
+    }
 }
 
 impl Shared {
@@ -720,7 +728,7 @@ impl Worker {
 
     /// Carries out what comes through the pipe until it is closed.
     fn carry_out(mut self, pipe: &Pipe) -> Self {
-        let mut bytes = Vec::with_capacity(READ);
+        let mut bytes = Vec::new();
         let mut idle = true;
         loop {
             bytes.clear();
@@ -729,6 +737,8 @@ impl Worker {
             let more = pipe.take(&mut bytes, wait.or((!idle).then_some(QUIET)));
             idle = bytes.is_empty() && sync.is_none();
             if idle && more {
+                bytes = Vec::new();
+                pipe.rest();
                 self.keep(true);
             }
             // A program that started a synchronized update and did not end it.
@@ -764,7 +774,7 @@ impl Worker {
         };
         let mut unwritten: VecDeque<u8> = VecDeque::new();
         let mut writable = false;
-        let mut buf = vec![0; READ];
+        let mut buf = vec![0; READ / 4];
         let mut events = Events::new();
         const PTY: usize = 0;
         const PROGRAM: usize = 1;

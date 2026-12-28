@@ -225,7 +225,10 @@ impl Packer {
     pub(super) fn finish(self) -> Packed {
         let whole = self.looks.all.iter().all(|l| !l.2.contains(Flags::WRAPLINE));
         let needs = self.needs.filter(|_| whole).map(|n| n as u32);
-        Packed { looks: self.looks.all.into(), bytes: self.bytes.into(), extras: self.extras.into(), columns: self.columns as u32, rows: self.rows, needs }
+        // Copies, as large as they need to be. Making the others smaller where
+        // they are would leave holes between them that nothing fits in.
+        let (looks, bytes) = (Box::from(&self.looks.all[..]), Box::from(&self.bytes[..]));
+        Packed { looks, bytes, extras: self.extras.into(), columns: self.columns as u32, rows: self.rows, needs }
     }
 }
 
