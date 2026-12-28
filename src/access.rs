@@ -339,10 +339,8 @@ impl App {
             let status = f.status.unwrap_or_default();
             t.say(4, &fill("{name} ended with status {status}", &[("name", &f.title()), ("status", &status)]), false);
         }
-        if self.panel.open {
-            if let Some(p) = &self.agent.permission {
-                t.say(1, &format!("{} {}\n{}", tr("The agent asks for permission:"), p.title, p.arguments), true);
-            }
+        if self.panel.open && let Some(p) = &self.agent.permission {
+            t.say(1, &format!("{} {}\n{}", tr("The agent asks for permission:"), p.title, p.arguments), true);
         }
         let title = self.tab().map(|t| t.title()).unwrap_or_default();
         t.update(&title, self.window_rect())
