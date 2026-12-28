@@ -339,12 +339,8 @@ impl App {
             let status = f.status.unwrap_or_default();
             t.say(4, &fill("{name} ended with status {status}", &[("name", &f.title()), ("status", &status)]), false);
         }
-        if self.panel.open {
-            if let Some(p) = &self.agent.permission {
-                t.say(1, &format!("{} {}\n{}", tr("The agent asks for permission:"), p.title, p.arguments), true);
-            } else if !self.agent.busy() {
-                t.say(2, &self.agent.entries.last().map(read).unwrap_or_default(), false);
-            }
+        if self.panel.open && let Some(p) = &self.agent.permission {
+            t.say(1, &format!("{} {}\n{}", tr("The agent asks for permission:"), p.title, p.arguments), true);
         }
         let title = self.tab().map(|t| t.title()).unwrap_or_default();
         t.update(&title, self.window_rect())
@@ -465,14 +461,7 @@ impl App {
         }
         log.set_children(children);
         t.add(id(Kind::Panel, 0), log);
-        let status = match &self.agent.status {
-            Status::Off => "",
-            Status::Connecting => tr("Connecting"),
-            Status::Disconnected(_) => tr("Not connected"),
-            Status::Idle => tr("Ready"),
-            Status::Working => tr("Working"),
-        };
-        t.say(5, status, false);
+        t.say(5, &news(&self.agent.status, &self.agent.entries), false);
         let field = t.field(0, Role::MultilineTextInput, self.panel.field_at, tr("The question to the agent"), &self.panel.field);
         if self.focus == Focus::Panel {
             t.focus = field;
@@ -614,6 +603,21 @@ impl Tree {
     }
 }
 
+/// What is new with the agent, as one thing to say. Orca says only the first
+/// of several that come at once, and an answer must not be lost to "Ready".
+fn news(status: &Status, entries: &[Entry]) -> String {
+    match (status, entries.last()) {
+        (Status::Off, _) => String::new(),
+        (Status::Connecting, _) => tr("Connecting").into(),
+        (Status::Working, _) => tr("Working").into(),
+        // The reason, when it has just been shown.
+        (Status::Disconnected(reason), Some(Entry::Problem(p))) if p == reason => p.clone(),
+        (Status::Disconnected(_), _) => tr("Not connected").into(),
+        (Status::Idle, Some(last)) => read(last),
+        (Status::Idle, None) => tr("Ready").into(),
+    }
+}
+
 /// An entry in the conversation, as it is read.
 fn read(e: &Entry) -> String {
     match e {
@@ -638,6 +642,18 @@ mod tests {
         let cell = Cell { w: 8.0, ..Default::default() };
         assert_eq!([0, 3, 9, 50].map(|c| character(&run, c, &cell)), [0, 3, 9, 10]);
         assert_eq!(character(&Run::default(), 3, &cell), 0);
+    }
+
+    #[test]
+    fn one_thing_is_said_of_the_agent() {
+        let answer = Entry::Agent("ja".into());
+        let gone = Status::Disconnected("nere".into());
+        assert_eq!(news(&Status::Idle, &[]), tr("Ready"));
+        assert_eq!(news(&Status::Working, std::slice::from_ref(&answer)), tr("Working"));
+        assert_eq!(news(&Status::Idle, std::slice::from_ref(&answer)), read(&answer));
+        assert_eq!(news(&gone, std::slice::from_ref(&answer)), tr("Not connected"));
+        assert_eq!(news(&gone, &[answer, Entry::Problem("nere".into())]), "nere");
+        assert_eq!(news(&Status::Idle, &[Entry::Note("igen".into())]), "igen");
     }
 
     #[test]
