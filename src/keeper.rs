@@ -476,6 +476,7 @@ mod tests {
         saved::{Place, Tab},
         session::{Session, Size},
         shell::Launch,
+        theme::Theme,
     };
 
     fn text(s: &Session) -> String {
@@ -517,7 +518,7 @@ mod tests {
 
     fn sh(script: &str) -> Session {
         let launch = Launch::command(&["sh".into(), "-c".into(), script.into()]);
-        Session::start(&Default::default(), launch, None, Size { cols: 80, rows: 24 }, (8, 16), true, |_| {}).unwrap()
+        Session::start((&Default::default(), Theme::new(&Default::default())), launch, None, Size { cols: 80, rows: 24 }, (8, 16), true, |_| {}).unwrap()
     }
 
     fn taken(client: &Client, id: Option<u64>) -> Option<(Window, Vec<Session>)> {
@@ -527,7 +528,7 @@ mod tests {
         keys.sort_unstable();
         let mut adopt = |k: u64| {
             let (kept, handles) = terminals.remove(&k).unwrap();
-            Session::adopt(&Default::default(), kept, handles, Some((8, 16)), |_| {}).unwrap().0
+            Session::adopt((&Default::default(), Theme::new(&Default::default())), kept, handles, Some((8, 16)), |_| {}).unwrap().0
         };
         Some((window, keys.into_iter().map(&mut adopt).collect()))
     }
