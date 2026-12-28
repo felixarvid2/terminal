@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use bitflags::bitflags;
 use crate::grid::{self, GridCell};
 use crate::index::Column;
-use crate::term::packed::{self, Packed};
+use crate::term::packed::{self, Packed, Packer, Place};
 use crate::vte::ansi::{Color, Hyperlink as VteHyperlink, NamedColor};
 
 bitflags! {
@@ -216,13 +216,23 @@ impl Cell {
 
 impl GridCell for Cell {
     type Packed = Packed;
+    type Packer = Packer;
+    type Place = Place;
 
-    fn pack<'a>(rows: impl Iterator<Item = &'a grid::Row<Self>>) -> Packed {
-        packed::pack(rows)
+    fn pack(to: &mut Packer, row: &grid::Row<Self>) {
+        to.add(row)
     }
 
-    fn unpack(packed: &Packed) -> Vec<grid::Row<Self>> {
-        packed::unpack(packed)
+    fn copy(to: &mut Packer, from: &Packed, place: &mut Place, columns: usize) -> bool {
+        to.copy(from, place, columns)
+    }
+
+    fn finish(packer: Packer) -> Packed {
+        packer.finish()
+    }
+
+    fn unpack(from: &Packed, place: &mut Place) -> grid::Row<Self> {
+        packed::unpack(from, place)
     }
 
     fn set_columns(packed: &mut Packed, columns: usize) -> bool {

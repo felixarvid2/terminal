@@ -16,7 +16,7 @@ use crate::index::Line;
 /// width has changed.
 pub(super) const BLOCK: usize = 64;
 
-/// Rows of the history. The last one written comes first.
+/// Rows of the history, the oldest first.
 #[derive(Clone, Debug)]
 struct Block<T: GridCell> {
     packed: T::Packed,
@@ -35,16 +35,26 @@ impl<T: GridCell> Block<T> {
     where
         T: 'a,
     {
-        let len = rows.len();
-        Self { packed: T::pack(rows), rows: OnceCell::new(), changed: false, len, from }
+        let (len, mut packer) = (rows.len(), T::Packer::default());
+        rows.for_each(|row| T::pack(&mut packer, row));
+        Self::finished(packer, len, from)
+    }
+
+    fn finished(packer: T::Packer, len: usize, from: usize) -> Self {
+        Self { packed: T::finish(packer), rows: OnceCell::new(), changed: false, len, from }
+    }
+
+    fn unpack(&self) -> Vec<Row<T>> {
+        let mut place = T::Place::default();
+        (0..self.len).map(|_| T::unpack(&self.packed, &mut place)).collect()
     }
 
     fn rows(&self) -> &Vec<Row<T>> {
-        self.rows.get_or_init(|| T::unpack(&self.packed))
+        self.rows.get_or_init(|| self.unpack())
     }
 
     fn into_rows(mut self) -> Vec<Row<T>> {
-        self.rows.take().unwrap_or_else(|| T::unpack(&self.packed))
+        self.rows.take().unwrap_or_else(|| self.unpack())
     }
 }
 
@@ -123,7 +133,7 @@ impl<T: GridCell> Storage<T> {
             // Some of those after it are short.
             block = self.old.partition_point(|b| b.from > number);
         }
-        (block, self.old[block].from + self.old[block].len - 1 - number)
+        (block, number - self.old[block].from)
     }
 
     #[inline]
@@ -159,7 +169,7 @@ impl<T: GridCell> Storage<T> {
     /// The oldest rows in the ring go to the history.
     fn pack(&mut self) {
         self.near -= BLOCK;
-        let block = Block::new((self.near..self.near + BLOCK).map(|i| &self.inner[self.place(i)]), self.end);
+        let block = Block::new((self.near..self.near + BLOCK).rev().map(|i| &self.inner[self.place(i)]), self.end);
         self.old.push_front(block);
         self.end += BLOCK;
         self.far += BLOCK;
@@ -176,11 +186,11 @@ impl<T: GridCell> Storage<T> {
             self.zero = 0;
             self.inner.truncate(self.near);
             self.end = block.from;
-            let mut rows = block.into_rows();
-            rows.truncate(self.far);
-            self.far -= rows.len();
-            self.near += rows.len();
-            self.inner.append(&mut rows);
+            let rows = block.into_rows();
+            let used = rows.len().min(self.far);
+            self.far -= used;
+            self.near += used;
+            self.inner.extend(rows.into_iter().rev().take(used));
         }
         self.visible_lines = next;
         if self.near < next {
@@ -232,24 +242,32 @@ impl<T: GridCell> Storage<T> {
     }
 
     /// The history that is packed, the oldest rows first: some of them, and
-    /// how many are in use. In each the oldest row comes last. Those that
-    /// somebody has written to since are not up to date before `settle`.
+    /// how many are in use: the last ones. Those that somebody has written to
+    /// since are not up to date before `settle`.
     pub fn packed(&self) -> impl Iterator<Item = (&T::Packed, usize)> {
         let first = self.end - self.far;
         self.old.iter().rev().map(move |b| (&b.packed, (b.from + b.len - first).min(b.len)))
     }
 
-    /// So many rows, from this one and up, are lines of their own. There may be
-    /// more: this only looks at what is known without unpacking anything.
-    pub fn whole_lines(&self, line: Line) -> usize {
+    /// The block that a row is packed in, and which one of the rows in it this
+    /// is. None: it is not packed, or somebody may have written to it since.
+    pub fn packed_at(&self, line: Line) -> Option<(&T::Packed, usize)> {
         let from_bottom = self.from_bottom(line);
         if from_bottom < self.near || from_bottom >= self.len() {
-            return 0;
+            return None;
         }
         let (block, at) = self.find(from_bottom);
         let block = &self.old[block];
-        let whole = !block.changed && T::whole_lines(&block.packed);
-        if whole { (block.len - at).min(self.len() - from_bottom) } else { 0 }
+        (!block.changed).then_some((&block.packed, at))
+    }
+
+    /// So many rows, from this one and up, are lines of their own. There may be
+    /// more: this only looks at what is known without unpacking anything.
+    pub fn whole_lines(&self, line: Line) -> usize {
+        match self.packed_at(line) {
+            Some((packed, at)) if T::whole_lines(packed) => (at + 1).min(self.len() - self.from_bottom(line)),
+            _ => 0,
+        }
     }
 
     /// Both on the screen.
@@ -269,7 +287,7 @@ impl<T: GridCell> Storage<T> {
     /// All rows, the oldest first. Nothing is left.
     pub fn take_all(&mut self) -> Rows<T> {
         self.truncate();
-        let rows = Rows { near: std::mem::take(&mut self.inner), old: std::mem::take(&mut self.old), first: self.end - self.far, far: self.far, block: Vec::new() };
+        let rows = Rows { near: std::mem::take(&mut self.inner), old: std::mem::take(&mut self.old), first: self.end - self.far, far: self.far, now: Now::Nothing };
         (self.near, self.far) = (0, 0);
         rows
     }
@@ -296,13 +314,44 @@ pub struct Rows<T: GridCell> {
     /// The number of the oldest one.
     first: usize,
     far: usize,
-    /// What is left of the block that is being read.
-    block: Vec<Row<T>>,
+    now: Now<T>,
+}
+
+/// What is left of the block that is being read.
+enum Now<T: GridCell> {
+    Nothing,
+    Whole(Block<T>),
+    Rows(std::vec::IntoIter<Row<T>>),
+    /// And how many.
+    Packed(T::Packed, T::Place, usize),
 }
 
 impl<T: GridCell> Rows<T> {
     pub fn len(&self) -> usize {
         self.near.len() + self.far
+    }
+
+    /// The next block, if nothing is left of the last one.
+    fn open(&mut self) {
+        let left = match &self.now {
+            Now::Nothing => 0,
+            Now::Whole(block) => block.len,
+            Now::Rows(rows) => rows.len(),
+            Now::Packed(.., left) => *left,
+        };
+        if left > 0 {
+            return;
+        }
+        let Some(block) = self.old.pop_back() else { return };
+        // Some of the first block may be gone.
+        let gone = self.first.saturating_sub(block.from);
+        self.now = if block.changed || gone > 0 {
+            let mut rows = block.into_rows().into_iter();
+            rows.by_ref().take(gone).for_each(drop);
+            Now::Rows(rows)
+        } else {
+            Now::Whole(block)
+        };
     }
 
     /// The next rows go to `to` as they are, as many as need nothing but some
@@ -311,19 +360,36 @@ impl<T: GridCell> Rows<T> {
     where
         T: Default,
     {
-        while self.block.is_empty()
-            && let Some(block) = self.old.back_mut()
-            && block.from >= self.first
-            // Short ones get company.
-            && block.len >= BLOCK / 4
-            && !block.changed
-            && T::set_columns(&mut block.packed, to.columns)
-            && let Some(mut block) = self.old.pop_back()
-        {
-            self.far -= block.len;
-            block.rows.take();
-            to.push_block(block);
+        while self.far > 0 {
+            self.open();
+            if let Now::Whole(block) = &mut self.now
+                && to.has_place_for(block.len)
+                && T::set_columns(&mut block.packed, to.columns)
+            {
+                if let Now::Whole(block) = std::mem::replace(&mut self.now, Now::Nothing) {
+                    self.far -= block.len;
+                    to.push_block(block);
+                }
+                continue;
+            }
+            self.begin();
+            let Now::Packed(packed, place, left) = &mut self.now else { return };
+            while *left > 0 {
+                if !to.copy(packed, place) {
+                    return;
+                }
+                *left -= 1;
+                self.far -= 1;
+            }
         }
+    }
+
+    /// Row by row from now on.
+    fn begin(&mut self) {
+        self.now = match std::mem::replace(&mut self.now, Now::Nothing) {
+            Now::Whole(block) => Now::Packed(block.packed, T::Place::default(), block.len),
+            now => now,
+        };
     }
 }
 
@@ -334,14 +400,17 @@ impl<T: GridCell> Iterator for Rows<T> {
         if self.far == 0 {
             return self.near.pop();
         }
-        if self.block.is_empty() {
-            let block = self.old.pop_back()?;
-            let used = block.from + block.len - self.first;
-            self.block = block.into_rows();
-            self.block.truncate(used);
-        }
+        self.open();
+        self.begin();
         self.far -= 1;
-        self.block.pop()
+        match &mut self.now {
+            Now::Rows(rows) => rows.next(),
+            Now::Packed(packed, place, left) => {
+                *left -= 1;
+                Some(T::unpack(packed, place))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -350,6 +419,9 @@ impl<T: GridCell> Iterator for Rows<T> {
 pub struct Builder<T: GridCell> {
     /// The oldest first.
     near: VecDeque<Row<T>>,
+    /// Those before them, and how many.
+    packer: Option<T::Packer>,
+    packing: usize,
     old: VecDeque<Block<T>>,
     /// Rows in `old`.
     far: usize,
@@ -359,11 +431,11 @@ pub struct Builder<T: GridCell> {
 
 impl<T: GridCell + Default> Builder<T> {
     pub fn new(visible_lines: usize, columns: usize) -> Self {
-        Self { near: VecDeque::new(), old: VecDeque::new(), far: 0, keep: visible_lines, columns }
+        Self { near: VecDeque::new(), packer: None, packing: 0, old: VecDeque::new(), far: 0, keep: visible_lines, columns }
     }
 
     pub fn len(&self) -> usize {
-        self.near.len() + self.far
+        self.near.len() + self.packing + self.far
     }
 
     pub fn last_mut(&mut self) -> Option<&mut Row<T>> {
@@ -380,26 +452,61 @@ impl<T: GridCell + Default> Builder<T> {
 
     /// The oldest ones that are not packed.
     fn pack(&mut self, count: usize) {
-        self.old.push_front(Block::new(self.near.range(..count).rev(), self.far));
-        self.near.drain(..count);
-        self.far += count;
+        for _ in 0..count {
+            let Some(row) = self.near.pop_front() else { return };
+            T::pack(self.packer.get_or_insert_default(), &row);
+            self.one_more();
+        }
+    }
+
+    fn one_more(&mut self) {
+        self.packing += 1;
+        if self.packing == BLOCK {
+            self.end_block();
+        }
+    }
+
+    fn end_block(&mut self) {
+        if self.packing > 0 && let Some(packer) = self.packer.take() {
+            self.old.push_front(Block::finished(packer, self.packing, self.far));
+            self.far += self.packing;
+            self.packing = 0;
+        }
+    }
+
+    /// See `GridCell::copy`.
+    fn copy(&mut self, from: &T::Packed, place: &mut T::Place) -> bool {
+        self.finish_last();
+        self.pack(self.near.len());
+        let copied = T::copy(self.packer.get_or_insert_default(), from, place, self.columns);
+        if copied {
+            self.one_more();
+        }
+        copied
+    }
+
+    /// Without making too many short ones.
+    fn has_place_for(&self, len: usize) -> bool {
+        let before = (self.packing + self.near.len()) % BLOCK;
+        len >= BLOCK / 4 && (before == 0 || before >= BLOCK / 4)
     }
 
     fn push_block(&mut self, mut block: Block<T>) {
         self.finish_last();
-        while !self.near.is_empty() {
-            self.pack(self.near.len().min(BLOCK));
-        }
+        self.pack(self.near.len());
+        self.end_block();
         block.from = self.far;
+        block.rows.take();
         self.far += block.len;
         self.old.push_front(block);
     }
 
     /// At least so many are not packed, if there are.
     fn unpack_last(&mut self, count: usize) {
+        self.end_block();
         while self.near.len() < count && let Some(block) = self.old.pop_front() {
             self.far -= block.len;
-            block.into_rows().into_iter().for_each(|row| self.near.push_front(row));
+            block.into_rows().into_iter().rev().for_each(|row| self.near.push_front(row));
         }
     }
 

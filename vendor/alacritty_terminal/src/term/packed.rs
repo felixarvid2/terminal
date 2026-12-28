@@ -12,7 +12,7 @@ use std::sync::Arc;
 use super::cell::{Cell, CellExtra, Flags};
 use crate::grid::Row;
 use crate::index::Column;
-use crate::vte::ansi::Color;
+use crate::vte::ansi::{Color, NamedColor};
 
 /// Text colour, background, and the rest.
 pub type Look = (Color, Color, Flags);
@@ -31,9 +31,17 @@ pub struct Packed {
     needs: Option<u32>,
 }
 
+/// What a cell looks like that nobody has written to.
+const EMPTY: Look = (Color::Named(NamedColor::Foreground), Color::Named(NamedColor::Background), Flags::empty());
+
 #[inline]
 fn look(cell: &Cell) -> Look {
     (cell.fg, cell.bg, cell.flags)
+}
+
+#[inline]
+fn codes(look: &Look) -> Code {
+    (code(look.0), code(look.1), look.2.bits())
 }
 
 /// A colour as a number of its own.
@@ -92,6 +100,14 @@ impl Looks {
         }
         place.0 as usize
     }
+
+    /// Those from this number on.
+    fn forget(&mut self, from: usize) {
+        if self.all.len() > from {
+            self.all.truncate(from);
+            self.places.iter_mut().filter(|p| p.0 as usize >= from).for_each(|p| *p = (0, (u32::MAX, 0, 0)));
+        }
+    }
 }
 
 /// A character, without a call for each: these are many.
@@ -107,91 +123,160 @@ fn utf8(out: &mut Vec<u8>, c: char) {
     }
 }
 
-pub fn pack<'a>(rows: impl Iterator<Item = &'a Row<Cell>>) -> Packed {
-    // Colours are never this large.
-    let mut looks = Looks { all: Vec::with_capacity(8), places: [(0, (u32::MAX, 0, 0)); 64] };
-    let (mut bytes, mut extras) = (Vec::with_capacity(8192), Vec::new());
-    let (mut columns, mut count) = (0, 0);
-    let empty = look(&Cell::default());
-    let mut needs = Some(0);
-    for row in rows {
-        columns = row.len();
+/// Packs rows, one after the other.
+pub struct Packer {
+    looks: Looks,
+    bytes: Vec<u8>,
+    extras: Vec<(u32, u32, Arc<CellExtra>)>,
+    columns: usize,
+    rows: u32,
+    needs: Option<usize>,
+}
+
+impl Default for Packer {
+    fn default() -> Self {
+        // Colours are never as large as this one.
+        let looks = Looks { all: Vec::with_capacity(8), places: [(0, (u32::MAX, 0, 0)); 64] };
+        Self { looks, bytes: Vec::with_capacity(8192), extras: Vec::new(), columns: 0, rows: 0, needs: Some(0) }
+    }
+}
+
+impl Packer {
+    /// They must all have the same length.
+    pub(super) fn add(&mut self, row: &Row<Cell>) {
+        let (columns, bytes) = (row.len(), &mut self.bytes);
+        self.columns = columns;
         // After these they are all alike.
         let cells = row.occupied();
         let text = cells.iter().rposition(|c| c.c != ' ').map_or(0, |i| i + 1);
         let (all, more) = cells.iter().fold((0, false), |(all, more), c| (all | c.c as u32, more | c.extra.is_some()));
         let ascii = all < 0x80;
-        number(&mut bytes, text << 1 | usize::from(ascii));
+        number(bytes, text << 1 | usize::from(ascii));
         let tail = look(row.last().expect("not empty"));
         let mut at = 0;
         loop {
             let this = if at < columns { look(&row[Column(at)]) } else { tail };
-            let (fg, bg, flags) = (code(this.0), code(this.1), this.2.bits());
+            let (fg, bg, flags) = codes(&this);
             // Without a branch for each of the three.
             let other = |c: &Cell| (code(c.fg) ^ fg) | (code(c.bg) ^ bg) | u32::from(c.flags.bits() ^ flags) != 0;
             let rest = cells.get(at..).unwrap_or_default();
             let end = at + rest.iter().position(other).unwrap_or(rest.len());
             let last = end >= cells.len() && tail == this;
-            number(&mut bytes, if last { 0 } else { end - at });
-            number(&mut bytes, looks.find(this, (fg, bg, flags)));
+            number(bytes, if last { 0 } else { end - at });
+            number(bytes, self.looks.find(this, (fg, bg, flags)));
             if last {
                 break;
             }
             at = end;
         }
         // What is at `at` and after it looks the same.
-        needs = needs.filter(|_| tail == empty).map(|n: usize| n.max(at).max(text));
+        self.needs = self.needs.filter(|_| tail == EMPTY).map(|n| n.max(at).max(text));
         if ascii {
             bytes.extend(cells[..text].iter().map(|c| c.c as u8));
         } else {
-            cells[..text].iter().for_each(|c| utf8(&mut bytes, c.c));
+            cells[..text].iter().for_each(|c| utf8(bytes, c.c));
         }
         for (i, cell) in cells.iter().enumerate().filter(|_| more) {
             if let Some(extra) = &cell.extra {
-                extras.push((count, i as u32, extra.clone()));
-                needs = needs.map(|n| n.max(i + 1));
+                self.extras.push((self.rows, i as u32, extra.clone()));
+                self.needs = self.needs.map(|n| n.max(i + 1));
             }
         }
-        count += 1;
+        self.rows += 1;
     }
-    let needs = needs.filter(|_| looks.all.iter().all(|l| !l.2.contains(Flags::WRAPLINE))).map(|n| n as u32);
-    Packed { looks: looks.all.into(), bytes: bytes.into(), extras: extras.into(), columns: columns as u32, rows: count, needs }
-}
 
-pub fn unpack(packed: &Packed) -> Vec<Row<Cell>> {
-    let columns = packed.columns as usize;
-    let (mut bytes, mut extras) = (&packed.bytes[..], packed.extras.iter().peekable());
-    let mut rows = Vec::with_capacity(packed.rows as usize);
-    for row in 0..packed.rows {
-        let mut cells: Vec<Cell> = Vec::with_capacity(columns);
+    /// The next row of `from`, with another width, if nothing in it has to go
+    /// to another row for that. False: nothing has changed.
+    pub(super) fn copy(&mut self, from: &Packed, place: &mut Place, columns: usize) -> bool {
+        let (before, mut bytes) = ((self.bytes.len(), self.looks.all.len()), &from.bytes[place.byte..]);
         let head = read(&mut bytes);
-        let (text, ascii) = (head >> 1, head & 1 == 1);
+        number(&mut self.bytes, head);
+        let (text, mut at) = (head >> 1, 0);
+        let mut fits = true;
         loop {
-            let count = read(&mut bytes);
-            let (fg, bg, flags) = packed.looks[read(&mut bytes)];
-            let end = if count == 0 { columns } else { cells.len() + count };
-            cells.resize(end, Cell { fg, bg, flags, ..Cell::default() });
+            let (count, this) = (read(&mut bytes), from.looks[read(&mut bytes)]);
+            number(&mut self.bytes, count);
+            number(&mut self.bytes, self.looks.find(this, codes(&this)));
+            fits &= !this.2.contains(Flags::WRAPLINE);
+            at += count;
             if count == 0 {
+                fits &= this == EMPTY;
                 break;
             }
         }
-        if ascii {
-            let (now, rest) = bytes.split_at(text);
-            cells.iter_mut().zip(now).for_each(|(cell, b)| cell.c = char::from(*b));
-            bytes = rest;
-        } else {
-            for cell in &mut cells[..text] {
-                let (c, len) = character(bytes);
-                cell.c = c;
-                bytes = &bytes[len..];
-            }
+        let extras = from.extras[place.extra..].iter().take_while(|(row, ..)| *row == place.row).count();
+        let extras = &from.extras[place.extra..place.extra + extras];
+        let needs = at.max(text).max(extras.last().map_or(0, |(_, at, _)| *at as usize + 1));
+        if !fits || needs > columns {
+            self.bytes.truncate(before.0);
+            self.looks.forget(before.1);
+            return false;
         }
-        while let Some((_, at, extra)) = extras.next_if(|(in_row, ..)| *in_row == row) {
-            cells[*at as usize].extra = Some(extra.clone());
-        }
-        rows.push(Row::from_vec(cells, columns));
+        let (letters, rest) = bytes.split_at(length(bytes, head));
+        self.bytes.extend_from_slice(letters);
+        self.extras.extend(extras.iter().map(|(_, at, extra)| (self.rows, *at, extra.clone())));
+        self.needs = self.needs.map(|n| n.max(needs));
+        self.columns = columns;
+        self.rows += 1;
+        *place = Place { byte: from.bytes.len() - rest.len(), extra: place.extra + extras.len(), row: place.row + 1 };
+        true
     }
-    rows
+
+    pub(super) fn finish(self) -> Packed {
+        let whole = self.looks.all.iter().all(|l| !l.2.contains(Flags::WRAPLINE));
+        let needs = self.needs.filter(|_| whole).map(|n| n as u32);
+        Packed { looks: self.looks.all.into(), bytes: self.bytes.into(), extras: self.extras.into(), columns: self.columns as u32, rows: self.rows, needs }
+    }
+}
+
+/// Where a row begins.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Place {
+    byte: usize,
+    extra: usize,
+    row: u32,
+}
+
+/// How many bytes the text has, after its head and the looks.
+#[inline]
+fn length(bytes: &[u8], head: usize) -> usize {
+    let characters = head >> 1;
+    if head & 1 == 1 { characters } else { (0..characters).fold(0, |at, _| at + character(&bytes[at..]).1) }
+}
+
+/// The row at `place`, which moves on to the next one.
+pub(super) fn unpack(packed: &Packed, place: &mut Place) -> Row<Cell> {
+    let columns = packed.columns as usize;
+    let mut bytes = &packed.bytes[place.byte..];
+    let mut cells: Vec<Cell> = Vec::with_capacity(columns);
+    let head = read(&mut bytes);
+    let (text, ascii) = (head >> 1, head & 1 == 1);
+    loop {
+        let count = read(&mut bytes);
+        let (fg, bg, flags) = packed.looks[read(&mut bytes)];
+        let end = if count == 0 { columns } else { cells.len() + count };
+        cells.resize(end, Cell { fg, bg, flags, ..Cell::default() });
+        if count == 0 {
+            break;
+        }
+    }
+    if ascii {
+        let (now, rest) = bytes.split_at(text);
+        cells.iter_mut().zip(now).for_each(|(cell, b)| cell.c = char::from(*b));
+        bytes = rest;
+    } else {
+        for cell in &mut cells[..text] {
+            let (c, len) = character(bytes);
+            cell.c = c;
+            bytes = &bytes[len..];
+        }
+    }
+    while let Some((row, at, extra)) = packed.extras.get(place.extra) && *row == place.row {
+        cells[*at as usize].extra = Some(extra.clone());
+        place.extra += 1;
+    }
+    (place.byte, place.row) = (packed.bytes.len() - bytes.len(), place.row + 1);
+    Row::from_vec(cells, columns)
 }
 
 /// Packed rows, taken apart but not made into cells.
@@ -227,6 +312,10 @@ impl Packed {
         self.needs.is_some()
     }
 
+    pub fn rows(&self) -> usize {
+        self.rows as usize
+    }
+
     /// None if there is more to some of the cells than a character.
     pub fn parts(&self) -> Option<Parts<'_>> {
         if !self.extras.is_empty() {
@@ -248,8 +337,7 @@ impl Packed {
                     break;
                 }
             }
-            let length = if ascii { characters } else { (0..characters).fold(0, |at, _| at + character(&bytes[at..]).1) };
-            let (text, rest) = bytes.split_at(length);
+            let (text, rest) = bytes.split_at(length(bytes, head));
             out.rows.push((first, out.runs.len(), characters, ascii, text));
             bytes = rest;
         }
@@ -258,6 +346,10 @@ impl Packed {
 }
 
 impl Parts<'_> {
+    pub fn rows(&self) -> usize {
+        self.rows.len()
+    }
+
     pub fn row(&self, i: usize) -> PartsOfRow<'_> {
         let (from, to, characters, ascii, text) = self.rows[i];
         PartsOfRow { runs: &self.runs[from..to], characters, ascii, text }

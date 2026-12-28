@@ -166,8 +166,13 @@ fn write_rows(w: &mut Writer, grid: &mut Grid<Cell>) {
             // They need not become cells to be written.
             Some(parts) => write_packed(w, &mut looks, &parts, used),
             None => {
-                let rows = <Cell as GridCell>::unpack(packed);
-                rows[..used].iter().rev().for_each(|row| write_row(w, &mut looks, &row[Column(0)..Column(grid.columns())]));
+                let mut place = Default::default();
+                for i in 0..packed.rows() {
+                    let row = <Cell as GridCell>::unpack(packed, &mut place);
+                    if i >= packed.rows() - used {
+                        write_row(w, &mut looks, &row[..]);
+                    }
+                }
             }
         }
         line += used as i32;
@@ -194,13 +199,13 @@ fn write_row(w: &mut Writer, looks: &mut Looks, row: &[Cell]) {
     w.byte(0);
 }
 
-/// The same for `used` rows in a small room.
+/// The same for the last `used` rows in a small room.
 fn write_packed(w: &mut Writer, looks: &mut Looks, parts: &Parts, used: usize) {
     let cells: Vec<_> = parts.looks.iter().map(|(fg, bg, flags)| Cell { fg: *fg, bg: *bg, flags: *flags, ..Cell::default() }).collect();
     let empty = Cell::default();
     // Their numbers in what is written.
     let mut numbers = vec![None; cells.len()];
-    for row in (0..used).rev().map(|i| parts.row(i)) {
+    for row in (parts.rows() - used..parts.rows()).map(|i| parts.row(i)) {
         let (mut text, mut left) = (row.text, row.characters);
         let last = row.runs.len().max(1) - 1;
         for (i, (count, look)) in row.runs.iter().enumerate() {

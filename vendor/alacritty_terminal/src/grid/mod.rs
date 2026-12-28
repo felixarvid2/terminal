@@ -17,12 +17,24 @@ pub trait GridCell: Sized {
     /// Rows in a small room.
     type Packed: Clone + std::fmt::Debug;
 
-    /// All of them have the same length.
-    fn pack<'a>(rows: impl Iterator<Item = &'a Row<Self>>) -> Self::Packed
-    where
-        Self: 'a;
+    /// Packs them, one after the other.
+    type Packer: Default;
 
-    fn unpack(packed: &Self::Packed) -> Vec<Row<Self>>;
+    /// Where one of them begins. By default: the first.
+    type Place: Copy + Default + std::fmt::Debug;
+
+    /// They must all have the same length.
+    fn pack(to: &mut Self::Packer, row: &Row<Self>);
+
+    /// Another row from where it is packed, but with another width, if nothing
+    /// in it has to go to another row for that, and on to the next one. False:
+    /// nothing has changed.
+    fn copy(to: &mut Self::Packer, from: &Self::Packed, place: &mut Self::Place, columns: usize) -> bool;
+
+    fn finish(packer: Self::Packer) -> Self::Packed;
+
+    /// The row there, and on to the next one.
+    fn unpack(from: &Self::Packed, place: &mut Self::Place) -> Row<Self>;
 
     /// Another width for packed rows, if nothing in them has to go to another
     /// row for that. False: nothing has changed.
@@ -376,6 +388,11 @@ impl<T: GridCell> Grid<T> {
     /// `packed`.
     pub fn settle_all(&mut self) {
         self.raw.settle(0, 0);
+    }
+
+    /// See `Storage::packed_at`.
+    pub fn packed_at(&self, line: Line) -> Option<(&T::Packed, usize)> {
+        self.raw.packed_at(line)
     }
 
     /// See `Storage::whole_lines`.
