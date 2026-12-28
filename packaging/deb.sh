@@ -52,13 +52,13 @@ Architecture: $arch
 Maintainer: felixarvid2 <felixarvid2@users.noreply.github.com>
 Installed-Size: $(du -sk --exclude=DEBIAN "$root" | cut -f1)
 Depends: $linked, $opened
-Recommends: fonts-noto-color-emoji, less, libnotify-bin, mesa-vulkan-drivers | vulkan-icd, xdg-utils
+Recommends: fonts-noto-color-emoji, less, libnotify-bin, xdg-utils
+Suggests: mesa-vulkan-drivers | vulkan-icd
 Section: x11
 Priority: optional
 Homepage: https://github.com/felixarvid2/terminal
-Description: terminal drawn by the GPU, with an AI agent
- A terminal built on alacritty_terminal and drawn with Vulkan or OpenGL, with
- tabs, search and an overview.
+Description: fast terminal that needs little memory, with an AI agent
+ A terminal built on alacritty_terminal, with tabs, search and an overview.
  .
  With the agent of AI-native LFS (goose serve) on the computer it explains
  commands that fail and suggests new ones. Without it, it is a plain terminal.

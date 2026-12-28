@@ -21,7 +21,7 @@ pub enum What {
     Switch(fn(&Config) -> bool),
     Number { now: fn(&Config) -> f32, step: f32, least: f32, most: f32, whole: bool, says: fn(f32) -> String },
     /// One of several names.
-    Choice { now: fn(&Config) -> String, all: fn(&App) -> Vec<String>, says: fn(&str) -> String },
+    Choice { now: fn(&Config) -> String, all: fn(&mut App) -> Vec<String>, says: fn(&str) -> String },
 }
 
 pub struct Row {
@@ -49,7 +49,7 @@ fn two(v: f32) -> String {
     text.trim_end_matches('0').trim_end_matches('.').replace('.', tr("."))
 }
 
-fn themes(app: &App) -> Vec<String> {
+fn themes(app: &mut App) -> Vec<String> {
     let mut all = ["system", "dark", "light"].map(String::from).to_vec();
     let files = config::path().and_then(|p| std::fs::read_dir(p.with_file_name("themes")).ok());
     let mut own: Vec<_> = files.into_iter().flatten().filter_map(|f| Some(f.ok()?.file_name().to_str()?.strip_suffix(".toml")?.to_string())).collect();
@@ -147,7 +147,7 @@ impl Row {
     }
 
     /// `way`: -1 the one before, 1 the one after, 0 the other or the next.
-    fn changed(&self, app: &App, way: i8) -> Option<Value> {
+    fn changed(&self, app: &mut App, way: i8) -> Option<Value> {
         let c = &app.config;
         match &self.what {
             What::Switch(now) => Some(Value::Boolean(!now(c))),
@@ -176,8 +176,8 @@ impl Row {
 
 impl App {
     /// Those where all letters are as wide.
-    fn fonts(&self) -> Vec<String> {
-        let mut all: Vec<_> = self.win.iter().flat_map(|w| w.text.fonts.db().faces()).filter(|f| f.monospaced).filter_map(|f| Some(f.families.first()?.0.clone())).collect();
+    fn fonts(&mut self) -> Vec<String> {
+        let mut all = self.win.as_mut().map_or(Vec::new(), |w| w.text.even().to_vec());
         all.push(self.config.font.family.clone());
         all.sort_by_key(|n| n.to_lowercase());
         all.dedup();

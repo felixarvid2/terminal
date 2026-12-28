@@ -17,6 +17,7 @@ mod crash;
 mod custom_glyphs;
 mod desktop;
 mod field;
+mod fonts;
 mod frame;
 mod gfx;
 mod hints;
@@ -147,6 +148,14 @@ fn wrong(arg: &str) -> ! {
 fn main() {
     let options = options();
     crash::install();
+    // Large buffers go back to the system as soon as they are not used. Without
+    // this the limit rises with what has been used once.
+    // SAFETY: there is only one thread yet, and nothing special is asked for.
+    #[cfg(target_env = "gnu")]
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 << 10);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 128 << 10);
+    }
     let early = app::Early::new();
     let result = EventLoop::<UserEvent>::with_user_event().build().map_err(|e| e.to_string()).and_then(|events| {
         let mut app = App::new(events.create_proxy(), options, early);

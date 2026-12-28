@@ -179,26 +179,12 @@ impl<T: EventListener> Screen<T> {
             self.pictures.move_other(up.max(0).into());
         }
         self.term.resize(size);
-        self.occupy();
         if !self.alternate() {
             self.history = self.term.history_size();
         } else if let Some((_, resized)) = &mut self.under {
             *resized = true;
         }
         self.trim();
-    }
-
-    /// alacritty_terminal remembers how much of each row it has to empty when
-    /// it is cleared. After another width that may be too little, and colours
-    /// stay. So: all of it.
-    fn occupy(&mut self) {
-        // Those that it keeps for later are of no use then.
-        self.term.grid_mut().truncate();
-        let (top, rows, columns) = (self.term.topmost_line().0, self.term.screen_lines() as i32, self.term.columns());
-        for line in top..rows {
-            // It is enough to be able to write there.
-            let _ = &mut self.term.grid_mut()[Line(line)][Column(0)..Column(columns)];
-        }
     }
 
     /// The window has just been emptied. This time all of it.
@@ -407,6 +393,9 @@ pub struct Stream {
     pub picture: Option<Request>,
     /// For REP, which repeats it.
     last: Option<char>,
+    /// Characters that take one cell each, for `characters`: only kept so that
+    /// there is room for them.
+    simple: Vec<char>,
     /// SO: the other character set is in use.
     shifted: bool,
     /// The window's title, and those that programs have put aside.
@@ -435,7 +424,7 @@ enum End {
 impl Stream {
     pub fn new() -> Self {
         Self {
-            vte: Processor::new(), carry: Vec::new(), string: None, osc: Vec::new(), long: Vec::new(), reader: Reader::default(), picture: None, last: None, shifted: false, title: None,
+            vte: Processor::new(), carry: Vec::new(), string: None, osc: Vec::new(), long: Vec::new(), reader: Reader::default(), picture: None, last: None, simple: Vec::new(), shifted: false, title: None,
             titles: Vec::new(), sync: None, done: false, tell_size: false, tell_theme: false, light: false,
         }
     }
@@ -617,7 +606,7 @@ impl Stream {
             // SAFETY: from_utf8 has just said that they are valid up to there.
             Err(e) => (unsafe { std::str::from_utf8_unchecked(&part[..e.valid_up_to()]) }, Some(e.error_len())),
         };
-        let (mut simple, mut count) = ([' '; PART], 0);
+        let mut simple = std::mem::take(&mut self.simple);
         for c in good.chars() {
             if ('\u{80}'..'\u{a0}').contains(&c) {
                 // Control characters, which mean nothing.
@@ -625,15 +614,16 @@ impl Stream {
             }
             self.last = Some(c);
             if narrow(c) || c.width() == Some(1) {
-                simple[count] = c;
-                count += 1;
+                simple.push(c);
             } else {
-                write(screen, &simple[..count]);
-                count = 0;
+                write(screen, &simple);
+                simple.clear();
                 screen.input(c);
             }
         }
-        write(screen, &simple[..count]);
+        write(screen, &simple);
+        simple.clear();
+        self.simple = simple;
         let wrong = match bad {
             None => 0,
             // It may go on in the next bytes.
@@ -752,7 +742,6 @@ impl Stream {
             screen.empty();
         }
         if away && !screen.alternate() && let Some((places, true)) = screen.under.take() {
-            screen.occupy();
             screen.history = screen.term.history_size();
             blocks::put(screen, places);
         }

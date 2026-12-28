@@ -52,6 +52,41 @@ fn light(value: &Value) -> bool {
     }
 }
 
+/// X11's own library reads through all the ways to write a character with
+/// several keys at every start: half a megabyte of text. It can keep what it
+/// makes of them, if it is told where. `HOME/.XCompose` is still read anew.
+pub struct KeepCompose(());
+
+const COMPOSE: &str = "XCOMPOSECACHE";
+
+impl KeepCompose {
+    /// To be called before there are other threads.
+    pub fn new() -> Option<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+        let set = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
+        if set(COMPOSE).is_some() || set("WAYLAND_DISPLAY").is_some() || set("DISPLAY").is_none() {
+            return None;
+        }
+        let home = std::path::PathBuf::from(set("HOME")?);
+        if home.join(".compose-cache").exists() {
+            return None;
+        }
+        let dir = set("XDG_CACHE_HOME").map_or(home.join(".cache"), Into::into).join("ai-terminal/compose");
+        // It only trusts what nobody else can write to.
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).ok()?;
+        // SAFETY: there is one thread.
+        unsafe { std::env::set_var(COMPOSE, dir) };
+        Some(Self(()))
+    }
+}
+
+impl Drop for KeepCompose {
+    fn drop(&mut self) {
+        // SAFETY: as in gfx.rs. What reads it has done so.
+        unsafe { std::env::remove_var(COMPOSE) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

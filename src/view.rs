@@ -107,10 +107,16 @@ impl View {
         let top = screen.id(Line(-(screen.grid().display_offset() as i32)));
         let moved = top as i64 - std::mem::replace(&mut self.top, top) as i64;
         let touched = std::mem::take(&mut screen.touched);
+        let row = |line: u64| line.saturating_sub(top).min(rows as u64) as usize;
         if touched.all {
             match screen.term.damage() {
                 TermDamage::Full => damaged.fill(true),
                 TermDamage::Partial(lines) => lines.for_each(|l| damaged[l.line] = true),
+            }
+            // alacritty_terminal says nothing of the end of the row above a
+            // wide character that something is written over.
+            if let Some((from, to)) = touched.lines {
+                damaged[row(from)..row(to + 1)].fill(true);
             }
         } else if moved.unsigned_abs() >= rows as u64 {
             damaged.fill(true);
@@ -130,7 +136,6 @@ impl View {
             }
             self.grid.borrow_mut().scroll(moved);
             if let Some((from, to)) = touched.lines {
-                let row = |line: u64| line.saturating_sub(top).min(rows as u64) as usize;
                 damaged[row(from)..row(to + 1)].fill(true);
             }
         }
@@ -196,6 +201,8 @@ impl View {
         self.next_frame = screen.pictures.play(screen.alternate(), top, rows, seen, Instant::now());
         let holders = self.holders.iter().enumerate().flat_map(|(row, all)| all.iter().map(move |h| (row, h)));
         self.pictures = screen.pictures.shown(screen.alternate(), top, rows, holders);
+        // Rows of the history that somebody has read since the last time.
+        screen.grid_mut().settle();
     }
 
     fn make_row(&mut self, row: usize, cells: &[Cell], colors: &Colors, text: &mut Text, theme: &Theme) {
@@ -504,7 +511,7 @@ pub mod tests {
 
     fn drawn(screen: &mut crate::stream::Screen<VoidListener>) -> View {
         let font = config::Config::default().font;
-        let mut text = Text::new(crate::text::Fonts::find(&font), &font, 1.0);
+        let mut text = Text::new(crate::text::Fonts::new(&font), &font, 1.0);
         let mut view = View::new();
         view.update(screen, &mut text, &Theme::new(&Default::default()), &Look { focused: true, cursor_on: true, ..Default::default() });
         view
@@ -523,11 +530,11 @@ pub mod tests {
 
         // The terminal's own font has none of them.
         let font = config::Font { ligatures: true, ..config::Config::default().font };
-        let mut text = Text::new(crate::text::Fonts::find(&font), &font, 1.0);
+        let mut text = Text::new(crate::text::Fonts::new(&font), &font, 1.0);
         assert!(text.ligature("=>", 0).is_none());
         // Fira Code does, where it is installed (tests/window.py has it).
         let font = config::Font { family: "Fira Code".into(), ..font };
-        let mut text = Text::new(crate::text::Fonts::find(&font), &font, 1.0);
+        let mut text = Text::new(crate::text::Fonts::new(&font), &font, 1.0);
         if let Some(glyphs) = text.ligature("=>", 0) {
             assert!(!glyphs.is_empty() && glyphs.iter().all(|(at, _)| *at < 2));
             assert!(text.ligature(",a", 0).is_none());
@@ -564,7 +571,7 @@ pub mod tests {
         use crate::stream::{Stream, tests::{anything, feed, screen}};
         let theme = Theme::new(&Default::default());
         let font = config::Config::default().font;
-        let mut text = Text::new(crate::text::Fonts::find(&font), &font, 1.0);
+        let mut text = Text::new(crate::text::Fonts::new(&font), &font, 1.0);
         crate::chance::rounds(150, |mut dice| {
             let (mut screen, mut stream) = (screen(2 + dice.roll(30), 1 + dice.roll(12)), Stream::new());
             let mut view = View::new();

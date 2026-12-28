@@ -7,10 +7,11 @@
 
 use alacritty_terminal::{
     event::EventListener,
-    grid::Dimensions,
+    grid::{Dimensions, Row},
     index::{Column, Line, Point},
     term::{
         cell::{Cell, Flags, LineLength},
+        packed::{Parts, character},
         search::Match,
     },
 };
@@ -42,14 +43,65 @@ pub struct Index {
     current: Option<usize>,
 }
 
+/// The other half of a wide character: not a character of its own.
+const SPACER: Flags = Flags::WIDE_CHAR_SPACER.union(Flags::LEADING_WIDE_CHAR_SPACER);
+
 /// The characters of a row, and which column each is in.
 fn characters(cells: &[Cell]) -> impl Iterator<Item = (usize, char)> {
-    let spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
-    cells.iter().enumerate().filter(move |(_, c)| !c.flags.intersects(spacer)).flat_map(|(i, c)| {
+    cells.iter().enumerate().filter(move |(_, c)| !c.flags.intersects(SPACER)).flat_map(|(i, c)| {
         let first = if matches!(c.c, '\t' | '\0') { ' ' } else { c.c };
         let more = if c.extra.is_some() { c.zerowidth().unwrap_or(&[]) } else { &[] };
         std::iter::once((i, first)).chain(more.iter().map(move |c| (i, *c)))
     })
+}
+
+/// A row as it is searched.
+fn add_row(text: &mut String, row: &Row<Cell>) {
+    if row.last().is_some_and(|c| c.flags.contains(Flags::WRAPLINE)) {
+        text.extend(characters(&row[..]).map(|(_, c)| c));
+    } else {
+        text.extend(characters(&row[..row.line_length()]).map(|(_, c)| c));
+        text.push('\n');
+    }
+}
+
+/// The same for one that is packed, without unpacking it.
+fn add_packed(out: &mut String, parts: &Parts, i: usize) {
+    let row = parts.row(i);
+    let flags = |look: &usize| parts.looks[*look].2;
+    let special = row.runs.iter().any(|(_, look)| flags(look).intersects(SPACER | Flags::WRAPLINE));
+    if !special && let Ok(text) = std::str::from_utf8(row.text) {
+        let from = out.len();
+        out.push_str(text);
+        if text.contains(['\t', '\0']) {
+            out.truncate(from);
+            out.extend(text.chars().map(|c| if matches!(c, '\t' | '\0') { ' ' } else { c }));
+        }
+        out.push('\n');
+        return;
+    }
+    let last = row.runs.iter().rfind(|(count, _)| *count > 0);
+    let wraps = last.is_some_and(|(_, look)| flags(look).contains(Flags::WRAPLINE));
+    let (mut text, mut left) = (row.text, row.characters);
+    for (count, look) in row.runs {
+        for _ in 0..*count {
+            let c = if left > 0 {
+                let (c, length) = character(text);
+                (text, left) = (&text[length..], left - 1);
+                c
+            } else if wraps {
+                ' '
+            } else {
+                break;
+            };
+            if !flags(look).intersects(SPACER) {
+                out.push(if matches!(c, '\t' | '\0') { ' ' } else { c });
+            }
+        }
+    }
+    if !wraps {
+        out.push('\n');
+    }
 }
 
 impl Index {
@@ -68,7 +120,7 @@ impl Index {
     /// Takes in what is new on the screen.
     pub fn refresh<T: EventListener>(&mut self, screen: &Screen<T>) {
         let made_for = Some((screen.reflows, screen.alternate()));
-        let (top, bottom) = (screen.id(screen.topmost_line()), screen.id(screen.bottommost_line()));
+        let top = screen.id(screen.topmost_line());
         if self.made_for != made_for || self.first + (self.settled as u64) < top || self.first > top {
             self.made_for = made_for;
             self.text.clear();
@@ -86,16 +138,19 @@ impl Index {
             self.rows.truncate(self.settled);
         }
         let grid = screen.grid();
-        for id in self.first + self.rows.len() as u64..=bottom {
-            let Some(line) = screen.line(id) else { continue };
-            self.rows.push(self.text.len());
-            let row = &grid[line];
-            if row[grid.last_column()].flags.contains(Flags::WRAPLINE) {
-                self.text.extend(characters(&row[..]).map(|(_, c)| c));
-            } else {
-                self.text.extend(characters(&row[..row.line_length()]).map(|(_, c)| c));
-                self.text.push('\n');
+        let mut line = screen.line(self.first + self.rows.len() as u64).unwrap_or(Line(grid.screen_lines() as i32));
+        while line <= grid.bottommost_line() {
+            if let Some((packed, from)) = grid.packed_at(line) && let Some(parts) = packed.parts() {
+                for i in from..parts.rows() {
+                    self.rows.push(self.text.len());
+                    add_packed(&mut self.text, &parts, i);
+                    line += 1;
+                }
+                continue;
             }
+            self.rows.push(self.text.len());
+            add_row(&mut self.text, &grid[line]);
+            line += 1;
         }
         self.settled = (screen.id(Line(0)) - self.first) as usize;
         self.gone = self.rows[(top - self.first) as usize];
@@ -295,7 +350,7 @@ mod tests {
                     3 | 4 => s.write("\x1b[?1049l"),
                     5 => s.0.resize_to(Size { cols: 8 + roll(9) as usize, rows: 3 + roll(5) as usize }),
                     6 => s.write("\x1bc"),
-                    7 => (0..300).for_each(|_| s.write("ab x\r\n")),
+                    7 => (0..300).for_each(|_| s.write(["ab x\r\n", "\x1b[31mab\x1b[m\ta日B ab\r\n", "e\u{301}ab\r\n"][roll(20).min(2) as usize])),
                     8 => s.write("\x1b[A\x1b[K"),
                     _ => {
                         let line: String = (0..roll(30)).map(|_| ['a', 'b', 'B', ' ', 'å', '日'][roll(6) as usize]).collect();
@@ -309,6 +364,11 @@ mod tests {
                     new.look_for("ab", false);
                     new.refresh(&s.0);
                     assert_eq!(old.text[old.gone..], new.text);
+                    let grid = s.0.grid_mut();
+                    let mut slowly = String::new();
+                    (grid.topmost_line().0..=grid.bottommost_line().0).for_each(|l| add_row(&mut slowly, &grid[Line(l)]));
+                    assert_eq!(new.text, slowly);
+                    grid.settle();
                     assert_eq!(old.count().1, new.count().1);
                     assert_eq!(old.visible(&s.0), new.visible(&s.0));
                 }

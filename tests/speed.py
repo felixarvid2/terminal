@@ -1,13 +1,15 @@
 """How fast the whole program is, in a window on DISPLAY: how long it takes to
 start, what a picture costs, cat of a large file, and memory.
 
-  DISPLAY=:77 python3 tests/speed.py target/release/ai-terminal LARGE_FILE
+  DISPLAY=:77 python3 tests/speed.py target/release/ai-terminal LARGE_FILE [cpu|vulkan|gl]
 
 src/bench.rs measures the parts. To compare two versions, run both on the same
 computer with nothing else going on."""
 import os,subprocess,sys,time,re,tempfile,statistics as st
 exe=os.path.abspath(sys.argv[1]); big=sys.argv[2]
 tmp=tempfile.mkdtemp()
+if len(sys.argv)>3:
+    os.mkdir(tmp+"/ai-terminal"); open(tmp+"/ai-terminal/config.toml","w").write(f'[gpu]\napi = "{sys.argv[3]}"\n')
 env=dict(os.environ,HOME=tmp,XDG_CONFIG_HOME=tmp,LC_ALL="C.UTF-8",AI_TERMINAL_TRACE="1",WINIT_X11_SCALE_FACTOR="1.25",AI_ACP_SECRET="x")
 def run(script,wait=60):
     mark=tmp+"/mark"; done=tmp+"/done"
