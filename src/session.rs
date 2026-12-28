@@ -217,6 +217,7 @@ impl EventListener for Proxy {
             TermEvent::Title(t) => (self.notify)(SessionEvent::Title(Some(t))),
             TermEvent::ResetTitle => (self.notify)(SessionEvent::Title(None)),
             TermEvent::Bell => (self.notify)(SessionEvent::Bell),
+            TermEvent::ClipboardStore(_, text) if text.len() > crate::stream::MAX_COPY => {}
             TermEvent::ClipboardStore(kind, text) => (self.notify)(SessionEvent::ClipboardStore(kind, text)),
             TermEvent::ColorRequest(i, format) => self.shared.send(Msg::Color(i, format)),
             // Osc52::OnlyCopy: the clipboard is never read by programs.
@@ -475,6 +476,14 @@ impl Session {
     /// The process group that has the terminal.
     fn foreground(&self) -> i32 {
         rustix::termios::tcgetpgrp(&self.pty).map_or(self.child, |p| p.as_raw_nonzero().get())
+    }
+
+    /// The program gets what is typed a line at a time, from the kernel: every
+    /// line of a paste would run at once. A program that can take a paste as
+    /// one thing reads keys, so if the terminal has been told otherwise, it
+    /// was by something else that printed there (a file shown with cat).
+    pub fn by_line(&self) -> bool {
+        rustix::termios::tcgetattr(&self.pty).is_ok_and(|t| t.local_modes.contains(rustix::termios::LocalModes::ICANON))
     }
 
     /// The name of the program that would be stopped if the tab closed now.

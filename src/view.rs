@@ -17,6 +17,7 @@ use alacritty_terminal::{
 use regex::Regex;
 
 use crate::{
+    agent::answer::shown,
     gfx::{self, Grid, Rect, Scene, Sprite},
     pictures::{self, Holder, Shown},
     stream::Screen,
@@ -430,6 +431,66 @@ fn allowed(uri: &str) -> bool {
     LINK.find(uri).is_some_and(|m| m.range() == (0..uri.len()))
 }
 
+/// An address as it is shown before it is opened. Characters that hide or turn
+/// the text are numbers, and letters in the name of a computer that may look
+/// like others are written as the network has them (xn--…), as browsers do.
+pub fn address(uri: &str) -> String {
+    let start = uri.find("://").map(|i| i + 3).or_else(|| uri.find(':').map(|i| i + 1)).unwrap_or(0);
+    let end = uri[start..].find(['/', '?', '#']).map_or(uri.len(), |i| start + i);
+    let host = uri[start..end].rfind('@').map_or(start, |i| start + i + 1);
+    let plain = |c: char| c.is_ascii() || matches!(c, 'à'..='ö' | 'ø'..='ÿ' | 'À'..='Ö' | 'Ø'..='Þ' | 'ß');
+    let name = |label: &str| if label.chars().all(plain) { label.to_string() } else { format!("xn--{}", punycode(&label.to_lowercase())) };
+    let names = uri[host..end].split('.').map(name).collect::<Vec<_>>().join(".");
+    shown(&format!("{}{names}{}", &uri[..host], &uri[end..]))
+}
+
+/// RFC 3492, for a name of at most a few hundred characters.
+fn punycode(label: &str) -> String {
+    let mut out: String = label.chars().filter(char::is_ascii).collect();
+    let basic = out.len() as u32;
+    if basic > 0 {
+        out.push('-');
+    }
+    let (mut n, mut delta, mut bias, mut done) = (128_u32, 0_u32, 72_u32, basic);
+    let total = label.chars().count() as u32;
+    while done < total {
+        let next = label.chars().map(u32::from).filter(|c| *c >= n).min().unwrap_or(n);
+        delta = delta.saturating_add((next - n).saturating_mul(done + 1));
+        n = next;
+        for c in label.chars().map(u32::from) {
+            if c < n {
+                delta = delta.saturating_add(1);
+            }
+            if c != n {
+                continue;
+            }
+            let (mut q, mut k) = (delta, 36_u32);
+            loop {
+                let t = k.saturating_sub(bias).clamp(1, 26);
+                let digit = if q < t { q } else { t + (q - t) % (36 - t) };
+                out.push(char::from(if digit < 26 { b'a' + digit as u8 } else { b'0' + (digit - 26) as u8 }));
+                if q < t {
+                    break;
+                }
+                q = (q - t) / (36 - t);
+                k += 36;
+            }
+            let mut d = if done == basic { delta / 700 } else { delta / 2 };
+            d += d / (done + 1);
+            let mut k = 0;
+            while d > 455 {
+                d /= 35;
+                k += 36;
+            }
+            bias = k + 36 * d / (d + 38);
+            (delta, done) = (0, done + 1);
+        }
+        delta = delta.saturating_add(1);
+        n += 1;
+    }
+    out
+}
+
 /// The link at a place: one the program marked (OSC 8), or an address in the text.
 pub fn link_at<T>(term: &Term<T>, point: Point) -> Option<(String, Match)> {
     let grid = term.grid();
@@ -503,6 +564,20 @@ pub mod tests {
         let mut t = Term::new(Config::default(), &Size { cols, rows: 5 }, VoidListener);
         Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new().advance(&mut t, text.as_bytes());
         t
+    }
+
+    #[test]
+    fn addresses_say_where_they_go() {
+        for same in ["https://x.se/a?b=c@d", "https://bob@x.se/", "https://räksmörgås.se/å", "mailto:bob@x.se", "http://[::1]:80/"] {
+            assert_eq!(address(same), same);
+        }
+        assert_eq!(address("https://\u{430}pple.com/"), "https://xn--pple-43d.com/");
+        assert_eq!(address("https://google.com@\u{430}pple.com:80?x"), "https://google.com@xn--pple-43d.com:80?x");
+        assert_eq!(address("mailto:bob@\u{430}pple.com"), "mailto:bob@xn--pple-43d.com");
+        assert_eq!(address("https://a.b/\u{202e}gnp.exe"), "https://a.b/<U+202E>gnp.exe");
+        // From RFC 3492.
+        assert_eq!(punycode("他们为什么不说中文"), "ihqwcrb4cv8a8dqg056pqjye");
+        assert_eq!(punycode("bücher"), "bcher-kva");
     }
 
     fn link(t: &Term<VoidListener>, line: i32, column: usize) -> Option<String> {

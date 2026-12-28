@@ -576,6 +576,9 @@ fn styled(spans: &[answer::Span], weight: u16) -> Vec<Span> {
 }
 
 fn code(ui: &mut Ui, pieces: &mut Pieces, x: f32, y: f32, w: f32, text: &str, command: bool) -> f32 {
+    // What is seen is what is inserted, copied and warned about.
+    let clean = command.then(|| answer::clean(text));
+    let text = clean.as_deref().unwrap_or(text);
     let mut y = mono_box(ui, pieces, x, y, w, text, theme::now().title) + ui.s(6.0);
     if text.is_empty() {
         return y;

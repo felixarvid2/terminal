@@ -37,8 +37,10 @@ use crate::{
 
 mod snapshot;
 
-/// Longer sequences than this are not ours (inline images and the like).
-pub const MAX_OSC: usize = 32 * 1024;
+/// The longest text that a program may put on the clipboard.
+pub const MAX_COPY: usize = 32 * 1024;
+/// Longer sequences than this are left out: room for that text as base64.
+pub const MAX_OSC: usize = MAX_COPY / 3 * 4 + 64;
 /// A sequence that has not ended by now never will.
 const MAX_CSI: usize = 4096;
 /// The longest sequence with a picture in it.
@@ -655,12 +657,20 @@ impl Stream {
             // vte would only throw them away.
             Some(Text::Dcs) if self.long.len() < MAX_LONG && is_sixel(&self.long) => self.long.extend_from_slice(inside),
             Some(Text::Apc) if self.long.len() < MAX_LONG && self.long.first().is_none_or(|b| *b == b'G') => self.long.extend_from_slice(inside),
-            Some(Text::Dcs | Text::Apc) => {}
+            // Kept until it has ended, and it is known how long it is.
+            Some(Text::Dcs | Text::Apc | Text::Osc) => {}
             _ => self.other(screen, inside),
         }
         let Some(end) = end else { return (bytes.len(), Some(false)) };
+        if bytes[end] == 0x1b && end + 1 == bytes.len() {
+            return (end, None);
+        }
+        if osc && self.osc.len() < MAX_OSC {
+            let whole = std::mem::take(&mut self.osc);
+            self.other(screen, &whole);
+            self.osc = whole;
+        }
         let after = match (bytes[end], bytes.get(end + 1)) {
-            (0x1b, None) => return (end, None),
             (0x1b, Some(b'\\')) => 2,
             (0x07, _) => 1,
             // It ends here all the same, but it is no sequence of ours.
@@ -1181,6 +1191,21 @@ pub mod tests {
             bytes = &bytes[n..];
         }
         out
+    }
+
+    #[test]
+    fn a_sequence_without_an_end_takes_no_room() {
+        let (mut stream, mut s) = (Stream::new(), screen(20, 3));
+        feed(&mut stream, &mut s, b"\x1b]52;c;");
+        for _ in 0..100 {
+            feed(&mut stream, &mut s, &[b'A'; 4096]);
+        }
+        assert!(stream.osc.len() <= MAX_OSC);
+        // It is left out, and what comes after it is as usual.
+        feed(&mut stream, &mut s, b"\x07\x1b]8;;http://a.b\x1b");
+        feed(&mut stream, &mut s, b"\\hej");
+        let cell = &s.grid()[Point::new(Line(0), Column(0))];
+        assert_eq!((cell.c, cell.hyperlink().map(|h| h.uri().to_string())), ('h', Some("http://a.b".into())));
     }
 
     pub struct Dice(pub u64);

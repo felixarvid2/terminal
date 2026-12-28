@@ -16,7 +16,8 @@ HERE = pathlib.Path(__file__).resolve().parent
 KINDS = {"x11": "vulkan", "gl": "gl", "wayland": "vulkan", "cpu": "cpu", "cpu-wayland": "cpu"}
 # What the program in the terminal does: it shows this, and writes down what is
 # typed. Every test begins with a new window.
-SCRIPT = r"""printf 'alpha beta gamma\nsecond line\n\n\n\n\033[31mred \033[1;32mgreen \033[7mturned\033[0m \342\224\214\342\224\200\342\224\220 \303\245\303\244\303\266\n'
+# It claims to take pastes as one thing, as a file shown with cat can, but reads lines.
+SCRIPT = r"""printf '\033[?2004h'; printf 'alpha beta gamma\nsecond line\n\n\n\n\033[31mred \033[1;32mgreen \033[7mturned\033[0m \342\224\214\342\224\200\342\224\220 \303\245\303\244\303\266\n'
 touch "$OUT.ready"
 while IFS= read -r line; do printf '%s\n' "$line" >> "$OUT"; done"""
 

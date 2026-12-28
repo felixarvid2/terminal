@@ -5,12 +5,14 @@
 
 use regex::Regex;
 
+use super::answer::invisible;
+
 pub const REDACTED: &str = "[REDACTED]";
 
 const KEYS: &[&str] = &[
     "password", "passwd", "pwd", "psk", "passphrase", "secret", "token", "api_key", "apikey",
     "api-key", "auth_key", "client_secret", "access_key", "private_key", "wep-key0", "wep-key1",
-    "wep-key2", "wep-key3",
+    "wep-key2", "wep-key3", "lösenord", "lösenordet", "lösenfras",
     // WireGuard, Azure, kubeconfig, signed links
     "privatekey", "presharedkey", "accountkey", "sharedaccesskey", "client-key-data", "x-amz-signature", "sig",
 ];
@@ -36,7 +38,7 @@ impl Redactor {
                 "[REDACTED PRIVATE KEY]".to_string(),
             ),
             (
-                re(r"(?i)\b(authorization\s*:\s*(?:bearer|basic|token)\s+)[^\s'\x22]+"),
+                re(r"(?i)\b(authorization(?:\\*['\x22])?\s*:\s*(?:\\*['\x22])?(?:bearer|basic|token)\s+)[^\s'\x22\\]+"),
                 format!("${{1}}{REDACTED}"),
             ),
             (re(r"(?i)([a-z][a-z0-9+.-]*://[^/\s:@]+:)[^@\s/]+@"), format!("${{1}}{REDACTED}@")),
@@ -87,6 +89,26 @@ impl Redactor {
             (re(r"(\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)\b[^\n|;]*?\s-p)[^\s'\x22]+"), format!("${{1}}{REDACTED}")),
             (re(r"(\bsshpass\s+-p\s*)(?:'[^'\n]*'|\x22[^\x22\n]*\x22|\S+)"), format!("${{1}}{REDACTED}")),
             (re(r"(\s-pass(?:in|out)?\s+pass:)\S+"), format!("${{1}}{REDACTED}")),
+            // <password>hunter2</password>
+            (
+                re(&format!(r"(?i)(<(?:[a-z0-9]+[:_.-])*(?:{ENDINGS})(?:\s[^<>]*)?>)[^<]+(</)")),
+                format!("${{1}}{REDACTED}${{2}}"),
+            ),
+            // In an address or a form: password%3Dhunter2%26x
+            (
+                re(&format!(r"(?i)((?:{ENDINGS})%3D)(?:[^%&\s'\x22]|%(?:[013-9a-f][0-9a-f]|2[0-57-9a-f]))+")),
+                format!("${{1}}{REDACTED}"),
+            ),
+            // ~/.pgpass
+            (
+                re(r"(?m)^([\w.*/-]+:(?:[0-9]{2,5}|\*):(?:[\w-]*[A-Za-z_][\w-]*|\*):[^:\s]+:)[^:\s]\S*$"),
+                format!("${{1}}{REDACTED}"),
+            ),
+            // "Your password is hunter2", but not "the password is wrong".
+            (
+                re(r"(?i)(\b(?:password|passphrase|lösenord|lösenordet)\s+(?:is|är)\s*:?\s+)[^\s0-9]*[0-9]\S*"),
+                format!("${{1}}{REDACTED}"),
+            ),
             // --password hunter2, curl -u user:hunter2
             (
                 re(r"(?i)(\s--?(?:password|passwd|passphrase|secret|token|api-?key|client-secret)\s+)(?:'[^'\n]*'|\x22[^\x22\n]*\x22|[^\s'\x22-][^\s]*)"),
@@ -107,10 +129,14 @@ impl Redactor {
         keys.sort_by_key(|k| std::cmp::Reverse(k.len()));
         // key=value, key: value, JSON "key": "value". A plain space is not a
         // separator: "Failed password for user" must stay readable.
-        let value = r#"("[^"\n]*"|'[^'\n]*'|[^\s,;}\]]+)"#;
+        // JSON may be a string in other JSON: {\"key\": \"value\"}.
+        let value = concat!(
+            r#"(\\"(?:[^"\\\n]|\\\\(?:\\.|[^\\\n])|\\[^"\\\n])*\\"|\\+"[^"\n]*""#,
+            r#"|"(?:[^"\\\n]|\\.)*"|"[^"\n]*"|'[^'\n]*'|[^\s,;}\]]+)"#,
+        );
         let key_value = vec![
-            re(&format!(r#"(?i)(["']?\b(?:{})\b["']?\s*[=:]\s*){value}"#, keys.join("|"))),
-            re(&format!(r#"(?i)(["']?\b[a-z0-9]+(?:[_.-][a-z0-9]+)*[_.-](?:{ENDINGS})["']?\s*[=:]\s*){value}"#)),
+            re(&format!(r#"(?i)(["']?\b(?:{})\b(?:\\*["'])?\s*[=:]\s*){value}"#, keys.join("|"))),
+            re(&format!(r#"(?i)(["']?\b[a-z0-9]+(?:[_.-][a-z0-9]+)*[_.-](?:{ENDINGS})(?:\\*["'])?\s*[=:]\s*){value}"#)),
             // Environment variables: GITHUB_TOKEN=…, PGPASSWORD=…
             re(&format!(
                 r"(\b[A-Z0-9_]*(?:PASSWORD|PASSWD|PASSPHRASE|SECRET|TOKEN|API_?KEY|ACCESS_KEY|PRIVATE_KEY)=){value}"
@@ -120,6 +146,18 @@ impl Redactor {
     }
 
     pub fn redact(&self, text: &str) -> String {
+        if text.contains(invisible) {
+            // They may stand in the middle of a word that a rule looks for.
+            let seen: String = text.chars().filter(|c| !invisible(*c)).collect();
+            let out = self.apply(&seen);
+            if out != seen {
+                return out;
+            }
+        }
+        self.apply(text)
+    }
+
+    fn apply(&self, text: &str) -> String {
         // The user's patterns come after the key=value rule in redact.py too,
         // but the order does not change what is removed.
         let mut text = text.to_string();
@@ -130,13 +168,11 @@ impl Redactor {
             text = re
                 .replace_all(&text, |c: &regex::Captures| {
                     let value = &c[2];
-                    if value.trim_start_matches(['"', '\'']).starts_with("[REDACTED") {
+                    if value.trim_start_matches(['"', '\'', '\\']).starts_with("[REDACTED") {
                         return c[0].to_string();
                     }
-                    let quote = match value.chars().next() {
-                        Some(q @ ('"' | '\'')) => q.to_string(),
-                        _ => String::new(),
-                    };
+                    let slashes = value.len() - value.trim_start_matches('\\').len();
+                    let quote = if value[slashes..].starts_with(['"', '\'']) { &value[..=slashes] } else { "" };
                     format!("{}{quote}{REDACTED}{quote}", &c[1])
                 })
                 .into_owned();
@@ -259,6 +295,40 @@ mod tests {
             "error[E0425]: cannot find value `token` in this scope", "commit 3f2a9c1b7d3f2a9c1b7d3f2a9c1b7d3f2a9c1b7d",
             "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "The cookie jar: empty",
             "tokenizer: fast", "task-list-of-things", "2026-12-26 10:11:12 INFO auth: ok", "Permission denied (publickey,password).",
+        ] {
+            assert_eq!(r(line), line);
+        }
+    }
+
+    #[test]
+    fn json_in_json() {
+        assert_eq!(r(r#""{\"password\":\"hunter2\",\"user\":\"bob\"}""#), r#""{\"password\":\"[REDACTED]\",\"user\":\"bob\"}""#);
+        assert_eq!(r(r#"{\\\"db_password\\\": \\\"hunter2\\\"}"#), r#"{\\\"db_password\\\": \\\"[REDACTED]\\\"}"#);
+        // A quotation mark in the secret does not end it.
+        assert_eq!(r(r#"{"password": "a\"hunter2", "x": 1}"#), r#"{"password": "[REDACTED]", "x": 1}"#);
+        assert_eq!(r(r#""{\"password\":\"a\\\"hunter2\"}""#), r#""{\"password\":\"[REDACTED]\"}""#);
+        assert_eq!(r(r#"{"Authorization": "Bearer hunter2"}"#), r#"{"Authorization": "Bearer [REDACTED]"}"#);
+    }
+
+    #[test]
+    fn other_places_for_secrets() {
+        for (text, out) in [
+            ("<password>hunter2</password>", "<password>[REDACTED]</password>"),
+            ("<db:api_key id='1'>abc</db:api_key>", "<db:api_key id='1'>[REDACTED]</db:api_key>"),
+            ("body=password%3Dhunter%212%26x%3D1", "body=password%3D[REDACTED]%26x%3D1"),
+            ("lösenord=hunter2", "lösenord=[REDACTED]"),
+            ("Lösenord: hunter2", "Lösenord: [REDACTED]"),
+            ("db.x.se:5432:shop:bob:hunter2", "db.x.se:5432:shop:bob:[REDACTED]"),
+            ("*:*:*:bob:hunter2", "*:*:*:bob:[REDACTED]"),
+            ("Your password is hunter2", "Your password is [REDACTED]"),
+            ("pass\u{200b}word=hunter2", "password=[REDACTED]"),
+        ] {
+            assert_eq!(r(text), out);
+            assert_eq!(r(out), out);
+        }
+        for line in [
+            "usage: login <token> [options] <name>", "the password is incorrect", "src/main.rs:12:5: error: no 1",
+            "12:34:56:78:90", "::1:22:33:a:b", "nothing\u{200b}hidden", "a%3Db%26c",
         ] {
             assert_eq!(r(line), line);
         }

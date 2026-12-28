@@ -14,17 +14,22 @@ use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_tungstenite::{
-    connect_async,
-    tungstenite::{Error as WsError, Message as Ws, client::IntoClientRequest, http::HeaderValue},
+    connect_async_with_config,
+    tungstenite::{Error as WsError, Message as Ws, client::IntoClientRequest, http::HeaderValue, protocol::WebSocketConfig},
 };
 
-use super::{answer::invisible, endpoint};
+use super::{answer::shown, endpoint};
 use crate::words::{fill, tr};
 
 const PROTOCOL_VERSION: u64 = 1;
 /// goose's working directory for sessions: the agent's own home.
 const AGENT_CWD: &str = "/var/lib/ai";
 const MAX_ARGS_SHOWN: usize = 10_000;
+/// The longest message that is read at all.
+const MAX_MESSAGE: usize = 16 << 20;
+/// As much of one answer as the panel takes, in bytes: many times what a model
+/// writes. Whatever listens on goose's port could otherwise fill the memory.
+const MAX_ANSWER: usize = 400_000;
 
 /// From the connection to the terminal.
 #[derive(Debug, Clone)]
@@ -40,6 +45,8 @@ pub enum Event {
     /// The answer to a prompt is complete.
     TurnEnded,
     PromptFailed(String),
+    /// The rest of the answer is not shown.
+    TooLong,
 }
 
 #[derive(Debug, Clone)]
@@ -139,6 +146,7 @@ pub fn check(question: Option<String>) -> i32 {
             Event::Text(t) => print!("{t}"),
             Event::ToolCall { title, .. } => println!("\n  tool: {title}"),
             Event::ToolFailed { id } => println!("\n  tool failed: {id}"),
+            Event::TooLong => println!("\n  {}", tr("The rest of the answer is not shown: it is too long.")),
             Event::Permission(p) => {
                 println!("\n  approval asked for {} {}: refused (--check never allows)", p.title, p.arguments);
                 let _ = tx.send(Command::Answer { request_id: p.request_id, option_id: p.reject_once });
@@ -177,6 +185,9 @@ struct Conn {
     loads: bool,
     prompting: bool,
     tools: HashMap<String, String>,
+    /// How much of the answer has come, and whether that was too much.
+    received: usize,
+    cut: bool,
 }
 
 impl Conn {
@@ -197,6 +208,18 @@ impl Conn {
             Some(sid) => self.request(Pending::LoadSession, "session/load", json!({"sessionId": sid, "cwd": AGENT_CWD, "mcpServers": []})),
             None => self.new_session(),
         }
+    }
+
+    /// Takes `n` of what one answer may be. The first time there is not enough,
+    /// goose is asked to stop and the user is told.
+    fn room(&mut self, n: usize, send: &mut Vec<Value>, out: impl Fn(Event)) -> bool {
+        self.received = self.received.saturating_add(n);
+        if self.received > MAX_ANSWER && !self.cut {
+            self.cut = true;
+            send.extend(self.cancel());
+            out(Event::TooLong);
+        }
+        !self.cut
     }
 
     fn cancel(&self) -> Option<Value> {
@@ -230,7 +253,8 @@ async fn talk(
     let mut req = ep.url.as_str().into_client_request().map_err(|e| format!("{}: {e}", ep.url))?;
     let secret = HeaderValue::from_str(&ep.secret).map_err(|_| "the ACP secret is not a valid header value")?;
     req.headers_mut().insert("X-Secret-Key", secret);
-    let ws = match tokio::time::timeout(Duration::from_secs(10), connect_async(req)).await {
+    let limits = WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE)).max_frame_size(Some(MAX_MESSAGE));
+    let ws = match tokio::time::timeout(Duration::from_secs(10), connect_async_with_config(req, Some(limits), false)).await {
         Err(_) => return Err(format!("{} {}", tr("No answer from goose at"), ep.url)),
         Ok(Err(WsError::Http(r))) if r.status().as_u16() == 401 => {
             return Err(tr("goose refused the ACP secret (401). Run system/install-agent.sh again.").into());
@@ -310,7 +334,13 @@ async fn talk(
                     },
                     Incoming::Request { id, method, params } => {
                         if method == "session/request_permission" {
-                            out(Event::Permission(permission(id, &params, &conn.tools)));
+                            let p = permission(id.clone(), &params, &conn.tools);
+                            // Its arguments are only there until it is answered.
+                            if conn.room(100 + p.title.len(), &mut send, out) {
+                                out(Event::Permission(p));
+                            } else {
+                                send.push(answer(id, None));
+                            }
                         } else {
                             // fs/*, terminal/*: we announce no such capabilities.
                             send.push(json!({"jsonrpc": "2.0", "id": id, "error": {
@@ -319,8 +349,23 @@ async fn talk(
                     }
                     // Words of a session that has been closed do not belong in the new one.
                     Incoming::Update { session, update } => {
-                        if session.is_none() || session == conn.session {
-                            update_event(&update, &mut conn.tools).into_iter().for_each(out);
+                        if !conn.cut && (session.is_none() || session == conn.session) {
+                            let left = MAX_ANSWER.saturating_sub(conn.received);
+                            match update_event(&update, &mut conn.tools) {
+                                Some(Event::Text(mut t)) => {
+                                    let room = conn.room(t.len() + 8, &mut send, |_| {});
+                                    t.truncate(t.floor_char_boundary(left));
+                                    out(Event::Text(t));
+                                    if !room {
+                                        out(Event::TooLong);
+                                    }
+                                }
+                                Some(Event::ToolCall { id, title }) if conn.room(100 + id.len() + title.len(), &mut send, out) => {
+                                    out(Event::ToolCall { id, title });
+                                }
+                                Some(e @ Event::ToolFailed { .. }) if conn.room(100, &mut send, out) => out(e),
+                                _ => {}
+                            }
                         }
                     }
                     Incoming::Other => {}
@@ -336,6 +381,8 @@ async fn talk(
                     (Some(sid), false) => {
                         let params = json!({"sessionId": sid, "prompt": [{"type": "text", "text": prompt}]});
                         send.push(conn.request(Pending::Prompt, "session/prompt", params));
+                        (conn.received, conn.cut) = (0, false);
+                        conn.tools.clear();
                         conn.prompting = true;
                     }
                 },
@@ -386,6 +433,7 @@ fn classify(msg: &Value) -> Incoming {
                         let data = data.as_str().map(str::to_string).unwrap_or_else(|| data.to_string());
                         text = format!("{text}: {data}");
                     }
+                    text.truncate(text.floor_char_boundary(2000));
                     Err(text)
                 }
                 None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
@@ -412,7 +460,7 @@ fn update_event(update: &Value, tools: &mut HashMap<String, String>) -> Option<E
             let id = s(update, "toolCallId").unwrap_or_default();
             let title = s(update, "title").unwrap_or_else(|| "tool".into());
             tools.insert(id.clone(), title.clone());
-            Some(Event::ToolCall { id, title })
+            Some(Event::ToolCall { id, title: shown(&title) })
         }
         "tool_call_update" if s(update, "status").as_deref() == Some("failed") => {
             Some(Event::ToolFailed { id: s(update, "toolCallId").unwrap_or_default() })
@@ -464,20 +512,6 @@ fn short(text: &str) -> String {
     let at = |i: usize| text.char_indices().nth(i).map_or(text.len(), |(i, _)| i);
     let left_out = fill("[… {n} characters are not shown …]", &[("n", &(n - MAX_ARGS_SHOWN))]);
     format!("{}\n\n{left_out}\n\n{}", &text[..at(MAX_ARGS_SHOWN / 2)], &text[at(n - MAX_ARGS_SHOWN / 2)..])
-}
-
-/// Characters that hide, or that make the text look like something else, as
-/// their numbers.
-fn shown(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if invisible(c) || c.is_control() && !matches!(c, '\n' | '\t') {
-            out.push_str(&format!("<U+{:04X}>", c as u32));
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 fn answer(request_id: Value, option_id: Option<String>) -> Value {
@@ -535,6 +569,21 @@ mod tests {
         assert!(matches!(update_event(&failed, &mut tools), Some(Event::ToolFailed { id }) if id == "t1"));
         let done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"});
         assert!(update_event(&done, &mut tools).is_none());
+    }
+
+    #[test]
+    fn an_answer_without_an_end_is_cut() {
+        let mut c = Conn { session: Some("s".into()), prompting: true, ..Default::default() };
+        let (told, mut send) = (std::cell::Cell::new(0), Vec::new());
+        let out = |e| if matches!(e, Event::TooLong) { told.set(told.get() + 1) };
+        assert!(c.room(MAX_ANSWER, &mut send, out));
+        assert!(send.is_empty());
+        for _ in 0..3 {
+            assert!(!c.room(1, &mut send, out));
+        }
+        // Said once, and goose is asked to stop.
+        assert_eq!((told.get(), send.len()), (1, 1));
+        assert_eq!(send[0]["method"], "session/cancel");
     }
 
     #[test]

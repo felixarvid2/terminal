@@ -4,18 +4,18 @@ Det som visas i en terminal kan komma från vem som helst: en server, en fil du 
 
 ## Urklipp
 
-- Program kan lägga text i urklipp (OSC 52), även från en server. Det går bara från rutan du använder i fönstret du använder, och högst 32 kB åt gången. `clipboard_write = false` stänger av det.
+- Program kan lägga text i urklipp (OSC 52), även från en server. Det går bara från rutan du använder i fönstret du använder, och högst 32 kB text åt gången. Längre text läggs inte dit alls. `clipboard_write = false` stänger av det.
 - Program kan aldrig läsa urklipp.
 
 ## Inklistring
 
 - Kontrolltecken tas bort ur det du klistrar in. De kan annars avsluta inklistringen i förtid, sudda det du ser eller trycka på tangenter åt dig.
-- Tar programmet emot text rad för rad frågar fönstret först och visar de första raderna. Moderna skal gör inte det, så där ligger texten kvar på prompten tills du trycker Enter.
+- Tar programmet emot text rad för rad frågar fönstret först och visar de första raderna. Moderna skal gör inte det, så där ligger texten kvar på prompten tills du trycker Enter. Fönstret frågar kärnan om programmet läser rad för rad, så en utskrift kan inte påstå något annat. Undantaget är ett enkelt skal på en server du är inloggad på: där syns det inte härifrån.
 
 ## Länkar
 
 - Bara `http`, `https` och `mailto` öppnas och bara när du håller Ctrl och klickar.
-- Ett program kan ge en länk en annan text än adressen. Då visas adressen i kanten av rutan när du håller Ctrl över länken.
+- Ett program kan ge en länk en annan text än adressen. Då visas adressen i kanten av rutan när du håller Ctrl över länken. Dolda tecken visas med sina nummer. Bokstäver i datornamnet som kan förväxlas med andra visas som i nätets egen form (`xn--…`), även när texten är densamma som adressen.
 
 ## Bilder
 
@@ -50,11 +50,12 @@ Det som visas i en terminal kan komma från vem som helst: en server, en fil du 
 ## Agenten
 
 - Inget skickas förrän du ber om det och då bara till `goose serve`. Goose skickar i sin tur frågan till modellen du har valt där.
-- Lösenord och nycklar stryks innan. Reglerna känner igen vanliga mönster, inte alla hemligheter. Slå på `review` om du vill läsa allt först.
+- Lösenord och nycklar stryks innan. Reglerna känner igen vanliga mönster, inte alla hemligheter: till exempel inte kolumner i en CSV-fil eller det som är kodat som base64. Slå på `review` om du vill läsa allt först.
 - Ett kommando som agenten föreslår läggs på prompten. Kontrolltecken och osynliga tecken är borta. Du trycker Enter själv.
 - Vill agenten använda ett verktyg ser du alla argument. Osynliga tecken visas med sina nummer. Är texten mycket lång står det hur mycket som har utelämnats.
 - *Tillåt alltid* sparas av goose och gäller även senare samtal.
-- Utskriften från ett kommando kan innehålla text som försöker lura agenten. Därför bestämmer du över både kommandon och verktyg. Fönstret varnar också för kommandon som tar bort eller skriver över något.
+- Utskriften från ett kommando kan innehålla text som försöker lura agenten. Därför bestämmer du över både kommandon och verktyg. Fönstret varnar också för kommandon som tar bort eller skriver över något. Det är en hjälp för ögat: den som vill kan skriva ett farligt kommando så att varningen uteblir.
+- Mycket långa svar kortas av, så att ett program som utger sig för att vara goose inte kan fylla minnet.
 - Hemligheten till goose skickas okrypterad. Det är ofarligt på den egna datorn, där goose lyssnar från början. Sätt inte `host` i `/etc/ai/agent.toml` till en dator på nätet.
 
 ## Det som sparas

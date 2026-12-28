@@ -20,7 +20,7 @@ use alacritty_terminal::{
 };
 
 use crate::{
-    agent::{Entry, Status},
+    agent::{Entry, Status, answer},
     app::{App, Focus, Overlay},
     field::Field,
     gfx::Rect,
@@ -444,6 +444,12 @@ impl App {
                     node.set_toggled(if on { Toggled::True } else { Toggled::False });
                 }
                 Action::Panel => node.set_expanded(self.panel.open),
+                // It stands above the button.
+                Action::Insert(command) => {
+                    if let Some(warning) = answer::warning(command) {
+                        node.set_description(warning);
+                    }
+                }
                 _ => {}
             }
             t.add(of_action(&hit.action), node);
