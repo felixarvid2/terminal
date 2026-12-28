@@ -15,7 +15,6 @@ use alacritty_terminal::{
     index::{Point, Side},
     selection::{Selection, SelectionType},
     term::{TermMode, search::Match, viewport_to_point},
-    vte::ansi::Rgb,
 };
 use winit::{
     application::ApplicationHandler,
@@ -700,7 +699,10 @@ impl App {
         if self.theme != theme || theme::now() != window {
             self.theme = theme;
             theme::set(window);
-            self.tabs.iter().flat_map(|t| &t.panes).for_each(|p| p.session.set_light(!window.dark));
+            self.tabs.iter().flat_map(|t| &t.panes).for_each(|p| {
+                p.session.set_theme(self.theme.clone());
+                p.session.set_light(!window.dark);
+            });
             // Every row is made anew.
             self.win.iter_mut().for_each(|w| w.text.generation += 1);
             self.redraw();
@@ -1881,7 +1883,6 @@ impl App {
         let shown = i == self.active;
         let active = shown && self.tabs[i].active == id;
         let seen = shown && self.focused && (active || !self.tabs[i].zoomed);
-        let theme = self.theme.clone();
         let offers = self.config.agent.enabled && self.config.agent.offer_help;
         let Some(tab) = self.find_mut(id) else { return };
         match event {
@@ -1921,10 +1922,6 @@ impl App {
                         alacritty_terminal::term::ClipboardType::Selection => c.mark(text),
                     }
                 }
-            }
-            SessionEvent::ColorRequest(n, format) => {
-                let [r, g, b, _] = theme.index(n, tab.session.term.lock().colors()).0;
-                tab.session.write(format(Rgb { r, g, b }).into_bytes());
             }
             SessionEvent::CommandStarted => {
                 tab.running = Some(Instant::now());

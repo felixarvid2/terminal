@@ -244,7 +244,7 @@ impl App {
     fn start(&mut self, launch: Launch, cwd: Option<PathBuf>, size: Size) -> Option<Pane> {
         let (id, notify) = self.notify_of();
         let name = launch.name().to_string();
-        match Session::start(&self.config.terminal, launch, cwd, size, self.cell(), self.keeps(), notify) {
+        match Session::start((&self.config.terminal, self.theme.clone()), launch, cwd, size, self.cell(), self.keeps(), notify) {
             Ok(session) => {
                 let mut pane = Pane::new(id, session);
                 pane.hold = self.keeper.as_ref().and_then(|k| k.keep(new_key(), &pane.session).ok());
@@ -268,7 +268,7 @@ impl App {
         // Without a pane it is ended.
         let hold = self.keeper.as_ref()?.hold(kept.key);
         let (id, notify) = self.notify_of();
-        match Session::adopt(&self.config.terminal, kept, handles, Some(self.cell()), notify) {
+        match Session::adopt((&self.config.terminal, self.theme.clone()), kept, handles, Some(self.cell()), notify) {
             Ok((session, before)) => {
                 let ran = before.ran.into_iter().zip(1..).map(|(f, id)| Finished { id, ..f }).collect();
                 Some(Pane { hold: Some(hold), title: before.title, running: before.running, ran, ..Pane::new(id, session) })

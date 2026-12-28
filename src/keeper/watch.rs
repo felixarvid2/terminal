@@ -7,8 +7,6 @@ use std::{
     sync::{Arc, mpsc::{Receiver, Sender, channel}},
 };
 
-use alacritty_terminal::vte::ansi::Rgb;
-
 use super::{Arrived, Client, Event};
 use crate::{
     config::Config,
@@ -47,19 +45,13 @@ fn watch(dir: &Path, client: &Arc<Client>, arrived: Arrived, config: &Config, te
         let hold = client.hold(key);
         let tell = tell.clone();
         let notify = move |e| drop(tell.send(What::Terminal(key, e)));
-        if let Ok((session, _)) = Session::adopt(&config.terminal, kept, handles, None, notify) {
+        if let Ok((session, _)) = Session::adopt((&config.terminal, theme.clone()), kept, handles, None, notify) {
             sessions.insert(key, session);
             holds.insert(key, hold);
         }
     }
     while !sessions.is_empty() {
         match told.recv() {
-            Ok(What::Terminal(key, SessionEvent::ColorRequest(n, format))) => {
-                if let Some(s) = sessions.get(&key) {
-                    let [r, g, b, _] = theme.index(n, s.term.lock().colors()).0;
-                    s.write(format(Rgb { r, g, b }).into_bytes());
-                }
-            }
             Ok(What::Terminal(key, SessionEvent::Exited { .. })) => {
                 sessions.remove(&key);
                 holds.remove(&key);

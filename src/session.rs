@@ -41,6 +41,7 @@ use crate::{
     ssh::Call,
     stream::{Piece, Progress, Screen, Stream, scheme},
     shell::{self, Launch},
+    theme::Theme,
     words::tr,
 };
 
@@ -56,7 +57,6 @@ pub enum SessionEvent {
     Title(Option<String>),
     Bell,
     ClipboardStore(ClipboardType, String),
-    ColorRequest(usize, Arc<dyn Fn(Rgb) -> String + Send + Sync>),
     CommandStarted,
     CommandEnded(Finished),
     /// To a server, or back.
@@ -77,6 +77,8 @@ type Notify = Arc<dyn Fn(SessionEvent) + Send + Sync>;
 
 enum Msg {
     Write(Cow<'static, [u8]>),
+    /// The program asks what a colour is, and how it wants to be told.
+    Color(usize, Arc<dyn Fn(Rgb) -> String + Send + Sync>),
     Resize(WindowSize),
     /// The colours have changed.
     Theme,
@@ -99,6 +101,7 @@ struct Shared {
     /// Or the colours (mode 2031).
     tell_theme: AtomicBool,
     light: AtomicBool,
+    theme: Mutex<Theme>,
     /// Nobody will see what is left.
     closing: AtomicBool,
     /// What another process has already read is carried out once more: it has
@@ -159,7 +162,7 @@ impl Pipe {
 }
 
 impl Shared {
-    fn new(size: WindowSize) -> io::Result<Self> {
+    fn new(size: WindowSize, theme: Theme) -> io::Result<Self> {
         Ok(Self {
             queue: Mutex::default(),
             poller: Arc::new(Poller::new()?),
@@ -170,6 +173,7 @@ impl Shared {
             tell_size: AtomicBool::new(false),
             tell_theme: AtomicBool::new(false),
             light: AtomicBool::new(false),
+            theme: Mutex::new(theme),
             closing: AtomicBool::new(false),
             past: AtomicBool::new(false),
             log: Mutex::default(),
@@ -214,7 +218,7 @@ impl EventListener for Proxy {
             TermEvent::ResetTitle => (self.notify)(SessionEvent::Title(None)),
             TermEvent::Bell => (self.notify)(SessionEvent::Bell),
             TermEvent::ClipboardStore(kind, text) => (self.notify)(SessionEvent::ClipboardStore(kind, text)),
-            TermEvent::ColorRequest(i, format) => (self.notify)(SessionEvent::ColorRequest(i, format)),
+            TermEvent::ColorRequest(i, format) => self.shared.send(Msg::Color(i, format)),
             // Osc52::OnlyCopy: the clipboard is never read by programs.
             _ => {}
         }
@@ -297,7 +301,7 @@ pub struct Handles {
 impl Session {
     /// `kept`: with a log, so that another process can go on with it.
     pub fn start(
-        config: &config::Terminal,
+        (config, theme): (&config::Terminal, Theme),
         mut launch: Launch,
         cwd: Option<PathBuf>,
         size: Size,
@@ -313,7 +317,7 @@ impl Session {
         // Each line as if it had been typed. A tab would be a question.
         let first = launch.first.take().map(|f| input::paste(&f.replace('\t', " "), TermMode::NONE)).filter(|f| !f.is_empty());
         let mut first = first.map(|f| [f, b"\r".to_vec()].concat());
-        let shared = Arc::new(Shared::new(window)?);
+        let shared = Arc::new(Shared::new(window, theme)?);
         // The terminal works without one.
         *shared.log.lock().unwrap() = kept.then(Log::new).and_then(Result::ok);
         let notify: Notify = Arc::new(notify);
@@ -329,7 +333,7 @@ impl Session {
 
     /// Goes on with a terminal that another process has let go of.
     pub fn adopt(
-        config: &config::Terminal,
+        (config, theme): (&config::Terminal, Theme),
         kept: Kept,
         handles: Handles,
         cell: Option<(u32, u32)>,
@@ -344,7 +348,7 @@ impl Session {
         let (cols, rows, w, h) = known.map_or((80, 24, 0, 0), |s| (s.ws_col.max(2), s.ws_row.max(1), s.ws_xpixel, s.ws_ypixel));
         let size = Size { cols: cols.into(), rows: rows.into() };
         let cell = cell.unwrap_or((u32::from(w / cols).max(1), u32::from(h / rows).max(1)));
-        let shared = Arc::new(Shared::new(window_size(size, cell))?);
+        let shared = Arc::new(Shared::new(window_size(size, cell), theme)?);
         let notify: Notify = Arc::new(notify);
         let proxy = Proxy { shared: shared.clone(), notify: notify.clone() };
         let make = |columns: usize, rows: usize, limit: usize| {
@@ -423,6 +427,10 @@ impl Session {
     /// The settings have changed.
     pub fn set_options(&self, config: &config::Terminal) {
         self.term.lock().set_options(options_for(config), config.scrollback);
+    }
+
+    pub fn set_theme(&self, theme: Theme) {
+        *self.shared.theme.lock().unwrap() = theme;
     }
 
     pub fn set_light(&self, light: bool) {
@@ -763,6 +771,7 @@ impl Worker {
     fn run(self, mut pty: Pty) {
         let started = Instant::now();
         let (shared, notify, shell, ssh) = (self.shared.clone(), self.notify.clone(), self.shell, self.name == "ssh");
+        let term = self.term.clone();
         let pipe = Arc::new(Pipe::default());
         let other_end = pipe.clone();
         let screen = std::thread::Builder::new().name("screen".into()).spawn(move || self.carry_out(&other_end));
@@ -771,6 +780,11 @@ impl Worker {
         let finish = |then: &dyn Fn(&mut Worker)| {
             pipe.close();
             screen.join().iter_mut().for_each(then);
+        };
+        // Not by the window: it may be on its way out.
+        let color = |i: usize, format: &dyn Fn(Rgb) -> String| {
+            let [r, g, b, _] = shared.theme.lock().unwrap().index(i, term.lock().colors()).0;
+            format(Rgb { r, g, b })
         };
         let mut unwritten: VecDeque<u8> = VecDeque::new();
         let mut writable = false;
@@ -800,10 +814,11 @@ impl Worker {
                 Err(_) => break None,
                 Ok(_) => {}
             }
-            let messages = std::mem::take(&mut *shared.queue.lock().unwrap());
-            for msg in messages {
+            let mut messages = std::mem::take(&mut *shared.queue.lock().unwrap()).into_iter();
+            while let Some(msg) = messages.next() {
                 match msg {
                     Msg::Write(bytes) => unwritten.extend(bytes.iter()),
+                    Msg::Color(i, format) => unwritten.extend(color(i, &*format).bytes()),
                     Msg::Resize(size) => {
                         pty.resize(size);
                         if shared.tell_size.load(Ordering::Relaxed) {
@@ -826,8 +841,13 @@ impl Worker {
                         // the terminal as it is now.
                         finish(&|w| w.keep(true));
                         let last = std::mem::take(&mut *shared.queue.lock().unwrap());
-                        let last = last.iter().filter_map(|m| if let Msg::Write(b) = m { Some(&**b) } else { None });
-                        last.for_each(|b| unwritten.extend(b));
+                        for msg in messages.chain(last) {
+                            match msg {
+                                Msg::Write(bytes) => unwritten.extend(bytes.iter()),
+                                Msg::Color(i, format) => unwritten.extend(color(i, &*format).bytes()),
+                                _ => {}
+                            }
+                        }
                         let end = Instant::now() + PASTE;
                         while !write(&pty, &mut unwritten) && Instant::now() < end {
                             std::thread::sleep(Duration::from_millis(5));
@@ -914,7 +934,7 @@ impl Worker {
     /// Without a PTY, for the measurements in bench.rs.
     #[cfg(test)]
     pub(crate) fn alone(size: Size) -> Self {
-        let shared = Arc::new(Shared::new(window_size(size, (10, 22))).unwrap());
+        let shared = Arc::new(Shared::new(window_size(size, (10, 22)), Theme::new(&Default::default())).unwrap());
         let notify: Notify = Arc::new(|_| {});
         let config = term::Config { scrolling_history: Screen::<Proxy>::history_for(10_000), ..Default::default() };
         let proxy = Proxy { shared: shared.clone(), notify: notify.clone() };
@@ -1163,7 +1183,7 @@ mod tests {
         fn new(launch: Launch) -> Self {
             let (tx, events) = channel();
             let session = Session::start(
-                &Default::default(), launch, Some("/tmp".into()), Size { cols: 80, rows: 24 }, (8, 16), true,
+                (&Default::default(), Theme::new(&Default::default())), launch, Some("/tmp".into()), Size { cols: 80, rows: 24 }, (8, 16), true,
                 move |e| drop(tx.send(e)),
             )
             .unwrap();
@@ -1345,6 +1365,19 @@ mod tests {
         }
     }
 
+    /// In the order they were asked, and by nobody else than the session.
+    #[test]
+    fn questions_are_answered() {
+        let ask = "stty raw -echo; printf '\\033]12;#010203\\007\\033]12;?\\007\\033[c\\033]11;?\\007'; dd bs=1 count=50 2>/dev/null | tr '\\033\\007' 'E.'; exec sleep 60";
+        let tab = Tab::new(Launch::command(&["sh".into(), "-c".into(), ask.into()]));
+        let end = Instant::now() + Duration::from_secs(15);
+        let right = |s: &str| s.contains("E]12;rgb:0101/0202/0303.E[?") && s.contains("cE]11;rgb:");
+        while !right(&tab.screen()) {
+            assert!(Instant::now() < end, "{}", tab.screen());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn zsh_tells_what_failed() {
         let Some((tab, home)) = shell("zsh", (".zshrc", "PS1='test> '\nsetopt hist_ignore_space\nhej() { echo hej }\n")) else { return };
@@ -1447,7 +1480,7 @@ mod tests {
             let kept = Kept { key: 1, pid: self.session.pid(), launch, fresh: false };
             self.session.release();
             let (tx, events) = channel();
-            let (session, before) = Session::adopt(&Default::default(), kept, handles, Some((8, 16)), move |e| drop(tx.send(e))).unwrap();
+            let (session, before) = Session::adopt((&Default::default(), Theme::new(&Default::default())), kept, handles, Some((8, 16)), move |e| drop(tx.send(e))).unwrap();
             (Self { session, events }, before)
         }
 
@@ -1555,7 +1588,7 @@ mod tests {
             }
             let files = worker.shared.log.lock().unwrap().as_ref().unwrap().files().each_ref().map(|f| f.try_clone().unwrap());
             let past = Log::open(files).1.unwrap();
-            let shared = Arc::new(Shared::new(window_size(Size { cols: 80, rows: 24 }, (10, 22))).unwrap());
+            let shared = Arc::new(Shared::new(window_size(Size { cols: 80, rows: 24 }, (10, 22)), Theme::new(&Default::default())).unwrap());
             shared.past.store(true, Ordering::Relaxed);
             let notify: Notify = Arc::new(|_| {});
             let proxy = Proxy { shared: shared.clone(), notify: notify.clone() };
