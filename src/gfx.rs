@@ -1255,7 +1255,7 @@ const MESA_EGL: &str = "/usr/share/glvnd/egl_vendor.d/50_mesa.json";
 impl LetNvidiaSleep {
     fn if_unused(card: &str) -> Self {
         let mut set = Vec::new();
-        if card == "auto" && nvidia_is_unused(Path::new("/sys/class/drm")) {
+        if is_not_nvidia(card) && nvidia_is_unused(Path::new("/sys/class/drm")) {
             let mesa = Path::new(MESA_EGL).exists().then_some(("__EGL_VENDOR_LIBRARY_FILENAMES", MESA_EGL));
             for (k, v) in [("VK_LOADER_DRIVERS_DISABLE", "*nvidia*")].into_iter().chain(mesa) {
                 if std::env::var_os(k).is_none() {
@@ -1278,6 +1278,13 @@ impl Drop for LetNvidiaSleep {
             unsafe { std::env::remove_var(k) };
         }
     }
+}
+
+/// Whether the card in the settings is surely another one: "auto", or a name
+/// that only AMD's and Intel's cards have. Anything else may be NVIDIA's.
+fn is_not_nvidia(card: &str) -> bool {
+    let card = card.to_lowercase();
+    card == "auto" || ["amd", "radeon", "radv", "intel"].iter().any(|name| card.contains(name))
 }
 
 /// Whether there is an NVIDIA card with no screen, and another card with one.
@@ -1324,6 +1331,16 @@ mod tests {
         assert!(!nvidia_is_unused(&dir));
         fs::remove_dir_all(&dir).unwrap();
         assert!(!nvidia_is_unused(&dir));
+    }
+
+    #[test]
+    fn nvidia_sleeps_when_another_card_is_wanted() {
+        for card in ["auto", "radeon", "AMD Radeon 780M", "Intel"] {
+            assert!(is_not_nvidia(card), "{card}");
+        }
+        for card in ["nvidia", "GeForce", "RTX 5060", "780m", ""] {
+            assert!(!is_not_nvidia(card), "{card}");
+        }
     }
 
     #[test]
