@@ -20,8 +20,10 @@ use screen::Screen;
 type Pixel = u32;
 
 pub struct Soft {
-    window: Arc<Window>,
+    /// Before the window, which it belongs to: that is the order in which they
+    /// go away.
     screen: Screen,
+    window: Arc<Window>,
     size: (usize, usize),
     mask: Vec<u8>,
     color: Vec<Pixel>,
