@@ -108,8 +108,11 @@ fn say(name: &str, value: f64, unit: &str) {
 fn bench_parse() {
     let mb = 32 << 20;
     for (name, bytes) in [("plain", plain(mb)), ("colored", colored(mb)), ("unicode", unicode(mb)), ("full screen", full_screen(mb))] {
+        if std::env::var("AI_TERMINAL_BENCH").is_ok_and(|only| only != name) {
+            continue;
+        }
         let mut worker = session::Worker::alone(SIZE);
-        let t = fastest(3, || bytes.chunks(session::READ).for_each(|c| worker.process(c)));
+        let t = fastest(if std::env::var("AI_TERMINAL_BENCH").is_ok() { 20 } else { 3 }, || bytes.chunks(session::READ).for_each(|c| worker.process(c)));
         say(&format!("parse, {name}"), bytes.len() as f64 / 1e6 / t.as_secs_f64(), "MB/s");
     }
 }

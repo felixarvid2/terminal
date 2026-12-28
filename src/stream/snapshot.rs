@@ -586,11 +586,30 @@ mod tests {
             assert!(grid.packed().map(|(_, used)| used).sum::<usize>() > 100);
             assert!(before == all(grid));
 
+            // The first row of each line, as if nothing was packed.
+            let term = &s.term;
+            let (top, cursor) = (term.topmost_line().0, term.grid().cursor.point.line.0);
+            let wraps = |l: i32| term.grid()[Line(l)][term.last_column()].flags.contains(Flags::WRAPLINE);
+            let known = crate::blocks::starts(term);
+            assert!(known.into_iter().eq((top..=cursor).rev().filter(|l| *l == top || !wraps(l - 1))));
+
             let (mut one, mut other, mut looks) = (Writer::default(), Writer::default(), Looks::default());
-            write_rows(&mut one, grid);
-            other.number(grid.history_size());
+            write_rows(&mut one, s.grid_mut());
+            other.number(s.grid().history_size());
             before.iter().for_each(|row| write_row(&mut other, &mut looks, row));
             same(&one.0, &other.0, "rows");
+
+            // Another width: once with rows that stay packed, once with rows
+            // that somebody may have written to.
+            let mut slow = s.grid().clone();
+            for _ in 0..4 {
+                (-(slow.history_size() as i32)..0).for_each(|l| slow[Line(l)][Column(0)].flags |= Flags::empty());
+                let (lines, columns) = (1 + dice.roll(10), 2 + dice.roll(60));
+                s.grid_mut().resize(true, lines, columns);
+                slow.resize(true, lines, columns);
+                assert!(all(s.grid_mut()) == all(&mut slow));
+                assert_eq!(s.grid().cursor.point, slow.cursor.point);
+            }
         });
     }
 

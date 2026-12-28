@@ -393,6 +393,9 @@ pub struct Stream {
     pub picture: Option<Request>,
     /// For REP, which repeats it.
     last: Option<char>,
+    /// Characters that take one cell each, for `characters`: only kept so that
+    /// there is room for them.
+    simple: Vec<char>,
     /// SO: the other character set is in use.
     shifted: bool,
     /// The window's title, and those that programs have put aside.
@@ -421,7 +424,7 @@ enum End {
 impl Stream {
     pub fn new() -> Self {
         Self {
-            vte: Processor::new(), carry: Vec::new(), string: None, osc: Vec::new(), long: Vec::new(), reader: Reader::default(), picture: None, last: None, shifted: false, title: None,
+            vte: Processor::new(), carry: Vec::new(), string: None, osc: Vec::new(), long: Vec::new(), reader: Reader::default(), picture: None, last: None, simple: Vec::new(), shifted: false, title: None,
             titles: Vec::new(), sync: None, done: false, tell_size: false, tell_theme: false, light: false,
         }
     }
@@ -603,7 +606,7 @@ impl Stream {
             // SAFETY: from_utf8 has just said that they are valid up to there.
             Err(e) => (unsafe { std::str::from_utf8_unchecked(&part[..e.valid_up_to()]) }, Some(e.error_len())),
         };
-        let (mut simple, mut count) = ([' '; PART], 0);
+        let mut simple = std::mem::take(&mut self.simple);
         for c in good.chars() {
             if ('\u{80}'..'\u{a0}').contains(&c) {
                 // Control characters, which mean nothing.
@@ -611,15 +614,16 @@ impl Stream {
             }
             self.last = Some(c);
             if narrow(c) || c.width() == Some(1) {
-                simple[count] = c;
-                count += 1;
+                simple.push(c);
             } else {
-                write(screen, &simple[..count]);
-                count = 0;
+                write(screen, &simple);
+                simple.clear();
                 screen.input(c);
             }
         }
-        write(screen, &simple[..count]);
+        write(screen, &simple);
+        simple.clear();
+        self.simple = simple;
         let wrong = match bad {
             None => 0,
             // It may go on in the next bytes.

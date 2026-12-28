@@ -795,16 +795,21 @@ mod tests {
         assert!(known.iter().all(|(name, glyph)| [&font.family, SYMBOLS].contains(&name.as_str()) && *glyph != 0));
         assert!(!t.wants_fonts());
         let own = t.fonts.db().len();
-        t.cell_glyph('日', &[], WIDE);
+        // Something that one of the computer's fonts has, if any does.
+        let installed = Installed::find();
+        let c = "日한ภ😀ⴰअא".chars().find(|c| installed.with(*c).is_some());
+        let wanted = c.unwrap_or('日');
+        t.cell_glyph(wanted, &[], WIDE);
         assert!(t.wants_fonts() && !t.wants_fonts());
         // Not yet, rather than never.
-        assert_eq!(t.cell_glyph('日', &[], WIDE).kind, 0);
+        assert_eq!(t.cell_glyph(wanted, &[], WIDE).kind, 0);
         let before = t.generation;
-        assert!(t.complete(Installed::find()));
+        assert!(t.complete(installed));
         assert!(t.generation > before && t.fonts.db().len() == own);
-        assert_eq!(t.cell_glyph('日', &[], WIDE).kind, 1);
-        let ours = shapes(&mut t, "a日本b");
-        assert!(ours[0].0 == font.family && ours[1].0 != font.family && ours[1].0 == ours[2].0 && ours[1].1 != 0, "{ours:?}");
+        assert_ne!(t.cell_glyph(wanted, &[], WIDE).kind, 0);
+        let ours = shapes(&mut t, &format!("a{wanted}{wanted}b"));
+        assert!(ours[0].0 == font.family && ours[1].0 == ours[2].0, "{ours:?}");
+        assert_eq!((ours[1].0 != font.family, ours[1].1 != 0), (c.is_some(), c.is_some()), "{ours:?}");
         // Only that one was opened, and nothing more for what nobody has.
         let open = t.fonts.db().len();
         assert_eq!(shapes(&mut t, "\u{7fffe}\u{7ffff}").last().unwrap(), &(font.family.clone(), 0));

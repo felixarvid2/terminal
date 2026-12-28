@@ -225,6 +225,14 @@ impl GridCell for Cell {
         packed::unpack(packed)
     }
 
+    fn set_columns(packed: &mut Packed, columns: usize) -> bool {
+        packed.set_columns(columns)
+    }
+
+    fn whole_lines(packed: &Packed) -> bool {
+        packed.whole_lines()
+    }
+
     #[inline]
     fn is_empty(&self) -> bool {
         (self.c == ' ' || self.c == '\t')

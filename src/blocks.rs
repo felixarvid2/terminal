@@ -202,9 +202,21 @@ fn wraps<T>(term: &Term<T>, line: i32) -> bool {
 }
 
 /// The first row of each whole line, from the cursor's and up.
-fn starts<T>(term: &Term<T>) -> impl Iterator<Item = i32> {
-    let top = term.topmost_line().0;
-    (top..=term.grid().cursor.point.line.0).rev().filter(move |l| *l == top || !wraps(term, l - 1))
+pub fn starts<T>(term: &Term<T>) -> Vec<i32> {
+    let (top, mut line) = (term.topmost_line().0, term.grid().cursor.point.line.0);
+    let mut out = Vec::with_capacity((line - top + 1) as usize);
+    while line > top {
+        // Many at a time, where they need not be unpacked.
+        let known = term.grid().whole_lines(Line(line - 1)) as i32;
+        if known > 0 {
+            out.extend((line - known + 1..=line).rev());
+        } else if !wraps(term, line - 1) {
+            out.push(line);
+        }
+        line -= known.max(1);
+    }
+    out.push(top);
+    out
 }
 
 /// Another size, where the lines are wrapped in other places: the blocks
@@ -227,7 +239,7 @@ pub fn places<T: EventListener>(screen: &Screen<T>) -> Places {
         return Places::default();
     }
     let columns = screen.columns();
-    let first_rows: Vec<i32> = starts(&screen.term).collect();
+    let first_rows = starts(&screen.term);
     let place = |id: u64, column: usize| {
         let line = screen.line(id)?.0.min(screen.grid().cursor.point.line.0);
         let n = first_rows.partition_point(|first| *first > line);
@@ -248,7 +260,7 @@ pub fn put<T: EventListener>(screen: &mut Screen<T>, places: Places) {
         return;
     }
     let columns = screen.columns();
-    let first_rows: Vec<i32> = starts(&screen.term).collect();
+    let first_rows = starts(&screen.term);
     let find = |place: Option<Place>| {
         let (n, offset) = place?;
         // Not past the end of the line.

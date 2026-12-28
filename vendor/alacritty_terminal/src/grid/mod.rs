@@ -24,6 +24,13 @@ pub trait GridCell: Sized {
 
     fn unpack(packed: &Self::Packed) -> Vec<Row<Self>>;
 
+    /// Another width for packed rows, if nothing in them has to go to another
+    /// row for that. False: nothing has changed.
+    fn set_columns(packed: &mut Self::Packed, columns: usize) -> bool;
+
+    /// No row goes on in the next one. False: maybe.
+    fn whole_lines(packed: &Self::Packed) -> bool;
+
     /// Check if the cell contains any content.
     fn is_empty(&self) -> bool;
 
@@ -369,6 +376,11 @@ impl<T: GridCell> Grid<T> {
     /// `packed`.
     pub fn settle_all(&mut self) {
         self.raw.settle(0, 0);
+    }
+
+    /// See `Storage::whole_lines`.
+    pub fn whole_lines(&self, line: Line) -> usize {
+        self.raw.whole_lines(line)
     }
 
     /// See `Storage::packed`. The rows below these are found with an index as

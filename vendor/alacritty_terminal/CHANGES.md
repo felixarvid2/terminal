@@ -9,8 +9,9 @@ It was changed for ai-terminal:
   `grid/storage.rs` is written anew: only the screen and a few rows above it
   are cells. The others lie packed in `term/packed.rs`, 64 at a time, and are
   unpacked while somebody reads them. `Grid::settle` lets go of those.
-  `GridCell` has functions for this, and `grid/resize.rs` goes through the rows
-  one at a time instead of having them all twice.
+  `GridCell` has functions for this. `grid/resize.rs` goes through the rows one
+  at a time instead of having them all twice, and blocks where every row fits
+  stay packed.
 - **`Row::occ` is right after the width has changed.** Before, colours could
   stay where the screen had been cleared.
 - **Taken out**, as nothing uses it: the PTYs (`tty`), the event loop, `serde`,

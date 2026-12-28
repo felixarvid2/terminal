@@ -111,9 +111,16 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             self.cursor.point.column += 1;
         }
 
-        let rows = self.raw.take_all();
+        let mut rows = self.raw.take_all();
 
-        for (i, mut row) in (0..rows.len()).rev().zip(rows) {
+        loop {
+            // Most of the history need not be unpacked.
+            if reflow && !reversed.last_mut().is_some_and(|row| should_reflow(row)) {
+                rows.move_whole(&mut reversed);
+            }
+            let Some(mut row) = rows.next() else { break };
+            let i = rows.len();
+
             // Check if reflowing should be performed.
             let last_row = match reversed.last_mut() {
                 Some(last_row) if should_reflow(last_row) => last_row,
@@ -243,8 +250,15 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let mut new_raw = Builder::new(self.lines, columns);
         let mut buffered: Option<Vec<T>> = None;
 
-        let rows = self.raw.take_all();
-        for (i, mut row) in (0..rows.len()).rev().zip(rows) {
+        let mut rows = self.raw.take_all();
+        loop {
+            // Most of the history need not be unpacked.
+            if reflow && buffered.is_none() {
+                rows.move_whole(&mut new_raw);
+            }
+            let Some(mut row) = rows.next() else { break };
+            let i = rows.len();
+
             // Append lines left over from the previous row.
             if let Some(buffered) = buffered.take() {
                 // Add a column for every cell added before the cursor, if it goes beyond the new
