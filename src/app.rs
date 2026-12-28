@@ -1071,7 +1071,7 @@ impl App {
     fn insert(&mut self, command: &str) {
         let text = answer::clean(command);
         let Some(tab) = self.pane() else { return };
-        let bracketed = tab.mode().contains(TermMode::BRACKETED_PASTE);
+        let bracketed = tab.takes_pastes();
         let at_prompt = tab.at_prompt();
         if at_prompt && (bracketed || !text.contains('\n')) {
             // To this pane alone: only its command line has been looked at.
@@ -1120,7 +1120,7 @@ impl App {
     }
 
     fn paste(&mut self, text: String) {
-        let raw = |id: &u64| self.find(*id).is_some_and(|p| !p.mode().contains(TermMode::BRACKETED_PASTE));
+        let raw = |id: &u64| self.find(*id).is_some_and(|p| !p.takes_pastes());
         if text.contains(['\n', '\r']) && self.receivers().iter().any(raw) {
             // Every line would run at once, one alone as well.
             self.make_sure(Confirm::Paste(text));
@@ -1148,7 +1148,10 @@ impl App {
 
     fn write_to(&mut self, panes: &[u64], bytes: impl Fn(TermMode) -> Vec<u8>) {
         for pane in panes.iter().filter_map(|id| self.find(*id)) {
-            let bytes = bytes(pane.mode());
+            let mut mode = pane.mode();
+            // The marks around a paste would be text to it.
+            mode.set(TermMode::BRACKETED_PASTE, pane.takes_pastes());
+            let bytes = bytes(mode);
             if bytes.is_empty() {
                 continue;
             }
@@ -1900,7 +1903,8 @@ impl App {
                 }
             }
             SessionEvent::Title(title) => {
-                let seen = |c: &char| !c.is_control() && !answer::invisible(*c);
+                // Emoji may say that they are to be in colour.
+                let seen = |c: &char| !c.is_control() && (!answer::invisible(*c) || matches!(c, '\u{fe0e}' | '\u{fe0f}'));
                 tab.title = title.map(|t| t.chars().filter(seen).take(300).collect());
                 if active {
                     self.update_title();

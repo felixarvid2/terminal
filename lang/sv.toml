@@ -281,6 +281,7 @@
 "The program in the terminal may run each line at once." = "Programmet i terminalen kan köra varje rad direkt."
 "The question to the agent" = "Frågan till agenten"
 "the session is not open yet" = "samtalet är inte öppet än"
+"The rest of the answer is not shown: it is too long." = "Resten av svaret visas inte: det är för långt."
 "The setting could not be changed in config.toml. Open it, and change it there." = "Inställningen kunde inte ändras i config.toml. Öppna filen och ändra den där."
 "The settings have been read." = "Inställningarna har lästs in."
 "The shell has not told where the commands are (only bash, zsh and fish do)." = "Skalet har inte berättat var kommandona är (bara bash, zsh och fish gör det)."

@@ -97,6 +97,11 @@ impl Pane {
         *self.session.term.lock().mode()
     }
 
+    /// The program can take several lines without running them.
+    pub fn takes_pastes(&self) -> bool {
+        self.mode().contains(TermMode::BRACKETED_PASTE) && !self.session.by_line()
+    }
+
     pub fn report_focus(&self, focused: bool) {
         if self.mode().contains(TermMode::FOCUS_IN_OUT) {
             self.session.write(if focused { &b"\x1b[I"[..] } else { &b"\x1b[O"[..] });

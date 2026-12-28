@@ -243,11 +243,11 @@ impl App {
                 s.index.refresh(&term);
                 (matches, current) = (s.index.visible(&term), s.index.current(&term));
             }
-            // Where a link goes, if its text says something else.
-            let target = self.link.as_ref().filter(|(p, uri, m)| {
-                *p == id && term.bounds_to_string(*m.start(), *m.end()).replace('\n', "") != *uri
-            });
-            let target = target.map(|(_, uri, _)| uri.clone());
+            // Where a link goes, if its text says something else or may be
+            // read as something else.
+            let target = self.link.as_ref().filter(|(p, ..)| *p == id).map(|(_, uri, m)| (view::address(uri), m));
+            let target = target.filter(|(goes, m)| term.bounds_to_string(*m.start(), *m.end()).replace('\n', "") != *goes);
+            let target = target.map(|(goes, _)| goes);
             let marker = self.copy_mode.as_ref().filter(|_| in_use).map(|m| m.cursor(&term));
             let look = view::Look { focused, cursor_on: blink || !term.cursor_style().blinking, matches, current, link, marker };
             pane.view.update(&mut term, ui.text, &self.theme, &look);

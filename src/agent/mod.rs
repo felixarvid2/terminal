@@ -207,6 +207,7 @@ impl Agent {
                 self.answer(Choice::Deny);
                 self.permission = Some(p);
             }
+            Event::TooLong => self.entries.push(Entry::Problem(tr("The rest of the answer is not shown: it is too long.").into())),
             Event::TurnEnded => self.turn_ended(),
             Event::PromptFailed(e) => {
                 self.entries.push(Entry::Problem(format!(

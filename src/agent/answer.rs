@@ -184,9 +184,30 @@ pub fn clean(command: &str) -> String {
     seen.trim().to_string()
 }
 
-/// Zero-width characters and those that change the direction of the text.
+/// Characters that take no place or are drawn as nothing, and those that change
+/// the direction of the text: Unicode's Default_Ignorable_Code_Point, line
+/// separators and annotations.
 pub fn invisible(c: char) -> bool {
-    matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{ad}')
+    matches!(c,
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
+        | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
+        | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
+        // Tags, which can spell out a text that only a model reads.
+        | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// Characters that hide, or that make the text look like something else, as
+/// their numbers.
+pub fn shown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if invisible(c) || c.is_control() && !matches!(c, '\n' | '\t') {
+            out.push_str(&format!("<U+{:04X}>", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// What to know before running a suggested command. The model can be wrong,
@@ -277,6 +298,9 @@ mod tests {
         assert_eq!(clean("  ls\r\x1b[201~\x03 -l\n"), "ls[201~ -l");
         assert_eq!(clean("a \\\n\t-b"), "a \\\n\t-b");
         assert_eq!(clean("rm\u{202e} x\u{200b}"), "rm x");
+        // Tags, fillers and marks that say nothing.
+        assert_eq!(clean("echo x\u{e0072}\u{e006d}\u{3164}\u{61c}\u{ffa0}\u{2028}\u{fe0f}\u{e0100}w"), "echo xw");
+        assert_eq!(shown("a\u{e0072}\u{3164}"), "a<U+E0072><U+3164>");
     }
 
     #[test]

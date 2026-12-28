@@ -43,6 +43,8 @@ def walk(node, depth=0):
 def described(node):
     states = node.get_state_set()
     out = {"role": node.get_role_name(), "name": node.get_name()}
+    if about := node.get_description():
+        out["description"] = about
     if text := node.get_text_iface():
         n = Atspi.Text.get_character_count(text)
         out |= {"text": Atspi.Text.get_text(text, 0, n), "caret": Atspi.Text.get_caret_offset(text)}
