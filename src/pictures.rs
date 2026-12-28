@@ -39,6 +39,9 @@ const LONGEST: u32 = 10_000;
 const LARGEST: usize = 100 << 20;
 const MOST_BYTES: usize = 256 << 20;
 const MOST: usize = 1024;
+/// What a program may send of a picture before all of it has come: room for
+/// one that fills a large screen, even if it is not compressed.
+pub const UNFINISHED: usize = 48 << 20;
 
 /// The character that programs write where a part of a picture is to be.
 pub const HOLDER: char = '\u{10eeee}';
@@ -175,8 +178,19 @@ impl Reader {
         self.0.is_none()
     }
 
-    /// What is in an APC sequence, after the G.
-    pub fn graphics(&mut self, text: &[u8]) -> Option<Request> {
+    /// How much there is of a picture that waits for more.
+    pub fn held(&self) -> usize {
+        self.0.as_ref().and_then(|r| r.data.as_ref().ok()).map_or(0, Vec::len)
+    }
+
+    /// There will be too much of it.
+    pub fn refuse(&mut self) {
+        self.0.iter_mut().for_each(|r| r.data = Err("EFBIG:too much data"));
+    }
+
+    /// What is in an APC sequence, after the G. `whole`: otherwise there was
+    /// too much of it, and only the beginning is left.
+    pub fn graphics(&mut self, text: &[u8], whole: bool) -> Option<Request> {
         const BASE64: GeneralPurpose = GeneralPurpose::new(
             &alphabet::STANDARD,
             GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent).with_decode_allow_trailing_bits(true),
@@ -201,10 +215,12 @@ impl Reader {
         }
         let more = keys.get(b'm') == 1;
         let request = self.0.get_or_insert_with(|| Request { keys, data: Ok(Vec::new()), sixel: false });
-        if let Ok(all) = &mut request.data {
+        if !whole {
+            request.data = Err("EFBIG:too much data");
+        } else if let Ok(all) = &mut request.data {
             if BASE64.decode_vec(data.get(1..).unwrap_or_default(), all).is_err() {
                 request.data = Err("EINVAL:the data is not base64");
-            } else if all.len() > LARGEST {
+            } else if all.len() > UNFINISHED {
                 request.data = Err("EFBIG:too much data");
             }
         }

@@ -750,9 +750,14 @@ impl Worker {
         loop {
             bytes.clear();
             let sync = self.stream.sync;
-            let wait = sync.map(|t| t.saturating_duration_since(Instant::now()));
-            let more = pipe.take(&mut bytes, wait.or((!idle).then_some(QUIET)));
+            let left = |t: Instant| t.saturating_duration_since(Instant::now());
+            let wait = sync.map(left).or((!idle).then_some(QUIET)).or(self.stream.gives_up().map(left));
+            let more = pipe.take(&mut bytes, wait);
             idle = bytes.is_empty() && sync.is_none();
+            // A program that began a picture and did not end it.
+            if self.stream.gives_up().is_some_and(|t| t <= Instant::now()) {
+                self.stream.give_up();
+            }
             if idle && more {
                 bytes = Vec::new();
                 pipe.rest();

@@ -32,7 +32,7 @@ use unicode_width::UnicodeWidthChar;
 use crate::{
     blocks::{self, Blocks, Places},
     marks::{self, Mark},
-    pictures::{Pictures, Reader, Request, is_sixel},
+    pictures::{Pictures, Reader, Request, UNFINISHED, is_sixel},
 };
 
 mod snapshot;
@@ -43,8 +43,8 @@ pub const MAX_COPY: usize = 32 * 1024;
 pub const MAX_OSC: usize = MAX_COPY / 3 * 4 + 64;
 /// A sequence that has not ended by now never will.
 const MAX_CSI: usize = 4096;
-/// The longest sequence with a picture in it.
-const MAX_LONG: usize = 256 << 20;
+/// When nothing more has come of a picture for so long, it never will.
+const GIVE_UP: Duration = Duration::from_secs(30);
 /// A program that began a synchronized update and never ended it.
 const SYNC: Duration = Duration::from_millis(150);
 /// Lines of history beyond what was asked for, so that the history never is
@@ -389,6 +389,10 @@ pub struct Stream {
     osc: Vec<u8>,
     /// What there is of a picture.
     long: Vec<u8>,
+    /// There was too much of it, or it took too long: the rest is left out.
+    void: bool,
+    /// When the last of it came.
+    grew: Instant,
     reader: Reader,
     /// All of one has come: `feed` stops so that it can be unpacked while
     /// the window goes on.
@@ -426,7 +430,7 @@ enum End {
 impl Stream {
     pub fn new() -> Self {
         Self {
-            vte: Processor::new(), carry: Vec::new(), string: None, osc: Vec::new(), long: Vec::new(), reader: Reader::default(), picture: None, last: None, simple: Vec::new(), shifted: false, title: None,
+            vte: Processor::new(), carry: Vec::new(), string: None, osc: Vec::new(), long: Vec::new(), void: false, grew: Instant::now(), reader: Reader::default(), picture: None, last: None, simple: Vec::new(), shifted: false, title: None,
             titles: Vec::new(), sync: None, done: false, tell_size: false, tell_theme: false, light: false,
         }
     }
@@ -520,6 +524,7 @@ impl Stream {
                                 });
                                 self.osc.clear();
                                 self.long.clear();
+                                self.void = false;
                                 if matches!(self.string, Some(Text::Dcs | Text::Apc)) {
                                     on(screen, Piece::Bytes(&bytes[told..at - n]));
                                     told = at;
@@ -644,6 +649,32 @@ impl Stream {
         good.len() + wrong
     }
 
+    /// More of what may be a picture. Vte would only throw it away.
+    fn long(&mut self, inside: &[u8]) {
+        self.grew = Instant::now();
+        if self.void {
+            return;
+        }
+        if self.long.len() + inside.len() + self.reader.held() <= UNFINISHED {
+            return self.long.extend_from_slice(inside);
+        }
+        self.void = true;
+        self.reader.refuse();
+        // What it is called, for the answer.
+        let name = self.long.iter().take(MAX_CSI).position(|b| *b == b';').unwrap_or(0);
+        self.long = self.long[..name].to_vec();
+    }
+
+    /// When to give up a picture of which only a part has come.
+    pub fn gives_up(&self) -> Option<Instant> {
+        (!self.long.is_empty() || !self.reader.at_rest()).then(|| self.grew + GIVE_UP)
+    }
+
+    /// The memory back.
+    pub fn give_up(&mut self) {
+        (self.long, self.void, self.reader) = (Vec::new(), true, Reader::default());
+    }
+
     /// A part of a string sequence: how much of it, and whether it ended.
     /// None: it does so if a backslash comes next.
     fn string<T: EventListener>(&mut self, screen: &mut Screen<T>, bytes: &[u8]) -> (usize, Option<bool>) {
@@ -654,9 +685,8 @@ impl Stream {
             self.osc.extend_from_slice(&inside[..inside.len().min(MAX_OSC - self.osc.len())]);
         }
         match self.string {
-            // vte would only throw them away.
-            Some(Text::Dcs) if self.long.len() < MAX_LONG && is_sixel(&self.long) => self.long.extend_from_slice(inside),
-            Some(Text::Apc) if self.long.len() < MAX_LONG && self.long.first().is_none_or(|b| *b == b'G') => self.long.extend_from_slice(inside),
+            Some(Text::Dcs) if is_sixel(&self.long) => self.long(inside),
+            Some(Text::Apc) if self.long.first().is_none_or(|b| *b == b'G') => self.long(inside),
             // Kept until it has ended, and it is known how long it is.
             Some(Text::Dcs | Text::Apc | Text::Osc) => {}
             _ => self.other(screen, inside),
@@ -685,11 +715,10 @@ impl Stream {
                 1
             }
         };
-        let whole = !self.long.is_empty() && self.long.len() < MAX_LONG;
         match self.string {
-            Some(Text::Dcs) if whole => self.picture = Reader::sixel(std::mem::take(&mut self.long)),
-            Some(Text::Apc) if whole && self.long[0] == b'G' => {
-                self.picture = self.reader.graphics(&self.long[1..]);
+            Some(Text::Dcs) if !self.void && !self.long.is_empty() => self.picture = Reader::sixel(std::mem::take(&mut self.long)),
+            Some(Text::Apc) if self.long.first() == Some(&b'G') => {
+                self.picture = self.reader.graphics(&self.long[1..], !self.void);
                 self.long.clear();
             }
             _ => self.long = Vec::new(),
@@ -1191,6 +1220,56 @@ pub mod tests {
             bytes = &bytes[n..];
         }
         out
+    }
+
+    #[test]
+    fn a_picture_without_an_end_takes_little_room() {
+        let part = vec![b'A'; 1 << 20];
+        for start in ["\x1bPq", "\x1b_Gi=7,a=T,f=32,s=9,v=9;"] {
+            let (mut stream, mut s) = (Stream::new(), screen(20, 3));
+            feed(&mut stream, &mut s, start.as_bytes());
+            for n in 0..100 {
+                feed(&mut stream, &mut s, &part);
+                assert!(stream.long.capacity() <= if n < 48 { 2 * UNFINISHED } else { MAX_CSI }, "{start:?} {n}");
+            }
+            let n = stream.feed(&mut s, b"\x1b\\hej", |_, _| {});
+            // Only kitty's have an answer.
+            let answer = stream.picture.take().and_then(|r| s.picture(r.unpack(), (10, 20)));
+            assert_eq!(answer.as_deref(), start.contains('G').then_some("\x1b_Gi=7;EFBIG:too much data\x1b\\"));
+            feed(&mut stream, &mut s, &b"\x1b\\hej"[n..]);
+            assert_eq!(s.grid()[Point::new(Line(0), Column(0))].c, 'h');
+            assert!(stream.at_rest() && stream.gives_up().is_none());
+        }
+        // In many parts, each of them whole.
+        let (mut stream, mut s) = (Stream::new(), screen(20, 3));
+        for _ in 0..100 {
+            feed(&mut stream, &mut s, &[b"\x1b_Gi=7,m=1;", &part[..], b"\x1b\\"].concat());
+            assert!(stream.reader.held() + stream.long.len() <= UNFINISHED);
+        }
+        assert_eq!(stream.reader.held(), 0);
+    }
+
+    #[test]
+    fn a_picture_that_never_comes_is_given_up() {
+        for start in ["\x1bPq~~~", "\x1b_Gi=7,f=32;AAAA", "\x1b_Gi=7,f=32,m=1;AAAA\x1b\\"] {
+            let (mut stream, mut s) = (Stream::new(), screen(20, 3));
+            assert_eq!(stream.gives_up(), None);
+            feed(&mut stream, &mut s, start.as_bytes());
+            assert!(stream.gives_up().is_some_and(|t| t > Instant::now()));
+            stream.give_up();
+            assert_eq!((stream.gives_up(), stream.long.capacity(), stream.reader.held()), (None, 0, 0));
+            // The rest may come all the same, and is not text.
+            let rest = if start.ends_with('\\') { "\x1b_Gm=0;AAAA" } else { "AAAA" };
+            feed(&mut stream, &mut s, rest.as_bytes());
+            stream.feed(&mut s, b"\x1b\\", |_, _| {});
+            assert_eq!(stream.picture.take().and_then(|r| s.picture(r.unpack(), (10, 20))), None);
+            feed(&mut stream, &mut s, b"hej");
+            assert_eq!(s.grid()[Point::new(Line(0), Column(0))].c, 'h');
+            assert!(stream.at_rest());
+            // The next one is as usual.
+            stream.feed(&mut s, b"\x1b_Gi=8,a=q,f=32,s=1,v=1;AAAAAA==\x1b\\", |_, _| {});
+            assert_eq!(stream.picture.take().and_then(|r| s.picture(r.unpack(), (10, 20))).as_deref(), Some("\x1b_Gi=8;OK\x1b\\"));
+        }
     }
 
     #[test]

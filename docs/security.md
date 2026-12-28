@@ -21,6 +21,7 @@ Det som visas i en terminal kan komma från vem som helst: en server, en fil du 
 
 - Ett program kan inte be terminalen att läsa en fil. Det får skicka själva bilden. Filnamn besvaras lika vare sig filen finns eller inte.
 - Bildernas storlek och minnet de tar är begränsade, även för rörliga bilder. De spelas bara upp när de syns.
+- En bild som inte är färdig får ta högst 48 MB. Kommer det mer kastas den, och likaså om inget mer har kommit på 30 sekunder.
 
 ## Sparade uppsättningar
 
