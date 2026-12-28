@@ -149,8 +149,8 @@ Se också [Teman](themes.md) och [Språk](languages.md).
 
 | Problem | Prova |
 | --- | --- |
-| Fönstret öppnas inte, eller ritas fel | `api = "gl"` under `[gpu]` i `config.toml` |
-| Fel grafikkort används | `card = "nvidia"` eller en annan del av kortets namn. Kortet som används står i menyn under *Kortkommandon* |
+| Fönstret öppnas inte, eller ritas fel | `api = "gpu"` under `[gpu]` i `config.toml`. Då ritar grafikkortet i stället för processorn. Hjälper inte det: `api = "gl"` |
+| Fel grafikkort används | `card = "nvidia"` eller en annan del av kortets namn. Det som ritar står i menyn under *Kortkommandon* |
 | Agenten svarar inte | `ai-terminal --check` säger vad som är fel |
 | *Förklara* visas aldrig | Kommandon märks ut i bash, zsh och fish. Kontrollera att `shell_integration` inte är avslaget |
 | Inga aviseringar | Installera `notify-send` (paketet `libnotify-bin`) |

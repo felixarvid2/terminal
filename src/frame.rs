@@ -428,7 +428,7 @@ impl App {
         let find = Rect::new(bounds.x + pad, bounds.y, ui.s(20.0), h);
         ui.icon(Icon::Search, find, 16.0, if s.missing { theme::now().red } else { theme::now().dim });
         let left = find.right() + ui.s(6.0);
-        let line = s.field.fit(&mut ui.text.fonts, NORMAL * ui.scale, 0.0);
+        let line = s.field.fit(ui.text, NORMAL * ui.scale, 0.0);
         s.field_at = Rect::new(left, (bounds.y + (h - line) / 2.0).round(), x - left - ui.s(4.0), line);
         ui.hit(Rect { y: bounds.y, h, ..s.field_at }, Action::SearchField);
         s.cursor_at = s.field.draw(ui, s.field_at, focused, blink, tr("Search the terminal"));

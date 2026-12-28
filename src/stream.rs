@@ -179,26 +179,12 @@ impl<T: EventListener> Screen<T> {
             self.pictures.move_other(up.max(0).into());
         }
         self.term.resize(size);
-        self.occupy();
         if !self.alternate() {
             self.history = self.term.history_size();
         } else if let Some((_, resized)) = &mut self.under {
             *resized = true;
         }
         self.trim();
-    }
-
-    /// alacritty_terminal remembers how much of each row it has to empty when
-    /// it is cleared. After another width that may be too little, and colours
-    /// stay. So: all of it.
-    fn occupy(&mut self) {
-        // Those that it keeps for later are of no use then.
-        self.term.grid_mut().truncate();
-        let (top, rows, columns) = (self.term.topmost_line().0, self.term.screen_lines() as i32, self.term.columns());
-        for line in top..rows {
-            // It is enough to be able to write there.
-            let _ = &mut self.term.grid_mut()[Line(line)][Column(0)..Column(columns)];
-        }
     }
 
     /// The window has just been emptied. This time all of it.
@@ -752,7 +738,6 @@ impl Stream {
             screen.empty();
         }
         if away && !screen.alternate() && let Some((places, true)) = screen.under.take() {
-            screen.occupy();
             screen.history = screen.term.history_size();
             blocks::put(screen, places);
         }

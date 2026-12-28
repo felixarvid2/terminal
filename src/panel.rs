@@ -361,7 +361,7 @@ impl Panel {
         let button = ui.s(30.0);
         let inner = r.w - 2.0 * pad - 3.0 * gap - button;
         let size = NORMAL * ui.scale;
-        let height = self.field.fit(&mut ui.text.fonts, size, inner);
+        let height = self.field.fit(ui.text, size, inner);
         let line = (size * 1.35).round();
         let most = if self.review.is_some() { (r.h * 0.6).max(line) } else { 7.0 * line };
         let height = height.min(most).round();
@@ -719,7 +719,7 @@ mod tests {
     #[test]
     fn marking_answers() {
         let font = config::Font::default();
-        let mut text = Text::new(Fonts::find(&font), &font, 1.0);
+        let mut text = Text::new(Fonts::new(&font), &font, 1.0);
         let mut pieces = Pieces::default();
         let mut y = 0.0;
         for (t, marker) in [("Första stycket", None), ("ett", Some("•")), ("två", Some("•")), ("rad 1\n\nrad 3", None)] {

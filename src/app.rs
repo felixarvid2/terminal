@@ -43,8 +43,10 @@ use crate::{
     clipboard::Clipboard,
     config::{self, Config},
     copy_mode::CopyMode,
+    desktop::KeepCompose,
     field::{Did, Field},
-    gfx::{self, Drawn, Gpu, Rect, Scene},
+    fonts::Installed,
+    gfx::{self, Drawn, Painter, Rect, Scene},
     hints::Hints,
     input::{self, KeyPress, MouseKind},
     keys::{Keys, Need},
@@ -78,7 +80,7 @@ pub enum UserEvent {
     Keeper(keeper::Event),
     Containers(Vec<String>),
     /// All the system's.
-    Fonts(Box<Fonts>),
+    Fonts(Box<Installed>),
     /// config.toml has been written.
     Config,
     /// The desktop is light, or dark.
@@ -117,7 +119,7 @@ pub struct Shape {
 
 pub struct Win {
     pub window: Arc<Window>,
-    pub gpu: Gpu,
+    pub gpu: Painter,
     pub text: Text,
     pub scene: Scene,
 }
@@ -196,6 +198,8 @@ pub struct App {
     fonts: Option<JoinHandle<Fonts>>,
     /// Until the first window is open.
     gpu: Option<gfx::Early>,
+    /// Until the first program is started.
+    compose: Option<KeepCompose>,
     pub tabs: Vec<Tab>,
     pub active: usize,
     pub closed: Vec<Closed>,
@@ -242,6 +246,8 @@ pub struct App {
     /// The keyboard or the mouse was used: the cursor shows.
     input_at: Instant,
     drawn_at: Instant,
+    /// Nothing has been drawn for a while, and what is not needed was given back.
+    rested: bool,
     redraw_at: Option<Instant>,
     /// When a picture that moves, and that is in the window, is to change.
     pub frame_at: Option<Instant>,
@@ -277,6 +283,8 @@ const BLINK_FOR: Duration = Duration::from_secs(10);
 const BEAT: Duration = Duration::from_millis(400);
 const TOAST: Duration = Duration::from_secs(5);
 const FRAME: Duration = Duration::from_millis(6);
+/// So long after the last picture.
+const REST: Duration = Duration::from_secs(2);
 const AUTOSCROLL: Duration = Duration::from_millis(40);
 /// Commands that each terminal remembers, for questions about them.
 const REMEMBERED: usize = 20;
@@ -287,22 +295,25 @@ pub struct Early {
     problem: Option<String>,
     fonts: Option<JoinHandle<Fonts>>,
     gpu: gfx::Early,
+    compose: Option<KeepCompose>,
 }
 
 impl Early {
     /// To be called before there are other threads.
     pub fn new() -> Self {
+        let compose = KeepCompose::new();
         let (config, problem) = config::load();
         let gpu = gfx::Early::new(&config.gpu);
         let font = config.font.clone();
-        let fonts = std::thread::Builder::new().name("fonts".into()).spawn(move || Fonts::find(&font)).ok();
-        Self { config, problem, fonts, gpu }
+        let search = move || Fonts::new(&font);
+        let fonts = (config.font.family != config::Font::default().family).then(|| std::thread::Builder::new().name("fonts".into()).spawn(search).ok()).flatten();
+        Self { config, problem, fonts, gpu, compose }
     }
 }
 
 impl App {
     pub fn new(proxy: EventLoopProxy<UserEvent>, options: Options, early: Early) -> Self {
-        let Early { config, problem, fonts, gpu } = early;
+        let Early { config, problem, fonts, gpu, compose } = early;
         let config_read = problem.is_none();
         let now = Instant::now();
         let mut app = Self {
@@ -315,6 +326,7 @@ impl App {
             win: None,
             fonts,
             gpu: Some(gpu),
+            compose,
             gpu_name: String::new(),
             shape: Shape { w: 1.0, h: 1.0, scale: 1.0, maximized: false, fullscreen: false, cell: Cell::default() },
             tabs: Vec::new(),
@@ -352,6 +364,7 @@ impl App {
             ime_at: Rect::default(),
             input_at: now,
             drawn_at: now,
+            rested: false,
             redraw_at: None,
             frame_at: None,
             covered: false,
@@ -407,16 +420,11 @@ impl App {
         self.reader = Some(Reader::new(adapter));
         window.set_visible(true);
         window.set_ime_allowed(true);
-        let mut system = self.fonts.take();
-        let own = system.as_ref().and_then(|_| Fonts::own(&self.config.font));
-        let fonts = own.or_else(|| system.take()?.join().ok()).unwrap_or_else(|| Fonts::find(&self.config.font));
-        if let Some(system) = system {
-            let proxy = self.proxy.clone();
-            std::thread::spawn(move || system.join().map(|f| drop(proxy.send_event(UserEvent::Fonts(Box::new(f))))));
-        }
+        let fonts = self.fonts.take().and_then(|f| f.join().ok()).unwrap_or_else(|| Fonts::new(&self.config.font));
         let text = Text::new(fonts, &self.config.font, window.scale_factor() as f32);
         self.look_at(&window, text.cell);
         self.gpu.iter_mut().for_each(gfx::Early::clean);
+        self.compose = None;
         // The shell gets going while the graphics driver does.
         let launch = match self.options.command.as_slice() {
             [] => self.shell(),
@@ -441,11 +449,11 @@ impl App {
         if self.tabs.is_empty() {
             return Err(self.toast.take().map(|(t, _)| t).unwrap_or_default());
         }
-        let gpu = Gpu::new(events, window.clone(), &self.config.gpu, self.gpu.take())?;
+        let gpu = Painter::new(events, window.clone(), &self.config.gpu, self.gpu.take())?;
         self.watch_config();
         self.clipboard = Some(Clipboard::new(&events.owned_display_handle()));
-        self.gpu_name = gpu.name.clone();
-        crate::crash::card(&gpu.name);
+        self.gpu_name = gpu.name();
+        crate::crash::card(&self.gpu_name);
         self.win = Some(Win { window, gpu, text, scene: Scene::new() });
         self.look_at_window();
         self.update_title();
@@ -634,9 +642,10 @@ impl App {
         }
         if let Some(w) = &mut self.win {
             if config.font.family != old.font.family {
-                let glyphs = w.text.generation;
-                w.text = Text::new(Fonts::find(&config.font), &config.font, self.shape.scale);
+                let (glyphs, installed) = (w.text.generation, w.text.installed.take());
+                w.text = Text::new(Fonts::new(&config.font), &config.font, self.shape.scale);
                 w.text.generation = glyphs;
+                installed.map(|i| w.text.complete(i));
             }
             w.text.ligatures = config.font.ligatures;
             // Everything is drawn anew, with the new colours.
@@ -1988,7 +1997,7 @@ impl App {
             return;
         }
         (self.redraw_at, self.frame_at) = (None, None);
-        self.drawn_at = Instant::now();
+        (self.drawn_at, self.rested) = (Instant::now(), false);
         self.look_at_window();
         let overview = matches!(self.overlay, Overlay::Overview(_));
         for (i, tab) in self.tabs.iter().enumerate().filter(|(i, _)| *i == self.active || overview) {
@@ -2018,6 +2027,13 @@ impl App {
             self.hits = hits;
             let uploads = win.text.uploads();
             let fitted = uploads.is_some();
+            if win.text.wants_fonts() {
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    // Nobody is there if the window has closed.
+                    let _ = proxy.send_event(UserEvent::Fonts(Box::new(Installed::find())));
+                });
+            }
             win.gpu.upload(uploads.into_iter().flatten());
             self.win = Some(win);
             if fitted {
@@ -2046,7 +2062,7 @@ impl App {
             Drawn::Again => self.redraw(),
             Drawn::Lost => {
                 win.text.reset();
-                match Gpu::new(events, win.window.clone(), &self.config.gpu, None) {
+                match Painter::new(events, win.window.clone(), &self.config.gpu, None) {
                     Ok(gpu) => {
                         win.gpu = gpu;
                         self.redraw();
@@ -2082,7 +2098,20 @@ impl App {
         let autoscroll = (self.drag == Drag::Select && self.outside() != 0).then(|| now + AUTOSCROLL);
         // Not more often than other things are drawn.
         let frame = self.frame_at.filter(|_| !self.covered).map(|t| t.max(self.drawn_at + FRAME));
-        [blink, beat, progress, autoscroll, frame, self.redraw_at, self.toast.as_ref().map(|(_, t)| *t), self.reader_waits()].into_iter().flatten().min()
+        let rest = (!self.rested).then(|| self.drawn_at + REST);
+        [blink, beat, progress, autoscroll, frame, rest, self.redraw_at, self.toast.as_ref().map(|(_, t)| *t), self.reader_waits()].into_iter().flatten().min()
+    }
+
+    /// Gives back the memory that is only needed while much goes on.
+    fn rest(&mut self) {
+        self.rested = true;
+        if let Some(win) = &mut self.win {
+            win.gpu.rest();
+        }
+        // What has been freed is kept for the next time, unless one asks. From
+        // every thread: the terminals', and those that have ended.
+        // SAFETY: it may be called at any time.
+        unsafe { libc::malloc_trim(0) };
     }
 
     /// Lines to scroll while marking text past the edge of the window.
@@ -2229,6 +2258,9 @@ impl ApplicationHandler<UserEvent> for App {
         }
         if self.exit {
             events.exit();
+        }
+        if !self.rested && self.drawn_at.elapsed() >= REST {
+            self.rest();
         }
         events.set_control_flow(match self.next_change() {
             Some(t) => ControlFlow::WaitUntil(t),

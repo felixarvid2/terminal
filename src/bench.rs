@@ -13,7 +13,7 @@ use alacritty_terminal::{
 
 use crate::{
     config::Config,
-    gfx::Scene,
+    gfx::{Rect, Scene, soft::Paper},
     search::Index,
     session::{self, Size},
     text::{Cell, Fonts, Text},
@@ -125,7 +125,7 @@ fn filled(bytes: &[u8]) -> session::Worker {
 fn bench_draw() {
     let config = Config::default();
     let theme = Theme::new(&config.colors);
-    let mut text = Text::new(Fonts::find(&config.font), &config.font, 1.25);
+    let mut text = Text::new(Fonts::new(&config.font), &config.font, 1.25);
     for (name, bytes) in [("plain", plain(1 << 20)), ("colored", colored(1 << 20)), ("full screen", full_screen(1 << 20))] {
         let mut worker = filled(&bytes);
         let look = view::Look { focused: true, cursor_on: true, ..Default::default() };
@@ -158,6 +158,23 @@ fn bench_draw() {
         let n = matches.len();
         let look = view::Look { matches, ..look };
         say(&format!("  with {n} matches"), fastest(50, || draw(&worker, &look)).as_secs_f64() * 1e6, "µs");
+        let worker = filled(&bytes);
+        for (w, h) in [(1600, 990), (3840, 2160)] {
+            let (mut paper, mut all) = (Paper::new((w, h)), Scene::new());
+            // With new glyphs, for a new atlas.
+            text.reset();
+            let mut view = view::View::new();
+            view.update(&mut worker.term.lock(), &mut text, &theme, &view::Look::default());
+            all.rect(Rect::new(0.0, 0.0, w as f32, h as f32), theme.background);
+            // As many terminals as it takes to fill it.
+            for i in 0..(w / 1600 + 1) * (h / 990 + 1) {
+                view.draw(&mut all, &CELL, (i % (w / 1600 + 1) * 1600) as f32, (i / (w / 1600 + 1) * 990) as f32);
+            }
+            paper.draw(&all, text.uploads().unwrap(), None);
+            say(&format!("  all of it, by the processor, {w} by {h}"), fastest(30, || paper.draw(&all, Vec::new(), None)).as_secs_f64() * 1e6, "µs");
+            let row = Rect::new(0.0, 440.0, w as f32, 66.0);
+            say("  a row", fastest(100, || paper.draw(&all, Vec::new(), Some(row))).as_secs_f64() * 1e6, "µs");
+        }
     }
 }
 
@@ -193,7 +210,7 @@ fn bench_search() {
 #[ignore = "a measurement"]
 fn bench_fonts() {
     let config = Config::default();
-    say("fonts ready", fastest(5, || drop(Text::new(Fonts::find(&config.font), &config.font, 1.25))).as_secs_f64() * 1e3, "ms");
+    say("fonts ready", fastest(5, || drop(Text::new(Fonts::new(&config.font), &config.font, 1.25))).as_secs_f64() * 1e3, "ms");
 }
 
 #[test]

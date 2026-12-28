@@ -3,7 +3,7 @@ name = "ai-terminal"
 version = "0.7.0"
 edition = "2024"
 rust-version = "1.95"
-description = "GPU-drawn terminal for AI-native LFS: the system's AI agent explains errors and suggests commands"
+description = "Fast terminal that needs little memory, for AI-native LFS: the system's AI agent explains errors and suggests commands"
 license = "MIT"
 repository = "https://github.com/felixarvid2/terminal"
 publish = false
@@ -32,6 +32,11 @@ tokio-tungstenite = "0.30"
 toml = "1"
 wgpu = { version = "31", default-features = false, features = ["gles", "std", "vulkan", "wgsl"] }
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen", "x11"] }
+# Pictures for the window without the graphics card: the versions that winit
+# has too.
+memmap2 = "0.9"
+wayland-client = { version = "0.31", features = ["system"] }
+x11rb = { version = "0.13", features = ["shm"] }
 # Vector icons and powerline glyphs, rasterized from SVG paths.
 zeno = "0.3"
 unicode-script = "0.5"
@@ -50,5 +55,78 @@ lto = "thin"
 # Smaller, and the speed does not hang on how the code happened to be divided.
 codegen-units = 1
 
+# These have little to do, or do it seldom. Small code takes less memory, and is
+# read from the disk sooner.
+[profile.release.package.accesskit]
+opt-level = "s"
+[profile.release.package.accesskit_atspi_common]
+opt-level = "s"
+[profile.release.package.accesskit_consumer]
+opt-level = "s"
+[profile.release.package.accesskit_unix]
+opt-level = "s"
+[profile.release.package.accesskit_winit]
+opt-level = "s"
+[profile.release.package.ash]
+opt-level = "s"
+[profile.release.package.atspi]
+opt-level = "s"
+[profile.release.package.atspi-common]
+opt-level = "s"
+[profile.release.package.atspi-proxies]
+opt-level = "s"
+[profile.release.package.fontconfig-parser]
+opt-level = "s"
+[profile.release.package.glow]
+opt-level = "s"
+[profile.release.package.gpu-allocator]
+opt-level = "s"
+[profile.release.package.naga]
+opt-level = "s"
+[profile.release.package.regex-syntax]
+opt-level = "s"
+[profile.release.package.roxmltree]
+opt-level = "s"
+[profile.release.package.smithay-client-toolkit]
+opt-level = "s"
+[profile.release.package.smithay-clipboard]
+opt-level = "s"
+[profile.release.package.tokio]
+opt-level = "s"
+[profile.release.package.tokio-tungstenite]
+opt-level = "s"
+[profile.release.package.toml]
+opt-level = "s"
+[profile.release.package.toml_edit]
+opt-level = "s"
+[profile.release.package.toml_parser]
+opt-level = "s"
+[profile.release.package.tungstenite]
+opt-level = "s"
+[profile.release.package.ttf-parser]
+opt-level = "s"
+[profile.release.package.wgpu]
+opt-level = "s"
+[profile.release.package.wgpu-core]
+opt-level = "s"
+[profile.release.package.wgpu-hal]
+opt-level = "s"
+[profile.release.package.wgpu-types]
+opt-level = "s"
+[profile.release.package.winit]
+opt-level = "s"
+[profile.release.package.x11-dl]
+opt-level = "s"
+[profile.release.package.zbus]
+opt-level = "s"
+[profile.release.package.zbus_names]
+opt-level = "s"
+[profile.release.package.zvariant]
+opt-level = "s"
+
 [profile.dev.package."*"]
 opt-level = 2
+
+[patch.crates-io]
+# With a history that takes less memory: vendor/alacritty_terminal/CHANGES.md.
+alacritty_terminal = { path = "vendor/alacritty_terminal" }

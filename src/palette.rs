@@ -210,7 +210,7 @@ impl Palette {
 
         let icon = Rect::new(bounds.x + pad, bounds.y, ui.s(28.0), head);
         ui.icon(if self.names() { Icon::Tool } else { Icon::Search }, icon, 16.0, theme::now().dim);
-        let line = self.field.fit(&mut ui.text.fonts, NORMAL * ui.scale, 0.0);
+        let line = self.field.fit(ui.text, NORMAL * ui.scale, 0.0);
         let left = icon.right() + ui.s(6.0);
         let at = Rect::new(left, (bounds.y + (head - line) / 2.0).round(), bounds.right() - 2.0 * pad - left, line);
         ui.hit(Rect { y: bounds.y, h: head, ..at }, Action::PaletteField);

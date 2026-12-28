@@ -1,9 +1,10 @@
-"""The program in a real window, with a mouse and a keyboard, in X11 (Vulkan and
-OpenGL) and in Wayland (weston). All on displays of their own.
+"""The program in a real window, with a mouse and a keyboard, in X11 (Vulkan,
+OpenGL and the processor) and in Wayland (weston). All on displays of their own.
 
   python3 tests/window.py target/debug/ai-terminal [DIRECTORY] [NAME...]
 
-Pictures of what went wrong are left in DIRECTORY. NAME: x11, gl, wayland.
+Pictures of what went wrong are left in DIRECTORY. NAME: x11, gl, wayland, cpu,
+cpu-wayland.
 Needs Xvfb, xdotool, xclip, ImageMagick, weston, wl-clipboard, dbus-daemon,
 python3-dbus, python3-gi, at-spi2-core, gir1.2-atspi-2.0, websockets for Python, the font Fira Code, and a Vulkan and OpenGL driver
 (mesa's do without a card). After a wanted change of looks:
@@ -11,7 +12,8 @@ UPDATE=1 python3 tests/window.py ... x11"""
 import contextlib, json, os, pathlib, shutil, socket, subprocess, sys, tempfile, threading, time, traceback
 
 HERE = pathlib.Path(__file__).resolve().parent
-KINDS = ["x11", "gl", "wayland"]
+# How it is drawn, and on what: with Vulkan or OpenGL, or by the processor.
+KINDS = {"x11": "vulkan", "gl": "gl", "wayland": "vulkan", "cpu": "cpu", "cpu-wayland": "cpu"}
 # What the program in the terminal does: it shows this, and writes down what is
 # typed. Every test begins with a new window.
 SCRIPT = r"""printf 'alpha beta gamma\nsecond line\n\n\n\n\033[31mred \033[1;32mgreen \033[7mturned\033[0m \342\224\214\342\224\200\342\224\220 \303\245\303\244\303\266\n'
@@ -37,7 +39,7 @@ class Desk:
 
     def __init__(self, kind, exe):
         self.kind, self.exe = kind, exe
-        self.wayland = kind == "wayland"
+        self.wayland = kind.endswith("wayland")
         self.dir = pathlib.Path(tempfile.mkdtemp(prefix=f"ai-terminal-{kind}-"))
         self.children, self.app = [], None
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "WAYLAND_", "LC_", "AI_"))}
@@ -78,9 +80,8 @@ class Desk:
     def configure(self, terminal="", font="", colors=""):
         d = self.dir / "config/ai-terminal"
         d.mkdir(parents=True, exist_ok=True)
-        api = "gl" if self.kind == "gl" else "vulkan"
         new = d / "new"
-        new.write_text(f'[terminal]\n{terminal}\n[gpu]\napi = "{api}"\n[window]\nwidth = 800.0\nheight = 500.0\nhide_mouse = false\n[font]\n{font}\n[colors]\n{colors}\n[keys]\n"f5" = "select-all"\n')
+        new.write_text(f'[terminal]\n{terminal}\n[gpu]\napi = "{KINDS[self.kind]}"\n[window]\nwidth = 800.0\nheight = 500.0\nhide_mouse = false\n[font]\n{font}\n[colors]\n{colors}\n[keys]\n"f5" = "select-all"\n')
         new.rename(d / "config.toml")
 
     def open(self, **env):

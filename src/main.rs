@@ -17,6 +17,7 @@ mod crash;
 mod custom_glyphs;
 mod desktop;
 mod field;
+mod fonts;
 mod frame;
 mod gfx;
 mod hints;

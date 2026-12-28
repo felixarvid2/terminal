@@ -98,8 +98,17 @@ pub struct Window {
 pub struct Gpu {
     /// "auto" (the card that has the screen), or part of a card's name.
     pub card: String,
-    /// "auto", "vulkan" or "gl".
+    /// "auto" (the processor, unless a card is chosen above), "cpu", "gpu"
+    /// (Vulkan, or else OpenGL), "vulkan" or "gl".
     pub api: String,
+}
+
+impl Gpu {
+    /// The processor draws. That needs a tenth of the memory: a graphics
+    /// driver is larger than all of this program.
+    pub fn soft(&self) -> bool {
+        self.api == "cpu" || self.api == "auto" && self.card == "auto"
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]

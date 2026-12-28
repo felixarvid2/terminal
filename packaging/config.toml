@@ -57,11 +57,13 @@
 #restore_tabs = false
 
 [gpu]
-# "auto": kortet som skärmen sitter på, så att NVIDIA-kortet får sova.
-# Annars en del av kortets namn, till exempel "nvidia" eller "radeon".
-#card = "auto"
-# "auto" (Vulkan, annars OpenGL), "vulkan" eller "gl"
+# Vad som ritar. "auto": processorn, som drar minst minne, men grafikkortet om
+# ett är valt med card. "cpu": alltid processorn. "gpu": grafikkortet (Vulkan,
+# annars OpenGL). "vulkan" eller "gl": bara det.
 #api = "auto"
+# Vilket grafikkort. "auto": det som skärmen sitter på, så att NVIDIA-kortet
+# får sova. Annars en del av kortets namn, till exempel "nvidia" eller "radeon".
+#card = "auto"
 
 [agent]
 #enabled = true

@@ -31,6 +31,10 @@ use crate::{
     theme::Rgba,
 };
 
+pub mod soft;
+
+use soft::Soft;
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Rect {
     pub x: f32,
@@ -369,6 +373,14 @@ impl Scene {
         out
     }
 
+    /// What there is has been shown.
+    fn drawn(&mut self) {
+        self.grids.iter().for_each(|g| g.grid.borrow_mut().changed = None);
+        self.before.clone_from(&self.layers[Layer::Live as usize]);
+        self.pictures_before = self.pictures().map(|(p, q)| (p.picture.key, *q)).collect();
+        self.all = false;
+    }
+
     /// Nothing of what was there before shows through.
     fn covers(&self, area: &Rect) -> bool {
         self.layers[Layer::Below as usize].iter().any(|q| {
@@ -495,6 +507,64 @@ pub struct Upload {
 
 pub const MASK_ATLAS: u32 = 2048;
 pub const COLOR_ATLAS: u32 = 1024;
+
+/// What draws in the window: the graphics card, or the processor.
+pub enum Painter {
+    Card(Box<Gpu>),
+    Soft(Box<Soft>),
+}
+
+impl Painter {
+    pub fn new(events: &ActiveEventLoop, window: Arc<Window>, wanted: &config::Gpu, mut early: Option<Early>) -> Result<Self, String> {
+        let soft = |window| Ok(Self::Soft(Box::new(Soft::new(events, window)?)));
+        let mut card = |window| Ok(Self::Card(Box::new(Gpu::new(events, window, wanted, early.take())?)));
+        // The other one, if there is something wrong with it.
+        let first: Result<Self, String> = if wanted.soft() { soft(window.clone()) } else { card(window.clone()) };
+        match first {
+            Err(e) if wanted.api == "auto" || !wanted.soft() => {
+                eprintln!("ai-terminal: {e}");
+                (if wanted.soft() { card(window) } else { soft(window) }).map_err(|_: String| e)
+            }
+            made => made,
+        }
+    }
+
+    /// What it is, for the help page.
+    pub fn name(&self) -> String {
+        match self {
+            Self::Card(g) => g.name.clone(),
+            Self::Soft(s) => s.name(),
+        }
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) {
+        match self {
+            Self::Card(g) => g.resize(width, height),
+            Self::Soft(s) => s.resize(width, height),
+        }
+    }
+
+    pub fn upload(&mut self, uploads: impl Iterator<Item = Upload>) {
+        match self {
+            Self::Card(g) => g.upload(uploads),
+            Self::Soft(s) => s.upload(uploads),
+        }
+    }
+
+    pub fn draw(&mut self, scene: &mut Scene, corner_radius: f32) -> Drawn {
+        match self {
+            Self::Card(g) => g.draw(scene, corner_radius),
+            Self::Soft(s) => s.draw(scene, corner_radius),
+        }
+    }
+
+    /// Nothing has been drawn for a while.
+    pub fn rest(&mut self) {
+        if let Self::Soft(s) = self {
+            s.rest();
+        }
+    }
+}
 
 pub struct Gpu {
     instance: Instance,
@@ -925,10 +995,7 @@ impl Gpu {
         self.queue.submit([encoder.finish()]);
         self.window.pre_present_notify();
         self.queue.present(frame);
-        scene.grids.iter().for_each(|g| g.grid.borrow_mut().changed = None);
-        scene.before.clone_from(&scene.layers[Layer::Live as usize]);
-        scene.pictures_before = scene.pictures().map(|(p, q)| (p.picture.key, *q)).collect();
-        scene.all = false;
+        scene.drawn();
         Drawn::Yes
     }
 
@@ -1148,7 +1215,7 @@ pub struct Early {
 impl Early {
     /// To be called before there are other threads.
     pub fn new(wanted: &config::Gpu) -> Self {
-        if wanted.api == "gl" {
+        if wanted.soft() || wanted.api == "gl" {
             return Self { thread: None, instance: None, asleep: None };
         }
         let asleep = Some(LetNvidiaSleep::if_unused(&wanted.card)).filter(|a| !a.0.is_empty());

@@ -1,13 +1,13 @@
 # ai-terminal
 
-En terminal i Rust, ritad av grafikkortet, för [AI-native LFS](https://github.com/felixarvid2/lfs). Systemets AI-agent förklarar fel och föreslår kommandon direkt i fönstret.
+En snabb terminal i Rust som drar lite minne, för [AI-native LFS](https://github.com/felixarvid2/lfs). Systemets AI-agent förklarar fel och föreslår kommandon direkt i fönstret.
 
 ![Terminalen med agentens panel](docs/terminal.png)
 
 *Bilden är tagen mot en låtsasagent med ett färdigt svar (`tests/fake_goose.py`).*
 
-- **Emuleringen** är [alacritty_terminal](https://crates.io/crates/alacritty_terminal), samma motor som i Alacritty.
-- **Ritningen** görs med [wgpu](https://wgpu.rs): Vulkan, annars OpenGL. Kortet som skärmen sitter på används, så att ett extra NVIDIA-kort får sova.
+- **Emuleringen** är [alacritty_terminal](https://crates.io/crates/alacritty_terminal), samma motor som i Alacritty. Den ligger i `vendor/` med en ändring: raderna som har rullat ur bild packas och tar en bråkdel av minnet. [Vad som skiljer](vendor/alacritty_terminal/CHANGES.md).
+- **Ritningen** görs av processorn, och bara det som har ändrats ritas om. Då behövs inga grafikdrivrutiner, som annars tar det mesta av minnet, och grafikkortet får sova. Med `api = "gpu"` under `[gpu]` ritar grafikkortet i stället, med [wgpu](https://wgpu.rs).
 - **Agenten** är `goose serve` från lfs, över ACP på `127.0.0.1`. Utan den är det en vanlig terminal.
 
 ## Agenten
@@ -41,7 +41,7 @@ sudo apt install ./ai-terminal_*.deb
 
 ## Bygga
 
-Kräver Rust 1.95 eller senare. Inga utvecklingspaket behövs: Wayland, X11, xkbcommon, Vulkan och OpenGL öppnas när programmet startar.
+Kräver Rust 1.95 eller senare. Inga utvecklingspaket behövs: Wayland, X11, xkbcommon, Vulkan och OpenGL öppnas först när de används.
 
 ```bash
 cargo build --release --locked
@@ -145,7 +145,7 @@ Agenten kan provas utan goose. `tests/fake_goose.py` behöver Pythonpaketet `web
 tests/agent.sh target/debug/ai-terminal
 ```
 
-Fönstret provas i X11 med Vulkan och OpenGL och i Wayland, på egna osynliga skärmar: utseendet, markering, urklipp, tangenter, inställningar, skärmläsare, SSH, agenten, kraschrapporten och att det som körs överlever fönstret. Vad som behövs står överst i filen:
+Fönstret provas i X11 och Wayland, ritat av processorn och av grafikkortet (Vulkan och OpenGL), på egna osynliga skärmar: utseendet, markering, urklipp, tangenter, inställningar, skärmläsare, SSH, agenten, kraschrapporten och att det som körs överlever fönstret. Vad som behövs står överst i filen:
 
 ```bash
 python3 tests/window.py target/debug/ai-terminal
@@ -157,4 +157,4 @@ Ubuntu Sans och Ubuntu Sans Mono ([UFL](assets/fonts/UFL.txt)) och DejaVu Sans M
 
 ## Licens
 
-[MIT](LICENSE). Tangentreglerna i `src/input.rs` är delvis omarbetade från [Alacritty](https://github.com/alacritty/alacritty) och följer dess licens, [Apache 2.0](LICENSE-ALACRITTY). Typsnitten har sina egna licenser, se ovan.
+[MIT](LICENSE). Tangentreglerna i `src/input.rs` är delvis omarbetade från [Alacritty](https://github.com/alacritty/alacritty) och följer dess licens, [Apache 2.0](LICENSE-ALACRITTY). Samma licens gäller för alacritty_terminal i [`vendor/`](vendor/alacritty_terminal/LICENSE-APACHE). Typsnitten har sina egna licenser, se ovan.

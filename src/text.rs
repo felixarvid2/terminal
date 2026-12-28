@@ -1,5 +1,6 @@
 //! Text: fonts and shaping by cosmic-text, and the glyphs in the GPU's atlases.
 
+pub use crate::fonts::{Fonts, UI};
 use std::{
     collections::{HashMap, HashSet},
     hash::{BuildHasherDefault, Hash, Hasher},
@@ -7,13 +8,14 @@ use std::{
 };
 
 use cosmic_text::{
-    Attrs, Buffer, CacheKey, Cursor, Ellipsize, EllipsizeHeightLimit, Fallback, Family, FontSystem, Metrics, PlatformFallback,
+    Attrs, Buffer, CacheKey, Cursor, Ellipsize, EllipsizeHeightLimit, Family, FontSystem, Metrics,
     Shaping, Style, SubpixelBin, SwashCache, SwashContent, Weight, Wrap, fontdb, skrifa,
 };
 
 use crate::{
     config,
     custom_glyphs,
+    fonts::{EMOJI, Face, Installed, SYMBOLS},
     gfx::{COLOR_ATLAS, MASK_ATLAS, Rect, Scene, Sprite, Upload},
     hint::Hinter,
     icons::Icon,
@@ -22,40 +24,16 @@ use crate::{
 
 /// Logical pixels per point.
 pub const POINT: f32 = 4.0 / 3.0;
-pub const UI: &str = "Ubuntu Sans";
-const EMOJI: &str = "Noto Color Emoji";
-const SYMBOLS: &str = "DejaVu Sans Mono";
-
-/// Fonts to look in for characters the chosen one does not have: those with
-/// even widths first.
-struct Fallbacks;
-
-impl Fallback for Fallbacks {
-    fn common_fallback(&self) -> &[&'static str] {
-        &[
-            "Ubuntu Sans Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Symbols Nerd Font Mono", "Symbols Nerd Font",
-            "Noto Sans Symbols 2", "Noto Sans Symbols2", "Noto Sans Symbols", "Noto Sans Math", "DejaVu Sans",
-            "Noto Sans", "FreeMono", "FreeSans", EMOJI,
-        ]
-    }
-    fn forbidden_fallback(&self) -> &[&'static str] {
-        &[]
-    }
-    fn script_fallback(&self, script: unicode_script::Script, locale: &str) -> &[&'static str] {
-        PlatformFallback.script_fallback(script, locale)
-    }
-}
-
-/// Which font to ask for a piece of text. cosmic-text only looks for the
-/// fonts above when they come in exactly the wanted weight, so symbols among
-/// bold letters are given a font here.
+/// Which font to ask for a piece of text. cosmic-text would look into every
+/// installed font, for each weight and style.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Pick {
     Own,
     Symbols,
-    Emoji,
-    /// Whatever the system has, in regular weight.
-    Any,
+    /// One of those that have been opened: its number.
+    Found(u16),
+    /// The installed fonts are still being looked for.
+    Later,
 }
 
 /// Free places in an atlas, in rows.
@@ -252,64 +230,17 @@ pub struct Text {
     layouts: HashMap<u64, (Rc<Layout>, u64)>,
     frame: u64,
     family: String,
-    /// The characters in the font of the window, of the terminal, and of symbols.
+    /// As in `Fonts`.
     known: [HashSet<char>; 3],
-    /// Only the fonts in the program are there so far.
-    partial: bool,
-    /// Something was drawn that they do not have.
-    lacking: bool,
+    /// Not looked for until something is drawn that the others do not have.
+    pub installed: Option<Installed>,
+    /// Those that have been opened, and which one has a character.
+    open: Vec<Face>,
+    found: HashMap<char, Pick, BuildHasherDefault<Mix>>,
+    /// The installed fonts are needed; whether that has been said.
+    wanted: (bool, bool),
     size: f32,
     pub cell: Cell,
-}
-
-/// The installed fonts. Finding them takes a while, and can be done while
-/// something else is.
-pub struct Fonts {
-    system: FontSystem,
-    family: String,
-    known: [HashSet<char>; 3],
-    partial: bool,
-}
-
-impl Fonts {
-    /// Those in the program, which are there at once. Enough to begin with,
-    /// unless the terminal is to have another font.
-    pub fn own(font: &config::Font) -> Option<Self> {
-        (font.family == config::Font::default().family).then(|| Self::with(font, true))
-    }
-
-    pub fn find(font: &config::Font) -> Self {
-        Self::with(font, false)
-    }
-
-    fn with(font: &config::Font, partial: bool) -> Self {
-        let mut db = fontdb::Database::new();
-        for data in [
-            &include_bytes!("../assets/fonts/UbuntuSans.ttf")[..],
-            include_bytes!("../assets/fonts/UbuntuSansMono.ttf"),
-            include_bytes!("../assets/fonts/UbuntuSansMono-Italic.ttf"),
-            // For arrows and symbols, which Ubuntu's fonts lack.
-            include_bytes!("../assets/fonts/DejaVuSansMono.ttf"),
-        ] {
-            db.load_font_source(fontdb::Source::Binary(std::sync::Arc::new(data)));
-        }
-        if !partial {
-            let own = db.len();
-            db.load_system_fonts();
-            // Not another version of the same, or the text might change when
-            // the system's fonts have been found.
-            let ours = |f: &fontdb::FaceInfo| f.families.iter().any(|(n, _)| *n == UI || *n == config::Font::default().family);
-            let others: Vec<_> = db.faces().skip(own).filter(|f| ours(f)).map(|f| f.id).collect();
-            others.into_iter().for_each(|id| db.remove_face(id));
-        }
-        let locale = std::env::var("LANG").unwrap_or_default();
-        let locale = locale.split('.').next().unwrap_or("").replace('_', "-");
-        let locale = if locale.len() < 2 { "en-US".to_string() } else { locale };
-        let installed = db.faces().any(|f| f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(&font.family)));
-        let family = if installed { font.family.clone() } else { config::Font::default().family };
-        let known = [UI, &family, SYMBOLS].map(|name| characters(&db, name));
-        Self { system: FontSystem::new_with_locale_and_db_and_fallback(locale, db, Fallbacks), family, known, partial }
-    }
 }
 
 impl Text {
@@ -331,8 +262,10 @@ impl Text {
             frame: 0,
             family: fonts.family,
             known: fonts.known,
-            partial: fonts.partial,
-            lacking: false,
+            installed: None,
+            open: Vec::new(),
+            found: HashMap::default(),
+            wanted: (false, false),
             size: 0.0,
             cell: Cell::default(),
         };
@@ -340,18 +273,89 @@ impl Text {
         text
     }
 
-    /// The system's fonts have been found. True: something has to be drawn
-    /// again. The fonts in the program keep their numbers, and their glyphs.
-    pub fn complete(&mut self, fonts: Fonts) -> bool {
-        if !self.partial || fonts.family != self.family {
-            return false;
-        }
-        (self.fonts, self.known, self.partial) = (fonts.system, fonts.known, false);
-        if self.lacking {
+    /// Whether somebody has to look for the installed fonts. Says so once.
+    pub fn wants_fonts(&mut self) -> bool {
+        self.wanted.0 && !std::mem::replace(&mut self.wanted.1, true)
+    }
+
+    /// The installed fonts have been found. True: something has to be drawn
+    /// again. The fonts that are open keep their numbers, and their glyphs.
+    pub fn complete(&mut self, installed: Installed) -> bool {
+        self.installed = Some(installed);
+        self.wanted.1 = true;
+        if self.wanted.0 {
             self.forget_cells();
             self.layouts.clear();
         }
-        std::mem::take(&mut self.lacking)
+        std::mem::take(&mut self.wanted.0)
+    }
+
+    /// The families where all letters are as wide.
+    pub fn even(&mut self) -> &[String] {
+        self.wanted.1 = true;
+        &self.installed.get_or_insert_with(Installed::find).even
+    }
+
+    /// The font for a character that the font at hand does not have.
+    fn find(&mut self, c: char, emoji: bool) -> Pick {
+        if let Some(p) = self.found.get(&c).filter(|_| !emoji) {
+            return *p;
+        }
+        let Some(installed) = &self.installed else {
+            self.wanted.0 = true;
+            return Pick::Later;
+        };
+        let face = emoji.then(|| installed.named(EMOJI, c)).flatten().or_else(|| installed.with(c));
+        let pick = face.map_or(Pick::Own, |f| {
+            let i = self.open.iter().position(|o| o == f).unwrap_or_else(|| {
+                if let Some(file) = f.file.clone().filter(|p| self.open.iter().all(|o| o.file.as_ref() != Some(p))) {
+                    self.fonts.db_mut().load_font_source(fontdb::Source::File(file));
+                }
+                self.open.push(f.clone());
+                self.open.len() - 1
+            });
+            Pick::Found(i as u16)
+        });
+        // Whatever a program prints may end up here.
+        if self.found.len() > 1 << 14 {
+            self.found.clear();
+        }
+        if !emoji {
+            self.found.insert(c, pick);
+        }
+        pick
+    }
+
+    /// Opens the fonts that a text needs. How many are open.
+    pub fn open(&mut self, text: &str) -> usize {
+        self.split(text, 0);
+        self.open.len()
+    }
+
+    /// Parts of a text, each for a font. `own`: which of `known` it is in.
+    fn split<'a>(&mut self, text: &'a str, own: usize) -> Vec<(&'a str, Pick)> {
+        let mut parts: Vec<(usize, Pick)> = Vec::new();
+        let mut chars = text.char_indices().peekable();
+        while let Some((i, c)) = chars.next() {
+            let last = parts.last().map_or(Pick::Own, |p| p.1);
+            let pick = if chars.peek().is_some_and(|(_, next)| *next == '\u{fe0f}') {
+                self.find(c, true)
+            } else if c.is_ascii() || self.known[own].contains(&c) {
+                Pick::Own
+            } else if c.is_whitespace() || matches!(c, '\u{200d}' | '\u{fe00}'..='\u{fe0f}' | '\u{300}'..='\u{36f}' | '\u{1f3fb}'..='\u{1f3ff}') {
+                // Belongs to the character before.
+                last
+            } else if self.known[2].contains(&c) {
+                Pick::Symbols
+            } else {
+                self.find(c, false)
+            };
+            if parts.is_empty() || pick != last {
+                parts.push((i, pick));
+            }
+        }
+        let ends: Vec<usize> = parts.iter().skip(1).map(|p| p.0).chain([text.len()]).collect();
+        parts.into_iter().zip(ends).map(|((from, pick), to)| (&text[from..to], pick)).collect()
     }
 
     /// The terminal's font size, in pixels.
@@ -428,18 +432,24 @@ impl Text {
     }
 
     fn shape(&mut self, text: &str, family: &str, weight: u16, italic: bool, size: f32) -> Buffer {
+        let parts = match text.chars().next() {
+            Some(c) if family == EMOJI => vec![(text, self.find(c, true))],
+            _ => self.split(text, 1),
+        };
         let mut b = Buffer::new_empty(Metrics::new(size, size * 1.25));
         b.set_wrap(Wrap::None);
         let own = Attrs::new().family(Family::Name(family)).weight(Weight(weight)).style(if italic { Style::Italic } else { Style::Normal });
-        let parts = if family == EMOJI { vec![(text, Pick::Own)] } else { split(text, &self.known[1], &self.known[2]) };
-        self.lacking |= self.partial && (family == EMOJI || parts.iter().any(|(_, p)| lacks(*p)));
-        b.set_rich_text(parts.into_iter().map(|(t, pick)| (t, attributes(&own, pick))), &own, Shaping::Advanced, None);
+        b.set_rich_text(parts.into_iter().map(|(t, pick)| (t, attributes(&own, pick, &self.open))), &own, Shaping::Advanced, None);
         b.shape_until_scroll(&mut self.fonts, false);
         b
     }
 
     /// `spare`: see `Hinter::draw`.
     fn glyph(&mut self, key: CacheKey, spare: Option<f32>) -> Option<Sprite> {
+        // Nothing instead of the sign for what no font has, while one may have it.
+        if key.glyph_id == 0 && self.wanted.0 {
+            return None;
+        }
         let place = (key, spare.is_some());
         if let Some(s) = self.glyphs.get(&place) {
             return *s;
@@ -661,6 +671,7 @@ impl Text {
             }
         }
         let family = self.family.clone();
+        let parts: Vec<_> = spans.iter().map(|s| self.split(&s.text, usize::from(s.mono))).collect();
         let attrs = |i: usize, s: &Span| {
             Attrs::new()
                 .family(Family::Name(if s.mono { &family } else { UI }))
@@ -671,12 +682,12 @@ impl Text {
         let all: Vec<_> = spans
             .iter()
             .enumerate()
-            .flat_map(|(i, s)| {
-                let own = attrs(i, s);
-                split(&s.text, &self.known[usize::from(s.mono)], &self.known[2]).into_iter().map(move |(t, pick)| (t, attributes(&own, pick)))
+            .zip(parts)
+            .flat_map(|((i, s), parts)| {
+                let (own, open) = (attrs(i, s), &self.open);
+                parts.into_iter().map(move |(t, pick)| (t, attributes(&own, pick, open)))
             })
             .collect();
-        self.lacking |= self.partial && spans.iter().any(|s| split(&s.text, &self.known[usize::from(s.mono)], &self.known[2]).iter().any(|(_, p)| lacks(*p)));
         b.set_rich_text(all, &Attrs::new().family(Family::Name(UI)), Shaping::Advanced, None);
         b.shape_until_scroll(&mut self.fonts, false);
         b
@@ -746,58 +757,15 @@ fn shrink(data: &[u8], from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
     out
 }
 
-/// Every character a family has, in its first face.
-fn characters(db: &fontdb::Database, family: &str) -> HashSet<char> {
-    use skrifa::MetadataProvider;
-    let query = fontdb::Query { families: &[Family::Name(family)], ..Default::default() };
-    db.query(&query)
-        .and_then(|id| {
-            db.with_face_data(id, |data, index| {
-                let font = skrifa::FontRef::from_index(data, index).ok()?;
-                Some(font.charmap().mappings().filter_map(|(c, _)| char::from_u32(c)).collect())
-            })
-        })
-        .flatten()
-        .unwrap_or_default()
-}
-
-fn split<'a>(text: &'a str, own: &HashSet<char>, symbols: &HashSet<char>) -> Vec<(&'a str, Pick)> {
-    let mut parts: Vec<(usize, Pick)> = Vec::new();
-    let mut chars = text.char_indices().peekable();
-    while let Some((i, c)) = chars.next() {
-        let last = parts.last().map_or(Pick::Own, |p| p.1);
-        let pick = if chars.peek().is_some_and(|(_, next)| *next == '\u{fe0f}') {
-            Pick::Emoji
-        } else if c.is_ascii() || own.contains(&c) {
-            Pick::Own
-        } else if c.is_whitespace() || matches!(c, '\u{200d}' | '\u{fe00}'..='\u{fe0f}' | '\u{300}'..='\u{36f}' | '\u{1f3fb}'..='\u{1f3ff}') {
-            // Belongs to the character before.
-            last
-        } else if symbols.contains(&c) {
-            Pick::Symbols
-        } else {
-            Pick::Any
-        };
-        if parts.is_empty() || pick != last {
-            parts.push((i, pick));
-        }
-    }
-    let ends: Vec<usize> = parts.iter().skip(1).map(|p| p.0).chain([text.len()]).collect();
-    parts.into_iter().zip(ends).map(|((from, pick), to)| (&text[from..to], pick)).collect()
-}
-
-/// The program has no font for it.
-fn lacks(pick: Pick) -> bool {
-    matches!(pick, Pick::Emoji | Pick::Any)
-}
-
-fn attributes<'a>(own: &Attrs<'a>, pick: Pick) -> Attrs<'a> {
-    let other = |own: &Attrs<'a>| own.clone().weight(Weight::NORMAL).style(Style::Normal);
+fn attributes<'a>(own: &Attrs<'a>, pick: Pick, open: &'a [Face]) -> Attrs<'a> {
+    let other = |name: &'a str| own.clone().family(Family::Name(name)).weight(Weight::NORMAL).style(Style::Normal);
     match pick {
         Pick::Own => own.clone(),
-        Pick::Symbols => other(own).family(Family::Name(SYMBOLS)),
-        Pick::Emoji => other(own).family(Family::Name(EMOJI)),
-        Pick::Any => other(own),
+        Pick::Symbols | Pick::Later => other(SYMBOLS),
+        Pick::Found(i) => {
+            let face = &open[usize::from(i)];
+            other(face.names.first().map_or("", |n| n)).weight(face.weight).stretch(face.stretch)
+        }
     }
 }
 
@@ -807,31 +775,56 @@ mod tests {
 
     fn text(scale: f32) -> Text {
         let font = config::Font::default();
-        Text::new(Fonts::find(&font), &font, scale)
+        let mut text = Text::new(Fonts::new(&font), &font, scale);
+        text.complete(Installed::find());
+        text
     }
 
     #[test]
     fn the_system_s_fonts_later() {
         let font = config::Font::default();
-        let mut t = Text::new(Fonts::own(&font).unwrap(), &font, 1.25);
-        let mut all = text(1.25);
-        assert_eq!(t.cell.w, all.cell.w);
-        // The same glyphs from the same fonts, before and after.
+        let mut t = Text::new(Fonts::new(&font), &font, 1.25);
+        // From which font, and which glyph.
         let shapes = |t: &mut Text, s: &str| {
             let b = t.shape(s, &font.family, 700, false, 18.0);
-            b.layout_runs().flat_map(|r| r.glyphs.iter().map(|g| (g.font_id, g.glyph_id, g.x.to_bits())).collect::<Vec<_>>()).collect::<Vec<_>>()
+            let glyphs: Vec<_> = b.layout_runs().flat_map(|r| r.glyphs.to_vec()).collect();
+            let name = |id| t.fonts.db().face(id).unwrap().families[0].0.clone();
+            glyphs.iter().map(|g| (name(g.font_id), g.glyph_id)).collect::<Vec<_>>()
         };
-        let known = "abc åäö ─ ● → ✓";
-        assert_eq!(shapes(&mut t, known), shapes(&mut all, known));
-        assert!(!t.lacking);
-        assert!(!t.complete(Fonts::find(&font)));
-        let mut t = Text::new(Fonts::own(&font).unwrap(), &font, 1.25);
+        let known = shapes(&mut t, "abc åäö ─ ● → ✓");
+        assert!(known.iter().all(|(name, glyph)| [&font.family, SYMBOLS].contains(&name.as_str()) && *glyph != 0));
+        assert!(!t.wants_fonts());
+        let own = t.fonts.db().len();
         t.cell_glyph('日', &[], WIDE);
+        assert!(t.wants_fonts() && !t.wants_fonts());
+        // Not yet, rather than never.
+        assert_eq!(t.cell_glyph('日', &[], WIDE).kind, 0);
         let before = t.generation;
-        assert!(t.complete(Fonts::find(&font)));
-        assert!(t.generation > before);
-        assert_eq!(shapes(&mut t, "日本"), shapes(&mut all, "日本"));
-        assert!(Fonts::own(&config::Font { family: "Liberation Mono".into(), ..font.clone() }).is_none());
+        assert!(t.complete(Installed::find()));
+        assert!(t.generation > before && t.fonts.db().len() == own);
+        assert_eq!(t.cell_glyph('日', &[], WIDE).kind, 1);
+        let ours = shapes(&mut t, "a日本b");
+        assert!(ours[0].0 == font.family && ours[1].0 != font.family && ours[1].0 == ours[2].0 && ours[1].1 != 0, "{ours:?}");
+        // Only that one was opened, and nothing more for what nobody has.
+        let open = t.fonts.db().len();
+        assert_eq!(shapes(&mut t, "\u{7fffe}\u{7ffff}").last().unwrap(), &(font.family.clone(), 0));
+        assert_eq!(t.fonts.db().len(), open);
+        assert!(!t.wants_fonts());
+    }
+
+    #[test]
+    fn the_same_fonts_as_before() {
+        // What cosmic-text chooses when it has them all.
+        let mut t = text(1.0);
+        let mut db = fontdb::Database::new();
+        db.load_system_fonts();
+        for c in "日本한ภ☃𝔸ⴰ😀⏻⚙ϑ".chars() {
+            let ours = t.cell_glyph(c, &[], 0).kind;
+            let there = db.faces().any(|f| {
+                db.with_face_data(f.id, |d, i| skrifa::FontRef::from_index(d, i).ok().and_then(|f| skrifa::MetadataProvider::charmap(&f).map(c)).is_some()) == Some(true)
+            });
+            assert!(!there || ours != 0, "{c}");
+        }
     }
 
     #[test]
@@ -878,13 +871,13 @@ mod tests {
 
     #[test]
     fn symbols_do_not_depend_on_the_system() {
-        let t = text(1.0);
-        let (own, symbols) = (&t.known[0], &t.known[2]);
-        assert_eq!(split("✳ Ab", own, symbols), [("✳", Pick::Symbols), (" Ab", Pick::Own)]);
-        assert_eq!(split("a✳\u{fe0f}日本", own, symbols), [("a", Pick::Own), ("✳\u{fe0f}", Pick::Emoji), ("日本", Pick::Any)]);
-        assert!(split("", own, symbols).is_empty());
+        let mut t = text(1.0);
+        assert_eq!(t.split("✳ Ab", 0), [("✳", Pick::Symbols), (" Ab", Pick::Own)]);
+        let parts = t.split("a✳\u{fe0f}日本", 0);
+        assert_eq!(parts.iter().map(|p| p.0).collect::<Vec<_>>(), ["a", "✳\u{fe0f}", "日本"]);
+        assert!(t.split("", 0).is_empty());
         for c in "⚠❯●✻✳→✓✗☐▶λ".chars() {
-            assert!(t.known[1].contains(&c) || symbols.contains(&c), "{c}");
+            assert!(t.known[1].contains(&c) || t.known[2].contains(&c), "{c}");
         }
     }
 

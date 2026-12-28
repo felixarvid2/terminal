@@ -1,6 +1,6 @@
 //! A text field: the question to the agent, and the words to search for.
 
-use cosmic_text::{Action as Do, Attrs, Buffer, Cursor, Edit, Editor, Family, FontSystem, Metrics, Motion, Selection, Shaping, Wrap};
+use cosmic_text::{Action as Do, Attrs, Buffer, BufferLine, Cursor, Edit, Editor, Family, FontSystem, Metrics, Motion, Selection, Shaping, Wrap};
 use winit::{
     event::KeyEvent,
     keyboard::{Key, ModifiersState, NamedKey},
@@ -9,7 +9,7 @@ use winit::{
 use crate::{
     clipboard::Clipboard,
     gfx::Rect,
-    text::{Span, UI},
+    text::{Span, Text, UI},
     theme,
     ui::Ui,
 };
@@ -24,6 +24,8 @@ pub struct Field {
     follow: bool,
     /// What an input method is about to write.
     pub preedit: String,
+    /// How many fonts were open when it was last fitted.
+    fonts: usize,
 }
 
 #[derive(Debug, PartialEq)]
@@ -38,7 +40,7 @@ impl Field {
         let mut buffer = Buffer::new_empty(Metrics::new(15.0, 20.0));
         buffer.set_wrap(if lines { Wrap::WordOrGlyph } else { Wrap::None });
         buffer.set_text("", &Attrs::new().family(Family::Name(UI)), Shaping::Advanced, None);
-        Self { editor: Editor::new(buffer), lines, scroll: (0.0, 0.0), most: 0.0, follow: true, preedit: String::new() }
+        Self { editor: Editor::new(buffer), lines, scroll: (0.0, 0.0), most: 0.0, follow: true, preedit: String::new(), fonts: 0 }
     }
 
     pub fn text(&self) -> String {
@@ -162,14 +164,18 @@ impl Field {
     }
 
     /// The width in, the height out, in pixels.
-    pub fn fit(&mut self, fonts: &mut FontSystem, size: f32, width: f32) -> f32 {
+    pub fn fit(&mut self, text: &mut Text, size: f32, width: f32) -> f32 {
+        let fonts = text.open(&self.text());
+        if std::mem::replace(&mut self.fonts, fonts) != fonts {
+            self.editor.with_buffer_mut(|b| b.lines.iter_mut().for_each(BufferLine::reset_shaping));
+        }
         let line = (size * 1.35).round();
         let lines = self.lines;
         self.editor.with_buffer_mut(|b| {
             b.set_metrics(Metrics::new(size, line));
             b.set_size(lines.then_some(width.max(1.0)), None);
         });
-        self.editor.shape_as_needed(fonts, false);
+        self.editor.shape_as_needed(&mut text.fonts, false);
         self.editor.with_buffer(|b| b.layout_runs().map(|r| r.line_top + r.line_height).fold(line, f32::max))
     }
 

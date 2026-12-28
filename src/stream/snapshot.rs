@@ -6,12 +6,13 @@ use std::collections::HashMap;
 
 use alacritty_terminal::{
     event::EventListener,
-    grid::{Cursor, Dimensions, Grid},
+    grid::{Cursor, Dimensions, Grid, GridCell},
     index::{Column, Line, Point},
     term::{
         TermMode,
         color::COUNT,
         cell::{Cell, Flags, Hyperlink},
+        packed::{Parts, character},
     },
     vte::ansi::{
         CharsetIndex, Color, CursorShape, CursorStyle, Handler, KeyboardModes, KeyboardModesApplyBehavior, NamedColor, NamedMode, NamedPrivateMode, Rgb,
@@ -91,32 +92,37 @@ fn alike(a: &Cell, b: &Cell) -> bool {
 }
 
 /// Cells with the same colours and flags, and their numbers.
-type Alike<'a> = Vec<(usize, &'a Cell)>;
+type Alike = Vec<(usize, Cell)>;
 
 /// The cells' looks, which are few: each is written once.
 #[derive(Default)]
-struct Looks<'a> {
+struct Looks {
     /// By their colours and flags.
-    known: HashMap<(u32, u32, Flags), Alike<'a>>,
+    known: HashMap<(u32, u32, Flags), Alike>,
     count: usize,
-    last: Option<(usize, &'a Cell)>,
+    last: Option<(usize, Cell)>,
 }
 
-impl<'a> Looks<'a> {
-    fn write(&mut self, w: &mut Writer, cell: &'a Cell) {
-        if let Some((n, last)) = self.last && alike(last, cell) {
-            return w.number(n);
+impl Looks {
+    /// Its number, and the look itself if nobody has seen it before.
+    fn write(&mut self, w: &mut Writer, cell: &Cell) -> usize {
+        if let Some((n, last)) = &self.last && alike(last, cell) {
+            w.number(*n);
+            return *n;
         }
         let same = self.known.entry((code(cell.fg), code(cell.bg), cell.flags)).or_default();
         if let Some(found) = same.iter().rev().take(16).find(|(_, c)| c.extra == cell.extra) {
-            self.last = Some(*found);
-            return w.number(found.0);
+            self.last = Some(found.clone());
+            w.number(found.0);
+            return found.0;
         }
-        w.number(self.count);
-        same.push((self.count, cell));
-        self.last = Some((self.count, cell));
+        let n = self.count;
+        w.number(n);
+        same.push((n, cell.clone()));
+        self.last = Some((n, cell.clone()));
         self.count += 1;
         write_look(w, cell);
+        n
     }
 }
 
@@ -150,23 +156,78 @@ fn read_look(r: &mut Reader) -> Option<Cell> {
 }
 
 /// All rows, the oldest first.
-fn write_rows(w: &mut Writer, grid: &Grid<Cell>) {
-    let (empty, columns) = (Cell::default(), grid.columns());
+fn write_rows(w: &mut Writer, grid: &mut Grid<Cell>) {
+    grid.settle_all();
     let mut looks = Looks::default();
     w.number(grid.history_size());
-    for line in -(grid.history_size() as i32)..grid.screen_lines() as i32 {
-        let row = &grid[Line(line)][Column(0)..Column(columns)];
-        let used = row.iter().rposition(|c| *c != empty).map_or(0, |i| i + 1);
-        let mut rest = &row[..used];
-        while let Some(first) = rest.first() {
-            let n = rest.iter().position(|c| !alike(c, first)).unwrap_or(rest.len());
-            w.number(n);
-            looks.write(w, first);
-            for c in &rest[..n] {
-                // Most of them are ASCII.
-                w.number(c.c as u32);
+    let mut line = -(grid.history_size() as i32);
+    for (packed, used) in grid.packed() {
+        match packed.parts() {
+            // They need not become cells to be written.
+            Some(parts) => write_packed(w, &mut looks, &parts, used),
+            None => {
+                let rows = <Cell as GridCell>::unpack(packed);
+                rows[..used].iter().rev().for_each(|row| write_row(w, &mut looks, &row[Column(0)..Column(grid.columns())]));
             }
-            rest = &rest[n..];
+        }
+        line += used as i32;
+    }
+    for line in line..grid.screen_lines() as i32 {
+        write_row(w, &mut looks, &grid[Line(line)][Column(0)..Column(grid.columns())]);
+    }
+}
+
+fn write_row(w: &mut Writer, looks: &mut Looks, row: &[Cell]) {
+    let empty = Cell::default();
+    let used = row.iter().rposition(|c| *c != empty).map_or(0, |i| i + 1);
+    let mut rest = &row[..used];
+    while let Some(first) = rest.first() {
+        let n = rest.iter().position(|c| !alike(c, first)).unwrap_or(rest.len());
+        w.number(n);
+        looks.write(w, first);
+        for c in &rest[..n] {
+            // Most of them are ASCII.
+            w.number(c.c as u32);
+        }
+        rest = &rest[n..];
+    }
+    w.byte(0);
+}
+
+/// The same for `used` rows in a small room.
+fn write_packed(w: &mut Writer, looks: &mut Looks, parts: &Parts, used: usize) {
+    let cells: Vec<_> = parts.looks.iter().map(|(fg, bg, flags)| Cell { fg: *fg, bg: *bg, flags: *flags, ..Cell::default() }).collect();
+    let empty = Cell::default();
+    // Their numbers in what is written.
+    let mut numbers = vec![None; cells.len()];
+    for row in (0..used).rev().map(|i| parts.row(i)) {
+        let (mut text, mut left) = (row.text, row.characters);
+        let last = row.runs.len().max(1) - 1;
+        for (i, (count, look)) in row.runs.iter().enumerate() {
+            let letters = left.min(*count);
+            // Spaces that look like nothing need not be there.
+            let n = if i == last && cells[*look] == empty { letters } else { *count };
+            if n == 0 {
+                break;
+            }
+            w.number(n);
+            match numbers[*look] {
+                Some(known) => w.number(known),
+                None => numbers[*look] = Some(looks.write(w, &cells[*look])),
+            }
+            if row.ascii {
+                let (now, rest) = text.split_at(letters);
+                w.0.extend_from_slice(now);
+                text = rest;
+            } else {
+                for _ in 0..letters {
+                    let (c, length) = character(text);
+                    w.number(c as u32);
+                    text = &text[length..];
+                }
+            }
+            w.0.resize(w.0.len() + n - letters, b' ');
+            left -= letters;
         }
         w.byte(0);
     }
@@ -234,7 +295,7 @@ fn read_cursor(r: &mut Reader, grid: &Grid<Cell>) -> Option<Cursor<Cell>> {
     Some(cursor)
 }
 
-fn write_grid(w: &mut Writer, grid: &Grid<Cell>) {
+fn write_grid(w: &mut Writer, grid: &mut Grid<Cell>) {
     write_rows(w, grid);
     write_cursor(w, &grid.cursor);
     write_cursor(w, &grid.saved_cursor);
@@ -330,13 +391,13 @@ impl<T: EventListener> Screen<T> {
             grid.saved_cursor = grid.cursor.clone();
             above
         });
-        write_grid(w, self.term.grid());
+        write_grid(w, self.term.grid_mut());
         self.blocks.save(w);
         self.pictures.save(w);
-        if let Some(above) = above {
+        if let Some(mut above) = above {
             // Back again: that one is made empty, and the cursor goes along.
             self.term.swap_alt();
-            write_grid(w, &above);
+            write_grid(w, &mut above);
             *self.term.grid_mut() = above;
         } else {
             self.on_the_other(|grid| write_cursor(w, &grid.saved_cursor));
@@ -364,6 +425,7 @@ impl<T: EventListener> Screen<T> {
         });
         stream.save(w);
         self.term.selection = selection;
+        self.term.grid_mut().settle();
     }
 
     /// The other screen keeps the place that a program saved there, also
@@ -495,6 +557,41 @@ mod tests {
             let near = |x: &[u8]| x[i.saturating_sub(20).min(x.len())..(i + 12).min(x.len())].to_vec();
             panic!("{what}: at {i} of {}:\n{:?}\n{:?}", a.len(), near(a), near(b));
         }
+    }
+
+    /// Rows of the history are the same when they have been packed, also
+    /// those that somebody has written to since, and they can be written
+    /// down without being unpacked.
+    #[test]
+    fn history_in_a_small_room() {
+        chance::rounds(150, |mut dice| {
+            let (columns, mut stream) = (2 + dice.roll(40), Stream::new());
+            let mut s = make(columns, 1 + dice.roll(8), 1000);
+            while s.grid().history_size() < 300 {
+                feed(&mut stream, &mut s, &(0..40).flat_map(|_| anything(&mut dice)).collect::<Vec<u8>>());
+                // Out of strings, the other screen and the margins.
+                feed(&mut stream, &mut s, b"\x18\x1b\\\x1b[?2026l\x1b[?1049l\x1b[r\x1b[99B\r\n\n\n");
+                feed(&mut stream, &mut s, &b"\r\n".repeat(dice.roll(20)));
+            }
+            let grid = s.grid_mut();
+            for _ in 0..dice.roll(5) {
+                let line = Line(-1 - dice.roll(grid.history_size()) as i32);
+                grid[line][Column(dice.roll(columns))].c = 'å';
+            }
+            let all = |grid: &Grid<Cell>| -> Vec<Vec<Cell>> {
+                (-(grid.history_size() as i32)..grid.screen_lines() as i32).map(|l| grid[Line(l)][..].to_vec()).collect()
+            };
+            let before = all(grid);
+            grid.settle_all();
+            assert!(grid.packed().map(|(_, used)| used).sum::<usize>() > 100);
+            assert!(before == all(grid));
+
+            let (mut one, mut other, mut looks) = (Writer::default(), Writer::default(), Looks::default());
+            write_rows(&mut one, grid);
+            other.number(grid.history_size());
+            before.iter().for_each(|row| write_row(&mut other, &mut looks, row));
+            same(&one.0, &other.0, "rows");
+        });
     }
 
     /// The same bytes have the same effect on a terminal and on a copy of it.
