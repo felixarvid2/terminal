@@ -134,7 +134,7 @@ Host *
 
 ## KDE Plasma och PikaOS
 
-PikaOS bygger på Debian, så `.deb`-filen installeras [som vanligt](../README.md#installera). Terminalen finns sedan i programstartaren.
+PikaOS bygger på Debian, så terminalen installeras [som vanligt](../README.md#installera). Terminalen finns sedan i programstartaren.
 
 Konsole, som på svenska bara heter *Terminal*, är standardterminal i Plasma tills du väljer en annan. Välj ai-terminal i *Systeminställningar* under *Standardprogram*, eller med två kommandon:
 
