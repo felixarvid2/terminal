@@ -1150,6 +1150,7 @@ impl App {
         match what {
             drops::What::Text(text) => self.paste(text),
             drops::What::Files(list) => self.drop_files(&drops::files(&list)),
+            drops::What::TooMuch => self.say(tr("That is too much to drop here.")),
         }
     }
 
