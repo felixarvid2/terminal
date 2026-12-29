@@ -1,0 +1,37 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Architectures: amd64 arm64
+Codename: stable
+Components: main
+Date: Tue, 29 Dec 2026 15:21:05 +0000
+Label: ai-terminal
+Origin: ai-terminal
+Suite: stable
+MD5Sum:
+ 48e9bfcda313de3f5ea0f41681793684             3549 main/binary-amd64/Packages
+ ade7636fa4c4788a9137fec0cbc17647             1163 main/binary-amd64/Packages.gz
+ c063d435fbfcb4c6a3cceab369f6e03e             3549 main/binary-arm64/Packages
+ f6453e03a2b1e5db9f3388911ca7fae9             1155 main/binary-arm64/Packages.gz
+SHA1:
+ 34438ed2a4839165d4de691a0a0064388f9e768f             3549 main/binary-amd64/Packages
+ 45f71f01e16548916f5749041ad9c7442d55d6b5             1163 main/binary-amd64/Packages.gz
+ 671cdd804328ff84f3420ff9a1d20bd94a7005dd             3549 main/binary-arm64/Packages
+ f18f832693b367669d78dfaa3242b36decdc1434             1155 main/binary-arm64/Packages.gz
+SHA256:
+ 142e9221e0ccff3b86b463a84c1cdcaf0c96fa78f24078352f9e8543110cf578             3549 main/binary-amd64/Packages
+ a9fa76059e3b2c659fa5daefc6e4578372430982b0488672246e19883cd3b7c9             1163 main/binary-amd64/Packages.gz
+ ce2c998a93a6dd0a90a282263a90566f90694781711854cc44eef3a5631f5d84             3549 main/binary-arm64/Packages
+ ac567d1eaa20f81d2b434caea590fc3cdf091cc0c4e8338f79360e0b143b2b79             1155 main/binary-arm64/Packages.gz
+SHA512:
+ 7f20369b13ed654dbfea96ac07aee2cf4d4a8c61873a299717eb15efe9ca86ec10256ceba1dc9192b19c6b28da092aa4d883e847ed7e28b825c208b4402c9e37             3549 main/binary-amd64/Packages
+ ec9f51918c95c105650bb8fef82d4c9d9fdd7e55a55ae60506b0db863e4c77364faf990c298b5d77e95f2f6798b4b1578ec748a0e6ebf973478c7aee646cf29e             1163 main/binary-amd64/Packages.gz
+ 37a333fe249bc143fd43450e2ac6e1e945d9ee9cc762d4482e28c202c56a13f28c9c31757238e57ea8a735964a13ff649ecf91e189bd8717db79d8ea719c7f5b             3549 main/binary-arm64/Packages
+ c24565891e30b871582439451c1d399fc5f611d0629c8249ead01015c5371f47878f900611121fed48a8c01b7395efe92d6d650581b96ab3e94eb99b260cd663             1155 main/binary-arm64/Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iHUEARYKAB0WIQRFJP5xGWLWiQu0vzZmde8xHY9oXwUCazPP4QAKCRBmde8xHY9o
+X6v/AP9lRLJpVDK5Xs2LdHH7xFxMAizpVU3J1tQshFXJBUECsgD/Q+QE71sLv7cY
+oe+ChrWfxChI8dGXVHP/a6i7KA/dugk=
+=WZOI
+-----END PGP SIGNATURE-----

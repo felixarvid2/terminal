@@ -1,0 +1,69 @@
+Package: ai-terminal
+Architecture: arm64
+Version: 0.8.2
+Priority: optional
+Section: x11
+Maintainer: felixarvid2 <felixarvid2@users.noreply.github.com>
+Installed-Size: 22592
+Depends: libc6 (>= 2.39), libgcc-s1 (>= 4.2), libegl1, libvulkan1, libwayland-client0, libwayland-egl1, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0
+Recommends: fonts-noto-color-emoji, less, libnotify-bin, xdg-utils
+Suggests: mesa-vulkan-drivers | vulkan-icd
+Filename: pool/ai-terminal_0.8.2_arm64.deb
+Size: 5602436
+MD5sum: 5e87dc788257b97d32f9f609d0cc6acf
+SHA1: 0fcab330b3c4491be66549cb303d692715fe67de
+SHA256: 712cd9e073fef0bfc2aca0d8ebcd9348534689084444c4fd85a1d1dc2f153ec6
+SHA512: 8aca80cca48acaf7e079e8641fd5866ecbfa39dd1bbe5f055e3d7d9e0fb4949220c2e3c633d6749f4b23ca49df2ef0b8d721b458e53a47a9ff054284aa19804c
+Homepage: https://github.com/felixarvid2/terminal
+Description: fast terminal that needs little memory, with an AI agent
+ A terminal built on alacritty_terminal, with tabs, search and an overview.
+ .
+ With the agent of AI-native LFS (goose serve) on the computer it explains
+ commands that fail and suggests new ones. Without it, it is a plain terminal.
+
+Package: ai-terminal
+Architecture: arm64
+Version: 0.9.0
+Priority: optional
+Section: x11
+Maintainer: felixarvid2 <felixarvid2@users.noreply.github.com>
+Installed-Size: 22596
+Depends: libc6 (>= 2.39), libgcc-s1 (>= 4.2), libegl1, libvulkan1, libwayland-client0, libwayland-egl1, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0
+Recommends: fonts-noto-color-emoji, less, libnotify-bin, xdg-utils
+Suggests: mesa-vulkan-drivers | vulkan-icd
+Filename: pool/ai-terminal_0.9.0_arm64.deb
+Size: 5608216
+MD5sum: 34ad43d1c2cfb77ec9bfe34c9d8f7bef
+SHA1: 9b1174b29baff6b65817fac50a29521517b7629f
+SHA256: 5b9d6fe65594ada36931bb587bfc96fc8d9d27e0a5e5063ea5191fa9488e57c0
+SHA512: 94adabf271fb914852352a5d7f57f795ef866cc6999985322d82d37093508ffc24e53a9474ff38ada130c8620facbcf09199ac98c2cef51940ed8be7cec10150
+Homepage: https://github.com/felixarvid2/terminal
+Description: fast terminal that needs little memory, with an AI agent
+ A terminal built on alacritty_terminal, with tabs, search and an overview.
+ .
+ With the agent of AI-native LFS (goose serve) on the computer it explains
+ commands that fail and suggests new ones. Without it, it is a plain terminal.
+
+Package: ai-terminal
+Architecture: arm64
+Version: 0.9.1
+Priority: optional
+Section: x11
+Maintainer: felixarvid2 <felixarvid2@users.noreply.github.com>
+Installed-Size: 22528
+Depends: libc6 (>= 2.39), libgcc-s1 (>= 4.2), libegl1, libvulkan1, libwayland-client0, libwayland-egl1, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0
+Recommends: fonts-noto-color-emoji, less, libnotify-bin, xdg-utils
+Suggests: mesa-vulkan-drivers | vulkan-icd
+Filename: pool/ai-terminal_0.9.1_arm64.deb
+Size: 5597900
+MD5sum: fae44988f9df765fb55df0f4186ad18f
+SHA1: ce0899853c840443e8721d9191583646558724d4
+SHA256: d4e6ecbf368b174a99c14dab3edc85ceb4ed1c293beadae9059d5d0d268acdf7
+SHA512: 9d9f4538466534bb4a7e560553c3b5b37daa42eee65a2f7a4cf10dc6272c2d6f338c01c4418d28ed71d6ec15e70b90c23e3a6f6d735ae5f8849b55f2b88aa453
+Homepage: https://github.com/felixarvid2/terminal
+Description: fast terminal that needs little memory, with an AI agent
+ A terminal built on alacritty_terminal, with tabs, search and an overview.
+ .
+ With the agent of AI-native LFS (goose serve) on the computer it explains
+ commands that fail and suggests new ones. Without it, it is a plain terminal.
+
