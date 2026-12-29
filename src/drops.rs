@@ -74,21 +74,7 @@ fn path(address: &str, computer: &str) -> Option<Vec<u8>> {
 pub fn word(name: &[u8]) -> Option<String> {
     let name = std::str::from_utf8(name).ok().filter(|n| !n.is_empty() && !n.contains(char::is_control))?;
     let plain = |c: char| c.is_alphanumeric() || "/._-+:@%,".contains(c);
-    Some(if name.chars().all(plain) && !name.starts_with('-') { name.into() } else { quoted(name) })
-}
-
-/// The same word in every shell. A backslash stands outside the single quotes:
-/// inside them it means something in fish.
-fn quoted(name: &str) -> String {
-    let mut out = String::from("'");
-    for c in name.chars() {
-        match c {
-            '\'' => out += r"'\''",
-            '\\' => out += r"'\\'",
-            c => out.push(c),
-        }
-    }
-    out + "'"
+    Some(if name.chars().all(plain) && !name.starts_with('-') { name.into() } else { crate::shell::quoted(name) })
 }
 
 #[cfg(test)]
