@@ -11,6 +11,7 @@ Det som visas i en terminal kan komma från vem som helst: en server, en fil du 
 
 - Kontrolltecken tas bort ur det du klistrar in. De kan annars avsluta inklistringen i förtid, sudda det du ser eller trycka på tangenter åt dig.
 - Tar programmet emot text rad för rad frågar fönstret först och visar de första raderna. Moderna skal gör inte det, så där ligger texten kvar på prompten tills du trycker Enter. Fönstret frågar kärnan om programmet läser rad för rad, så en utskrift kan inte påstå något annat. Undantaget är ett enkelt skal på en server du är inloggad på: där syns det inte härifrån.
+- Filer som du drar hit blir sökvägar inom citattecken. En fil med kontrolltecken i namnet skrivs inte, eftersom en radbrytning annars kunde köra ett kommando. Text som du drar hit behandlas som inklistrad.
 
 ## Länkar
 

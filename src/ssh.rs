@@ -133,7 +133,7 @@ fn has_a_shell(call: &Call) -> bool {
 }
 
 /// In single quotes, for sh.
-fn quoted(text: &str) -> String {
+pub fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 

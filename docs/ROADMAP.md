@@ -27,8 +27,10 @@ Till och med 0.2.0 var allt provat med programvarurendering och en låtsasagent.
 
 - [ ] Prova på ett riktigt grafikkort: AMD, Intel och en laptop med NVIDIA som andra kort
 - [ ] Prova i COSMIC, även kopiering vid markering i Wayland
+- [x] Prova i KDE Plasma 6: standardterminal, Dolphin, skalning, urklipp och tema. Gjort i Debian sid utan grafikkort, och 0.8.0 är provad på ett riktigt KDE-skrivbord
+- [ ] Prova i PikaOS självt
 - [ ] Prova agenten mot en riktig `goose serve`
-- [x] Fönstertester i CI: starta i Xvfb och weston, markera, kopiera, klistra in och jämför skärmbilder
+- [x] Fönstertester i CI: starta i Xvfb, weston och KWin, markera, kopiera, klistra in, dra filer och jämför skärmbilder
 - [x] Skriv en kraschrapport till en lokal fil och berätta var den ligger. Den skickas aldrig någonstans
 
 **Klar när** listan *Inte provad än* i releasetexten är tom och fönstertesterna körs på varje PR.

@@ -16,6 +16,7 @@ mod copy_mode;
 mod crash;
 mod custom_glyphs;
 mod desktop;
+mod drops;
 mod field;
 mod fonts;
 mod frame;

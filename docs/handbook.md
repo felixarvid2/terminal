@@ -8,6 +8,7 @@
 - [Söka och hitta](#söka-och-hitta)
 - [Agenten](#agenten)
 - [Över SSH](#över-ssh)
+- [KDE Plasma och PikaOS](#kde-plasma-och-pikaos)
 - [Inställningar](#inställningar)
 - [Om något inte fungerar](#om-något-inte-fungerar)
 - [Det du kan lita på](#det-du-kan-lita-på)
@@ -91,6 +92,8 @@ Utan mus: Ctrl+Shift+X, flytta med pilarna, `v` för att börja markera och Ente
 
 Ctrl+Shift+V klistrar in. Skulle texten köras direkt frågar fönstret först.
 
+Dra filer från filhanteraren till terminalen så skrivs sökvägarna på kommandoraden, med citattecken där det behövs. I Wayland hamnar de i rutan där du släpper dem, och det går även att dra text. I X11 går det bara med filer, och de hamnar i den aktiva rutan. En fil med radbrytning eller andra kontrolltecken i namnet skrivs inte, för då kunde ett filnamn köra ett kommando.
+
 ## Söka och hitta
 
 Ctrl+Shift+F söker i allt som har skrivits ut. Ctrl+Shift+Mellanslag sätter bokstäver på länkar, sökvägar, hashar och adresser som syns: skriv bokstäverna så öppnas länken, och annat kopieras. Med en stor bokstav hamnar det på kommandoraden i stället.
@@ -128,6 +131,25 @@ Host *
     ControlPath ~/.ssh/%C
     ControlPersist 10m
 ```
+
+## KDE Plasma och PikaOS
+
+PikaOS bygger på Debian, så `.deb`-filen installeras [som vanligt](../README.md#installera). Terminalen finns sedan i programstartaren.
+
+Konsole, som på svenska bara heter *Terminal*, är standardterminal i Plasma tills du väljer en annan. Välj ai-terminal i *Systeminställningar* under *Standardprogram*, eller med två kommandon:
+
+```bash
+kwriteconfig6 --file kdeglobals --group General --key TerminalApplication ai-terminal
+kwriteconfig6 --file kdeglobals --group General --key TerminalService lfs.ainative.Terminal.desktop
+```
+
+Därefter öppnar Dolphin den med *Öppna terminal här* (Alt+Skift+F4), i mappen du står i, och program som behöver en terminal startar i den. Panelen inuti Dolphin (F4) är alltid Konsole.
+
+Ctrl+Alt+T hör till Konsole även efter bytet. Ta bort det där och lägg det på ai-terminal i *Systeminställningar* under *Genvägar*.
+
+Med `theme = "system"` under `[colors]` följer färgerna Plasmas ljusa eller mörka tema, även när du byter medan fönstret är öppet. Skalning som 125 % och 150 % fungerar utan inställningar.
+
+Det här är provat i Debian sid, som PikaOS bygger på, med Plasma 6.7 men inte i PikaOS självt.
 
 ## Inställningar
 

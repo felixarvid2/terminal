@@ -1,6 +1,6 @@
 [package]
 name = "ai-terminal"
-version = "0.8.2"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Fast terminal that needs little memory, for AI-native LFS: the system's AI agent explains errors and suggests commands"
@@ -12,7 +12,8 @@ publish = false
 # The terminal emulation itself: grid, escape sequences, scrollback, PTY.
 alacritty_terminal = "0.26"
 bytemuck = { version = "1", features = ["derive"] }
-copypasta = "0.10"
+copypasta = { version = "0.10", default-features = false, features = ["x11"] }
+smithay-clipboard = "0.7.3"
 # Pictures in the terminal come as base64, PNG and zlib.
 base64 = "0.22"
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
@@ -130,3 +131,5 @@ opt-level = 2
 [patch.crates-io]
 # With a history that takes less memory: vendor/alacritty_terminal/CHANGES.md.
 alacritty_terminal = { path = "vendor/alacritty_terminal" }
+# That also tells of what is dragged here: vendor/smithay-clipboard/CHANGES.md.
+smithay-clipboard = { path = "vendor/smithay-clipboard" }

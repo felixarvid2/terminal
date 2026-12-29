@@ -2,7 +2,7 @@
 //! looks is in frame.rs.
 
 use std::{
-    os::unix::process::CommandExt,
+    os::unix::{ffi::OsStringExt, process::CommandExt},
     path::PathBuf,
     process::Stdio,
     sync::{Arc, mpsc::{Receiver, channel}},
@@ -43,6 +43,7 @@ use crate::{
     config::{self, Config},
     copy_mode::CopyMode,
     desktop::KeepCompose,
+    drops,
     field::{Did, Field},
     fonts::Installed,
     gfx::{self, Drawn, Painter, Rect, Scene},
@@ -84,6 +85,8 @@ pub enum UserEvent {
     Config,
     /// The desktop is light, or dark.
     Light(bool),
+    /// Let go of over the window: where, in logical pixels.
+    Dropped(drops::What, (f64, f64)),
     /// A screen reader wants something.
     Reader(accesskit_winit::Event),
 }
@@ -450,7 +453,9 @@ impl App {
         }
         let gpu = Painter::new(events, window.clone(), &self.config.gpu, self.gpu.take())?;
         self.watch_config();
-        self.clipboard = Some(Clipboard::new(&events.owned_display_handle()));
+        let proxy = self.proxy.clone();
+        let tell = move |what, at| drop(proxy.send_event(UserEvent::Dropped(what, at)));
+        self.clipboard = Some(Clipboard::new(&events.owned_display_handle(), Box::new(tell)));
         self.gpu_name = gpu.name();
         crate::crash::card(&self.gpu_name);
         self.win = Some(Win { window, gpu, text, scene: Scene::new() });
@@ -1127,6 +1132,35 @@ impl App {
             return self.redraw();
         }
         self.type_text(&text);
+    }
+
+    /// Files as words on the command line, in the pane where they landed.
+    fn dropped(&mut self, what: drops::What, (x, y): (f64, f64)) {
+        if !matches!(self.overlay, Overlay::None) {
+            return;
+        }
+        if let Some(w) = &self.win {
+            let scale = w.window.scale_factor();
+            self.moved((x * scale) as f32, (y * scale) as f32);
+            if let Some(id) = self.pane_at_mouse() {
+                self.go_to_pane(id);
+            }
+        }
+        self.focus(Focus::Terminal);
+        match what {
+            drops::What::Text(text) => self.paste(text),
+            drops::What::Files(list) => self.drop_files(&drops::files(&list)),
+        }
+    }
+
+    fn drop_files(&mut self, files: &[Vec<u8>]) {
+        let words: Vec<String> = files.iter().filter_map(|f| drops::word(f)).collect();
+        if words.len() < files.len() {
+            self.say(tr("A file has a name that cannot be typed."));
+        }
+        if !words.is_empty() {
+            self.type_text(&format!("{} ", words.join(" ")));
+        }
     }
 
     pub fn type_text(&mut self, text: &str) {
@@ -2193,6 +2227,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.redraw();
                 }
             }
+            UserEvent::Dropped(what, at) => self.dropped(what, at),
             UserEvent::Reader(e) => self.reader_event(e.window_event),
             UserEvent::Containers(names) => {
                 self.containers = names;
@@ -2238,6 +2273,13 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::KeyboardInput { event, .. } => self.key(event),
             WindowEvent::Ime(event) => self.ime(event),
             WindowEvent::CursorMoved { position, .. } => self.moved(position.x as f32, position.y as f32),
+            // In X11, one at a time, and nobody says where.
+            WindowEvent::DroppedFile(path) => {
+                if matches!(self.overlay, Overlay::None) {
+                    self.focus(Focus::Terminal);
+                    self.drop_files(&[path.into_os_string().into_vec()]);
+                }
+            }
             WindowEvent::CursorLeft { .. } => {
                 // A drag goes on outside the window.
                 if self.drag == Drag::None {
