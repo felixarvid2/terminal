@@ -34,7 +34,18 @@ ai-terminal --check "Vad är en inod?"
 
 ## Installera
 
-På Ubuntu 24.04, Pop!_OS 24.04, Debian 13, PikaOS 4 och nyare: hämta `.deb`-filen från [senaste versionen](https://github.com/felixarvid2/terminal/releases/latest) och installera den från katalogen där den ligger. Den finns för x86_64, och för arm64 från och med 0.6.0.
+På Ubuntu 24.04, Pop!_OS 24.04, Debian 13, PikaOS 4 och nyare. Terminalen finns för x86_64 och arm64.
+
+Med `apt` kommer nya versioner med systemets övriga uppdateringar. [Förrådet](docs/apt.md) lägger du till en gång:
+
+```bash
+sudo apt install curl
+sudo curl -fsSo /usr/share/keyrings/ai-terminal.gpg https://felixarvid2.github.io/terminal/ai-terminal.gpg
+echo "deb [signed-by=/usr/share/keyrings/ai-terminal.gpg] https://felixarvid2.github.io/terminal stable main" | sudo tee /etc/apt/sources.list.d/ai-terminal.list
+sudo apt update && sudo apt install ai-terminal
+```
+
+Utan förrådet hämtar du `.deb`-filen från [senaste versionen](https://github.com/felixarvid2/terminal/releases/latest) och installerar den från katalogen där den ligger:
 
 ```bash
 sudo apt install ./ai-terminal_*.deb

@@ -71,7 +71,7 @@ Till och med 0.4 glömde agenten samtalet när anslutningen bröts, och svaren g
 Inga nya funktioner.
 
 - [x] Inställningar, kommandonamn och flaggor ändras inte på ett sätt som kräver något av dig före 2.0. [Löftet](handbook.md#det-du-kan-lita-på) gäller från 1.0
-- [ ] Ett paketförråd för `apt`, så att nya versioner kommer med systemets uppdateringar. Allt är klart utom nyckeln, som du skapar och [slår på](apt.md)
+- [x] Ett [paketförråd för `apt`](apt.md), så att nya versioner kommer med systemets uppdateringar
 - [x] Paket för arm64
 - [x] Slumpade tester av tolken, bilderna och svaren från agenten, som körs varje vecka
 - [x] [En genomgång av säkerheten](security.md): urklipp, länkar, bilder, inklistring och agenten
