@@ -99,7 +99,7 @@ impl Pane {
 
     /// The program can take several lines without running them.
     pub fn takes_pastes(&self) -> bool {
-        self.mode().contains(TermMode::BRACKETED_PASTE) && !self.session.by_line()
+        self.session.takes_pastes()
     }
 
     pub fn report_focus(&self, focused: bool) {

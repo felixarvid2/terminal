@@ -412,6 +412,8 @@ pub struct Stream {
     /// Modes of ours.
     pub tell_size: bool,
     pub tell_theme: bool,
+    /// How many times a program has said that it does not take pastes (2004).
+    pub taken_back: u32,
     /// The colours are light.
     pub light: bool,
 }
@@ -429,7 +431,7 @@ impl Stream {
     pub fn new() -> Self {
         Self {
             vte: Processor::new(), carry: Vec::new(), string: None, osc: Vec::new(), long: Vec::new(), void: false, grew: Instant::now(), reader: Reader::default(), picture: None, last: None, simple: Vec::new(), title: None,
-            titles: Vec::new(), sync: None, done: false, tell_size: false, tell_theme: false, light: false,
+            titles: Vec::new(), sync: None, done: false, tell_size: false, tell_theme: false, taken_back: 0, light: false,
         }
     }
 
@@ -900,7 +902,10 @@ impl Stream {
                             self.tell_size = on;
                             out = on.then_some(Piece::TellSize);
                         }
-                        _ => theirs.push(number),
+                        _ => {
+                            self.taken_back = self.taken_back.wrapping_add(u32::from(!on && number.ends_with(b"2004")));
+                            theirs.push(number);
+                        }
                     }
                 }
                 if !theirs.is_empty() {

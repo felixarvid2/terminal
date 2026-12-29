@@ -10,7 +10,8 @@ Det som visas i en terminal kan komma från vem som helst: en server, en fil du 
 ## Inklistring
 
 - Kontrolltecken tas bort ur det du klistrar in. De kan annars avsluta inklistringen i förtid, sudda det du ser eller trycka på tangenter åt dig.
-- Tar programmet emot text rad för rad frågar fönstret först och visar de första raderna. Moderna skal gör inte det, så där ligger texten kvar på prompten tills du trycker Enter. Fönstret frågar kärnan om programmet läser rad för rad, så en utskrift kan inte påstå något annat. Undantaget är ett enkelt skal på en server du är inloggad på: där syns det inte härifrån.
+- Tar programmet emot text rad för rad frågar fönstret först och visar de första raderna. Moderna skal gör inte det, så där ligger texten kvar på prompten tills du trycker Enter. Fönstret frågar kärnan om programmet läser rad för rad, så en utskrift kan inte påstå något annat.
+- På en server eller i en container syns det inte härifrån. Där går fönstret efter hur skalet beter sig: bash, zsh och fish säger att de tar emot inklistrad text innan du har tryckt Enter, och tar tillbaka det medan ett kommando körs. Sägs det först efter ett kommando i ett enkelt skal, som `dash` eller BusyBox, var det en utskrift, och då frågar fönstret. Det kan ändå luras av servern själv, av två utskrifter efter varandra som är gjorda för det, och i ett enkelt skal inne i `tmux` eller `screen`.
 - Filer som du drar hit blir sökvägar inom citattecken. En fil med kontrolltecken i namnet skrivs inte, eftersom en radbrytning annars kunde köra ett kommando. En fil på en annan dator skrivs som adress, inte som en sökväg på den här. En webbadress blir också ett ord inom citattecken, så att inget i den kan köras. Annan text som du drar hit behandlas som inklistrad.
 
 ## Länkar

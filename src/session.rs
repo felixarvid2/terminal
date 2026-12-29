@@ -12,7 +12,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc::{Sender, channel},
     },
     time::{Duration, Instant},
@@ -37,6 +37,7 @@ use crate::{
     log::{self, Log, Past},
     marks::{Capture, Mark},
     pack::{Reader, Writer},
+    pastes::{self, Pastes},
     pty::Pty,
     ssh::Call,
     stream::{Piece, Progress, Screen, Stream, scheme},
@@ -100,6 +101,9 @@ struct Shared {
     tell_size: AtomicBool,
     /// Or the colours (mode 2031).
     tell_theme: AtomicBool,
+    /// For pastes.rs: see there.
+    taken_back: AtomicU32,
+    written: AtomicU64,
     light: AtomicBool,
     theme: Mutex<Theme>,
     /// Nobody will see what is left.
@@ -172,6 +176,8 @@ impl Shared {
             just_drawn: Condvar::new(),
             tell_size: AtomicBool::new(false),
             tell_theme: AtomicBool::new(false),
+            taken_back: AtomicU32::new(0),
+            written: AtomicU64::new(0),
             light: AtomicBool::new(false),
             theme: Mutex::new(theme),
             closing: AtomicBool::new(false),
@@ -283,6 +289,7 @@ pub struct Session {
     /// The program that has the terminal, when that was looked up, and the
     /// server if it is ssh.
     server: RefCell<Option<(i32, Instant, Option<Call>)>>,
+    pastes: RefCell<Pastes>,
 }
 
 /// What a new window has to know about a terminal that goes on in it.
@@ -391,6 +398,7 @@ impl Session {
             launch,
             ended: false,
             server: RefCell::new(None),
+            pastes: RefCell::default(),
         };
         // Before anything new is read.
         worker.keep(false);
@@ -484,6 +492,37 @@ impl Session {
     /// was by something else that printed there (a file shown with cat).
     pub fn by_line(&self) -> bool {
         rustix::termios::tcgetattr(&self.pty).is_ok_and(|t| t.local_modes.contains(rustix::termios::LocalModes::ICANON))
+    }
+
+    /// The program can take several lines without running them.
+    pub fn takes_pastes(&self) -> bool {
+        let now = self.look();
+        now.says && !self.by_line() && !self.pastes.borrow().doubtful()
+    }
+
+    fn look(&self) -> pastes::Now {
+        let term = self.term.lock();
+        let now = pastes::Now {
+            says: term.mode().contains(TermMode::BRACKETED_PASTE),
+            taken_back: self.shared.taken_back.load(Ordering::Relaxed),
+            written: self.shared.written.load(Ordering::Relaxed),
+        };
+        self.pastes.borrow_mut().look(&now, || {
+            let end = term.grid().cursor.point;
+            if end.column.0 == 0 { String::new() } else { term.bounds_to_string(Point::new(end.line, Column(0)), Point::new(end.line, end.column - 1)) }
+        });
+        now
+    }
+
+    /// From the user, and not an answer to the program.
+    pub fn write_typed(&self, bytes: Vec<u8>) {
+        let now = self.look();
+        if self.by_line() {
+            self.pastes.borrow_mut().by_line();
+        } else {
+            self.pastes.borrow_mut().typed(&now, bytes.contains(&b'\r'));
+        }
+        self.write(bytes);
     }
 
     /// The name of the program that would be stopped if the tab closed now.
@@ -780,6 +819,7 @@ impl Worker {
     fn modes(&self) {
         self.shared.tell_size.store(self.stream.tell_size, Ordering::Relaxed);
         self.shared.tell_theme.store(self.stream.tell_theme, Ordering::Relaxed);
+        self.shared.taken_back.store(self.stream.taken_back, Ordering::Relaxed);
     }
 
     fn run(self, mut pty: Pty) {
@@ -905,6 +945,7 @@ impl Worker {
                     log.bytes(&buf[..n]);
                     shared.full.store(log.wants_snapshot(false), Ordering::Relaxed);
                 }
+                shared.written.fetch_add(n as u64, Ordering::Relaxed);
                 pipe.put(&buf[..n]);
                 // After the exit: everything that is left. Otherwise take
                 // turns with what the user types.
@@ -1472,6 +1513,42 @@ mod tests {
         let tab = Tab::new(Launch::command(&["seq", "1", "200000"].map(String::from)));
         tab.wait("exit", |e| matches!(e, SessionEvent::Exited { .. }).then_some(()));
         assert!(tab.screen().ends_with("199999\n200000"), "{}", tab.screen());
+    }
+
+    /// In a terminal of its own, as on a server or in a container: the kernel
+    /// here does not tell how the shell there reads.
+    #[test]
+    fn who_takes_pastes_elsewhere() {
+        let on = "printf '\\033[?2004h'";
+        for (shell, lines, takes) in [
+            ("bash --norc -i", &["true"][..], true),
+            ("bash --norc -i", &["read x", "yes"], true),
+            ("bash --norc -i", &["dash -i", on], false),
+            ("bash --norc -i", &["dash -i", on, "exit", "true"], true),
+            ("dash -i", &["true"], false),
+            ("dash -i", &[on], false),
+            ("dash -i", &[on, "true"], false),
+            ("dash -i", &["bash --norc -i", "true"], true),
+        ] {
+            let there = |name: &str| std::process::Command::new(name).arg("-c").arg("true").output().is_ok();
+            if !["bash", "dash", "python3"].into_iter().all(there) {
+                return;
+            }
+            let relay = ["python3", "-c", "import pty, sys; pty.spawn(sys.argv[1:])"];
+            let mut launch = Launch::command(&relay.into_iter().chain(shell.split(' ')).map(String::from).collect::<Vec<_>>());
+            launch.env.extend([("PS1", "here> "), ("INPUTRC", "/dev/null"), ("ENV", "")].map(|(k, v)| (k.into(), v.into())));
+            let tab = Tab::new(launch);
+            let wait = || std::thread::sleep(Duration::from_millis(400));
+            wait();
+            for line in lines {
+                // Its echo comes first, as when somebody types.
+                tab.session.write_typed(line.as_bytes().into());
+                wait();
+                tab.session.write_typed(b"\r".into());
+                wait();
+            }
+            assert_eq!(tab.session.takes_pastes(), takes, "{shell} {lines:?}:\n{}", tab.screen());
+        }
     }
 
     #[test]
