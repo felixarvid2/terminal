@@ -1197,7 +1197,7 @@ impl App {
                     term.scroll_display(Scroll::Bottom);
                 }
             }
-            pane.session.write(bytes);
+            pane.session.write_typed(bytes);
         }
         self.refresh();
     }

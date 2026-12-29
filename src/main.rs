@@ -34,6 +34,7 @@ mod marks;
 mod pack;
 mod palette;
 mod panel;
+mod pastes;
 mod pictures;
 mod pty;
 mod reach;
