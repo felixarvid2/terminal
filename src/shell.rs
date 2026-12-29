@@ -34,8 +34,22 @@ pub struct Launch {
 /// The words as they are written in a shell.
 pub fn line<S: AsRef<str>>(words: impl IntoIterator<Item = S>) -> String {
     let plain = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || "-_=+:,./@%".contains(c));
-    let quoted = |w: &str| if plain(w) { w.to_string() } else { format!("'{}'", w.replace('\'', r"'\''")) };
-    words.into_iter().map(|w| quoted(w.as_ref())).collect::<Vec<_>>().join(" ")
+    let word = |w: &str| if plain(w) { w.to_string() } else { quoted(w) };
+    words.into_iter().map(|w| word(w.as_ref())).collect::<Vec<_>>().join(" ")
+}
+
+/// The same word in every shell. A backslash stands outside the single quotes:
+/// inside them it means something in fish.
+pub fn quoted(name: &str) -> String {
+    let mut out = String::from("'");
+    for c in name.chars() {
+        match c {
+            '\'' => out += r"'\''",
+            '\\' => out += r"'\\'",
+            c => out.push(c),
+        }
+    }
+    out + "'"
 }
 
 impl Launch {
@@ -212,6 +226,7 @@ mod tests {
     #[test]
     fn lines_of_words() {
         assert_eq!(line(["ssh", "-p", "22", "--", "me@web1", "it's", "", "a;b", "å"]), r"ssh -p 22 -- me@web1 'it'\''s' '' 'a;b' 'å'");
+        assert_eq!(line(["ssh", r"a\'; id #"]), r"ssh 'a'\\''\''; id #'");
         assert_eq!(untilde("/a/~"), Path::new("/a/~"));
         assert_eq!(untilde("~x"), Path::new("~x"));
         if let Some(home) = env::var_os("HOME") {

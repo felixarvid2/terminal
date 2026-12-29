@@ -257,6 +257,7 @@
 "Tell when a command is done, after" = "Säg till när ett kommando är klart, efter"
 "Terminal" = "Terminal"
 "that is not the name of a file in themes/" = "det är inget namn på en fil i themes/"
+"That is too much to drop here." = "Det är för mycket för att släppa här."
 "The agent" = "Agenten"
 "The agent asks for permission:" = "Agenten ber om lov:"
 "The agent explains errors and suggests commands. It sees only what you send, with passwords and keys removed first." = "Agenten förklarar fel och föreslår kommandon. Den ser bara det du skickar, och lösenord och nycklar stryks först."

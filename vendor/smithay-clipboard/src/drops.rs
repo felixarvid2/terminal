@@ -19,8 +19,8 @@ pub struct Drops {
     /// The mime types that are of use, the best first.
     pub kinds: &'static [&'static str],
     /// Called from the thread of the clipboard with the mime type, what was let
-    /// go of, and where in the window, in logical pixels.
-    pub tell: Box<dyn Fn(&'static str, Vec<u8>, (f64, f64)) + Send>,
+    /// go of (None: too much), and where in the window, in logical pixels.
+    pub tell: Box<dyn Fn(&'static str, Option<Vec<u8>>, (f64, f64)) + Send>,
 }
 
 impl Drops {
@@ -67,12 +67,17 @@ impl State {
                             offer.finish();
                         }
                         if let Some(drops) = &state.drops {
-                            (drops.tell)(kind, std::mem::take(&mut content), (offer.x, offer.y));
+                            (drops.tell)(kind, Some(std::mem::take(&mut content)), (offer.x, offer.y));
                         }
                     },
                     Ok(n) if content.len() + n <= MOST => {
                         content.extend_from_slice(&buffer[..n]);
                         continue;
+                    },
+                    Ok(_) => {
+                        if let Some(drops) = &state.drops {
+                            (drops.tell)(kind, None, (offer.x, offer.y));
+                        }
                     },
                     Err(err) if err.kind() == ErrorKind::WouldBlock => break PostAction::Continue,
                     Err(err) if err.kind() == ErrorKind::Interrupted => continue,
