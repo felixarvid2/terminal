@@ -326,9 +326,10 @@ impl Stream {
     }
 
     /// Only `at_rest`.
-    fn save(&self, w: &mut Writer) {
+    fn save<T: EventListener>(&self, screen: &Screen<T>, w: &mut Writer) {
         w.maybe(self.last, |w, c| w.number(c as u32));
-        w.flag(self.shifted);
+        // SO may have come inside another sequence: only the terminal knows.
+        w.flag(screen.term.active_charset() == CharsetIndex::G1);
         w.flag(self.tell_size);
         w.flag(self.tell_theme);
         w.list(self.titles.iter(), |w, t| w.maybe(t.as_deref(), Writer::text));
@@ -338,8 +339,7 @@ impl Stream {
     fn load<T: EventListener>(r: &mut Reader, screen: &mut Screen<T>) -> Option<Self> {
         let mut out = Self::new();
         out.last = r.maybe(|r| char::from_u32(r.number()?))?;
-        out.shifted = r.flag()?;
-        if out.shifted {
+        if r.flag()? {
             screen.term.set_active_charset(CharsetIndex::G1);
         }
         (out.tell_size, out.tell_theme) = (r.flag()?, r.flag()?);
@@ -428,7 +428,7 @@ impl<T: EventListener> Screen<T> {
             w.byte(SHAPES.iter().position(|x| *x == s.shape).unwrap_or(0) as u8);
             w.flag(s.blinking);
         });
-        stream.save(w);
+        stream.save(self, w);
         self.term.selection = selection;
         self.term.grid_mut().settle();
     }
@@ -616,6 +616,22 @@ mod tests {
                 assert_eq!(s.grid().cursor.point, slow.cursor.point);
             }
         });
+    }
+
+    /// The other character set, also when it was chosen in the middle of
+    /// another sequence.
+    #[test]
+    fn lines_go_on_as_lines() {
+        for (before, after) in [("\x0e", '─'), ("\x1b[\x0e1m", '─'), ("\x1b\x0e7", '─'), ("\x0e\x1b[\x0f1m", 'q'), ("\x0e\x1bc\x1b)0", 'q')] {
+            let (mut a, mut one) = (screen(20, 5), Stream::new());
+            feed(&mut one, &mut a, format!("\x1b)0{before}").as_bytes());
+            let first = saved(&mut a, &one);
+            let (mut b, mut other) = Screen::load(&mut Reader(&first), make).unwrap();
+            feed(&mut one, &mut a, b"q");
+            feed(&mut other, &mut b, b"q");
+            let c = |s: &Screen<VoidListener>| s.grid()[Line(0)][Column(0)].c;
+            assert_eq!((c(&a), c(&b)), (after, after), "{before:?}");
+        }
     }
 
     /// The same bytes have the same effect on a terminal and on a copy of it.
