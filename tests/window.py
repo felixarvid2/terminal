@@ -1,19 +1,20 @@
 """The program in a real window, with a mouse and a keyboard, in X11 (Vulkan,
-OpenGL and the processor) and in Wayland (weston). All on displays of their own.
+OpenGL and the processor) and in Wayland (weston, and KDE's KWin). All on
+displays of their own.
 
   python3 tests/window.py target/debug/ai-terminal [DIRECTORY] [NAME...]
 
 Pictures of what went wrong are left in DIRECTORY. NAME: x11, gl, wayland, cpu,
-cpu-wayland.
-Needs Xvfb, xdotool, xclip, ImageMagick, weston, wl-clipboard, dbus-daemon,
-python3-dbus, python3-gi, at-spi2-core, gir1.2-atspi-2.0, websockets for Python, the font Fira Code, and a Vulkan and OpenGL driver
+cpu-wayland, kwin.
+Needs Xvfb, xdotool, xclip, ImageMagick, weston, kwin_wayland, wl-clipboard, dbus-daemon,
+python3-dbus, python3-gi, at-spi2-core, gir1.2-atspi-2.0, gir1.2-gtk-3.0, websockets for Python, the font Fira Code, and a Vulkan and OpenGL driver
 (mesa's do without a card). After a wanted change of looks:
 UPDATE=1 python3 tests/window.py ... x11"""
 import contextlib, json, os, pathlib, shutil, socket, subprocess, sys, tempfile, threading, time, traceback
 
 HERE = pathlib.Path(__file__).resolve().parent
 # How it is drawn, and on what: with Vulkan or OpenGL, or by the processor.
-KINDS = {"x11": "vulkan", "gl": "gl", "wayland": "vulkan", "cpu": "cpu", "cpu-wayland": "cpu"}
+KINDS = {"x11": "vulkan", "gl": "gl", "wayland": "vulkan", "cpu": "cpu", "cpu-wayland": "cpu", "kwin": "cpu"}
 # What the program in the terminal does: it shows this, and writes down what is
 # typed. Every test begins with a new window.
 # It claims to take pastes as one thing, as a file shown with cat can, but reads lines.
@@ -40,7 +41,9 @@ class Desk:
 
     def __init__(self, kind, exe):
         self.kind, self.exe = kind, exe
-        self.wayland = kind.endswith("wayland")
+        self.wayland = kind.endswith("wayland") or kind == "kwin"
+        # In weston every window covers the display, and has no header.
+        self.kiosk = self.wayland and kind != "kwin"
         self.dir = pathlib.Path(tempfile.mkdtemp(prefix=f"ai-terminal-{kind}-"))
         self.children, self.app = [], None
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "WAYLAND_", "LC_", "AI_"))}
@@ -62,12 +65,29 @@ class Desk:
         os.close(w)
         with os.fdopen(r) as f:
             self.env["DISPLAY"] = ":" + f.readline().strip()
-        if self.wayland:
+        if self.kind == "kwin":
+            self.kwin()
+        elif self.wayland:
             self.start(["weston", "--backend=x11", "--shell=kiosk", "--socket=test", "--width=1000", "--height=700", "--idle-time=0"])
             until("weston did not start", (self.dir / "run/test").exists)
             self.window = until("weston has no window", lambda: self.x("search", "--onlyvisible", "--class", "weston").split())[0]
             self.x("windowmove", self.window, "0", "0", "windowfocus", self.window)
             self.env["WAYLAND_DISPLAY"] = "test"
+
+    def kwin(self):
+        """KDE's, with the windows where they are in X11."""
+        rules = [("ai-terminal", "lfs.ainative.Terminal", "0,0"), ("drag", "drag", "810,50")]
+        d = self.dir / "config"
+        d.mkdir()
+        (d / "kwinrulesrc").write_text(f"[General]\ncount={len(rules)}\nrules={','.join(r[0] for r in rules)}\n" + "".join(
+            f"[{name}]\nDescription={name}\nwmclass={app}\nwmclassmatch=2\nposition={at}\npositionrule=3\n" for name, app, at in rules))
+        with bus(self, stays=True):
+            # Drawn by the processor: OpenGL here needs more than Xvfb has.
+            self.start(["env", "KWIN_COMPOSE=Q", "kwin_wayland", "--x11-display", self.env["DISPLAY"], "--socket", "test", "--width", "1000", "--height", "700", "--no-lockscreen", "--no-global-shortcuts"])
+        until("KWin did not start", (self.dir / "run/test").exists)
+        # Beside the root window. It is not found by its name.
+        until("KWin has no window", lambda: self.x("search", "--onlyvisible", "--name", ".*").split()[1:])
+        self.env["WAYLAND_DISPLAY"] = "test"
 
     def start(self, argv, **more):
         log = open(self.dir / f"{pathlib.Path(argv[0]).name}.log", "ab")
@@ -161,7 +181,7 @@ class Desk:
 
     def at(self, column, row):
         """The middle of a cell. In weston's kiosk the window has no header."""
-        return round(1 + 8 * column + 4), round((2 if self.wayland else 50) + 18 * row + 9)
+        return round(1 + 8 * column + 4), round((2 if self.kiosk else 50) + 18 * row + 9)
 
     def drag(self, start, end):
         self.x("mousemove", *self.at(*start), "mousedown", 1)
@@ -197,7 +217,7 @@ class Desk:
 
     def expect(self, text, primary=False):
         # Weston has no primary selection.
-        if primary and self.wayland:
+        if primary and self.kiosk:
             return
         got = [None]
 
@@ -225,7 +245,7 @@ def looks(d):
 
 def compare(d, name):
     # In weston there is no header, and nothing to compare with.
-    if d.wayland:
+    if d.kiosk:
         return
     want = HERE / f"{name}.png"
     got = d.picture("looks")
@@ -262,7 +282,7 @@ def follows_the_desktop(d):
 
 
 @contextlib.contextmanager
-def bus(d):
+def bus(d, stays=False):
     """A D-Bus session of its own."""
     path = d.dir / "bus"
     path.unlink(missing_ok=True)
@@ -273,7 +293,8 @@ def bus(d):
         yield
     finally:
         del d.env["DBUS_SESSION_BUS_ADDRESS"]
-        daemon.terminate()
+        if not stays:
+            daemon.terminate()
 
 
 def settings(d):
@@ -287,7 +308,7 @@ def settings(d):
     d.x("key", "Right")
     until("the theme was not written", lambda: file.read_text() == before.replace('"dark" #', '"light" #'))
     # The background, below what the settings cover.
-    until("the theme was not changed", lambda: d.color(3, 480 if not d.wayland else 690) != "#1E1E2E", 5)
+    until("the theme was not changed", lambda: d.color(3, 480 if not d.kiosk else 690) != "#1E1E2E", 5)
     d.x("key", "Down", "Down", "Right")
     until("the size was not written", lambda: "size = 11.5" in file.read_text())
     d.x("key", "End", "Return")
@@ -363,18 +384,18 @@ def screen_reader(d):
         d.x("key", "Return")
         hears("what is typed", lambda kind, text: kind.startswith("text-changed:insert") and "h" in text)
         d.x("key", "ctrl+shift+b")
-        hears("the button", lambda kind, text: [kind, text] == ["focus", "Menu" if d.wayland else "New tab"])
+        hears("the button", lambda kind, text: [kind, text] == ["focus", "Menu" if d.kiosk else "New tab"])
         d.x("key", "Escape", "ctrl+comma")
         hears("the setting", lambda kind, text: [kind, text] == ["focus", "Colours"])
         d.x("key", "Escape")
-        if d.wayland:
+        if d.kiosk:
             d.x("key", "ctrl+shift+b")
         else:
             until("the menu's button cannot be pressed", lambda: ask("press The main menu"), 5)
         d.x("key", "Down")
         hears("the menu", lambda kind, text: [kind, text] == ["focus", "Larger text"])
         d.x("key", "Escape")
-        until("the window does not come back", lambda: named("The main menu") or d.wayland and named("bash"), 5)
+        until("the window does not come back", lambda: named("The main menu") or d.kiosk and named("bash"), 5)
 
 
 def the_agent(d):
@@ -406,7 +427,7 @@ def the_agent(d):
         d.settled()
         # The panel is the right part, and the answer's last line of code is
         # above its buttons: the user would drag over all of it.
-        w, h = (1000, 700) if d.wayland else (800, 500)
+        w, h = (1000, 700) if d.kiosk else (800, 500)
         d.x("mousemove", w - 30, h - 150, "mousedown", 1)
         for y in (h // 2, 150, 110):
             time.sleep(0.1)
@@ -501,12 +522,56 @@ def pasting(d):
         raise Failed("a whole line was pasted without a question")
     d.x("key", "Return")
     until("the line did not come", lambda: d.written() == "från ett annat program\nen hel rad\n", 5)
-    if d.wayland:
+    if d.kiosk:
         return
     d.give("the middle button", primary=True)
     d.click((30, 8), button=2)
     d.x("key", "Return")
     until("the middle button did not paste", lambda: d.written().endswith("\nthe middle button\n"), 5)
+
+
+def dragging(d):
+    """Files and text from another window. Weston shows one at a time."""
+    if d.kiosk:
+        return
+    d.open()
+    # The last one would press Enter: it is left out.
+    files = [d.dir / name for name in ("vanlig.txt", "en fil på it's.txt", "en\nreboot\n")]
+    [f.touch() for f in files]
+    source = d.start([python_with("gi"), str(HERE / "drag.py"), *[f.as_uri() for f in files], "--", "text"])
+    if not d.wayland:
+        w = until("no window to drag from", lambda: d.x("search", "--onlyvisible", "--name", "drag-source").split())[-1]
+        d.x("windowmove", "--sync", w, 810, 50)
+    until("nothing to drag", lambda: d.color(900, 60) != "#000000")
+    d.settled()
+
+    def drag(y):
+        d.x("mousemove", 900, y)
+        time.sleep(0.2)
+        d.x("mousedown", 1)
+        for x in (880, 850, 700, 500, 420, 400):
+            time.sleep(0.1)
+            d.x("mousemove", x, 300)
+        time.sleep(0.4)
+        d.x("mouseup", 1)
+        time.sleep(0.7)
+        if not d.wayland:
+            d.x("windowfocus", "--sync", d.x("search", "--onlyvisible", "--classname", "ai-terminal").split()[-1])
+
+    try:
+        drag(80)
+        if d.written():
+            raise Failed(f"a file's name pressed Enter: {d.written()!r}")
+        d.x("key", "Return")
+        want = f"{files[0]} '{d.dir}/en fil på it'\\''s.txt' \n"
+        until(f"the files: {d.written()!r}", lambda: d.written() == want, 5)
+        # In X11 winit knows only of files.
+        if d.wayland:
+            drag(200)
+            d.x("key", "Return")
+            until(f"the text: {d.written()!r}", lambda: d.written() == want + "text\n", 5)
+    finally:
+        source.terminate()
 
 
 FAKE_SSH = r"""#!/bin/bash
@@ -882,7 +947,7 @@ def crashes(d):
 
 # ONLY=typing,sets: not all of them.
 ONLY = os.environ.get("ONLY", "").replace(",", " ").split()
-TESTS = [looks, follows_the_desktop, settings, buttons, screen_reader, the_agent, ligatures, marking_copies, marking_need_not_copy, pasting, over_ssh, films, sets, lives_on, typing, crashes]
+TESTS = [looks, follows_the_desktop, settings, buttons, screen_reader, the_agent, ligatures, marking_copies, marking_need_not_copy, pasting, dragging, over_ssh, films, sets, lives_on, typing, crashes]
 
 
 def main():

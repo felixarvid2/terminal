@@ -7,6 +7,7 @@
 "(no output)" = "(ingen utdata)"
 "(unknown)" = "(okänt)"
 "." = ","
+"A file has a name that cannot be typed." = "En fil har ett namn som inte går att skriva."
 "[privacy] redact_patterns has a rule that cannot be read:" = "[privacy] redact_patterns har en regel som inte går att läsa:"
 "[… {n} characters are not shown …]" = "[… {n} tecken visas inte …]"
 "[… {n} lines left out …]" = "[… {n} rader utelämnade …]"

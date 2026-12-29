@@ -7,6 +7,7 @@ En snabb terminal i Rust som drar lite minne, för [AI-native LFS](https://githu
 *Bilden är tagen mot en låtsasagent med ett färdigt svar (`tests/fake_goose.py`).*
 
 - **Emuleringen** är [alacritty_terminal](https://crates.io/crates/alacritty_terminal), samma motor som i Alacritty. Den ligger i `vendor/` med en ändring: raderna som har rullat ur bild packas och tar en bråkdel av minnet. [Vad som skiljer](vendor/alacritty_terminal/CHANGES.md).
+- **Urklipp i Wayland** är [smithay-clipboard](https://crates.io/crates/smithay-clipboard), i `vendor/` med ett tillägg: det tar även emot filer och text som dras till fönstret. [Vad som skiljer](vendor/smithay-clipboard/CHANGES.md).
 - **Ritningen** görs av processorn, och bara det som har ändrats ritas om. Då behövs inga grafikdrivrutiner, som annars tar det mesta av minnet, och grafikkortet får sova. Med `api = "gpu"` under `[gpu]` ritar grafikkortet i stället, med [wgpu](https://wgpu.rs).
 - **Agenten** är `goose serve` från lfs, över ACP på `127.0.0.1`. Utan den är det en vanlig terminal.
 
@@ -33,11 +34,13 @@ ai-terminal --check "Vad är en inod?"
 
 ## Installera
 
-På Ubuntu 24.04, Pop!_OS 24.04, Debian 13 och nyare: hämta `.deb`-filen från [senaste versionen](https://github.com/felixarvid2/terminal/releases/latest) och installera den från katalogen där den ligger. Den finns för x86_64, och för arm64 från och med 0.6.0.
+På Ubuntu 24.04, Pop!_OS 24.04, Debian 13, PikaOS 4 och nyare: hämta `.deb`-filen från [senaste versionen](https://github.com/felixarvid2/terminal/releases/latest) och installera den från katalogen där den ligger. Den finns för x86_64, och för arm64 från och med 0.6.0.
 
 ```bash
 sudo apt install ./ai-terminal_*.deb
 ```
+
+Använder du KDE Plasma, som i PikaOS, står det i [handboken](docs/handbook.md#kde-plasma-och-pikaos) hur den blir standardterminal.
 
 ## Bygga
 
@@ -157,4 +160,4 @@ Ubuntu Sans och Ubuntu Sans Mono ([UFL](assets/fonts/UFL.txt)) och DejaVu Sans M
 
 ## Licens
 
-[MIT](LICENSE). Tangentreglerna i `src/input.rs` är delvis omarbetade från [Alacritty](https://github.com/alacritty/alacritty) och följer dess licens, [Apache 2.0](LICENSE-ALACRITTY). Samma licens gäller för alacritty_terminal i [`vendor/`](vendor/alacritty_terminal/LICENSE-APACHE). Typsnitten har sina egna licenser, se ovan.
+[MIT](LICENSE). Tangentreglerna i `src/input.rs` är delvis omarbetade från [Alacritty](https://github.com/alacritty/alacritty) och följer dess licens, [Apache 2.0](LICENSE-ALACRITTY). Samma licens gäller för alacritty_terminal i [`vendor/`](vendor/alacritty_terminal/LICENSE-APACHE). smithay-clipboard har [MIT](vendor/smithay-clipboard/LICENSE). Typsnitten har sina egna licenser, se ovan.

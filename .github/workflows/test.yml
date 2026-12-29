@@ -33,8 +33,8 @@ jobs:
       - name: In a window, in X11 and Wayland
         run: |
           sudo apt-get update -q
-          sudo apt-get install -qy --no-install-recommends xvfb xdotool xclip imagemagick weston wl-clipboard \
-            dbus-daemon python3-dbus python3-gi at-spi2-core gir1.2-atspi-2.0 fonts-firacode \
+          sudo apt-get install -qy --no-install-recommends xvfb xdotool xclip imagemagick weston kwin-wayland wl-clipboard \
+            dbus-daemon python3-dbus python3-gi at-spi2-core gir1.2-atspi-2.0 gir1.2-gtk-3.0 fonts-firacode \
             mesa-vulkan-drivers libgl1-mesa-dri libegl1 libvulkan1 libwayland-egl1 libxkbcommon-x11-0 libxcursor1 libxi6 libx11-xcb1
           PATH="/tmp/venv/bin:$PATH" python3 tests/window.py target/debug/ai-terminal
       - name: Desktop file

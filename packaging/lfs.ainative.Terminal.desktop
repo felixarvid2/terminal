@@ -14,3 +14,9 @@ StartupNotify=true
 StartupWMClass=lfs.ainative.Terminal
 X-TerminalArgExec=-e
 X-TerminalArgDir=--working-directory=
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New Window
+Name[sv]=Nytt fönster
+Exec=ai-terminal
