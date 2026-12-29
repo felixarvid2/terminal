@@ -402,8 +402,6 @@ pub struct Stream {
     /// Characters that take one cell each, for `characters`: only kept so that
     /// there is room for them.
     simple: Vec<char>,
-    /// SO: the other character set is in use.
-    shifted: bool,
     /// The window's title, and those that programs have put aside.
     title: Option<String>,
     titles: Vec<Option<String>>,
@@ -430,7 +428,7 @@ enum End {
 impl Stream {
     pub fn new() -> Self {
         Self {
-            vte: Processor::new(), carry: Vec::new(), string: None, osc: Vec::new(), long: Vec::new(), void: false, grew: Instant::now(), reader: Reader::default(), picture: None, last: None, simple: Vec::new(), shifted: false, title: None,
+            vte: Processor::new(), carry: Vec::new(), string: None, osc: Vec::new(), long: Vec::new(), void: false, grew: Instant::now(), reader: Reader::default(), picture: None, last: None, simple: Vec::new(), title: None,
             titles: Vec::new(), sync: None, done: false, tell_size: false, tell_theme: false, light: false,
         }
     }
@@ -548,7 +546,7 @@ impl Stream {
                                     screen.blocks.clear();
                                     screen.pictures.clear();
                                     screen.keyboard = Default::default();
-                                    (self.shifted, self.title, self.titles) = (false, None, Vec::new());
+                                    (self.title, self.titles) = (None, Vec::new());
                                     self.reader = Reader::default();
                                 }
                                 // Not those that choose a character set.
@@ -578,8 +576,7 @@ impl Stream {
                     at += 1;
                 }
                 0x0e | 0x0f => {
-                    self.shifted = rest[0] == 0x0e;
-                    screen.term.set_active_charset(if self.shifted { CharsetIndex::G1 } else { CharsetIndex::G0 });
+                    screen.term.set_active_charset(if rest[0] == 0x0e { CharsetIndex::G1 } else { CharsetIndex::G0 });
                     at += 1;
                 }
                 // Other control characters mean nothing.

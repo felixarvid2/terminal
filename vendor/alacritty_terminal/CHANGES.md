@@ -14,6 +14,8 @@ It was changed for ai-terminal:
   stay packed.
 - **`Row::occ` is right after the width has changed.** Before, colours could
   stay where the screen had been cleared.
+- **`Term::active_charset`** tells which character set is in use, so that a
+  terminal can be saved.
 - **Taken out**, as nothing uses it: the PTYs (`tty`), the event loop, `serde`,
   and the tests with recorded output. ai-terminal has its own, and compares
   this copy with random input.

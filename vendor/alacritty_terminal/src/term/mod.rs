@@ -706,6 +706,12 @@ impl<T> Term<T> {
         &self.mode
     }
 
+    /// Which of the character sets is in use.
+    #[inline]
+    pub fn active_charset(&self) -> CharsetIndex {
+        self.active_charset
+    }
+
     /// Swap primary and alternate screen buffer.
     pub fn swap_alt(&mut self) {
         if !self.mode.contains(TermMode::ALT_SCREEN) {
