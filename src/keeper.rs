@@ -566,7 +566,8 @@ mod tests {
         until("they are left", || !groups(&b).0.is_empty());
         let left = groups(&b).0.remove(0);
         assert_eq!((&*left.title, left.terminals), ("hej", 2));
-        assert!(left.programs.contains(&"sleep".to_string()), "{left:?}");
+        // It has said "två", but it may be a while before it is `sleep`.
+        until("sleep", || groups(&b).0[0].programs.contains(&"sleep".to_string()));
         thread::sleep(Duration::from_millis(200));
         let (window_, sessions) = taken(&b, None).unwrap();
         assert_eq!(window_, layout);
