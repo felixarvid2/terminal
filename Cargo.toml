@@ -1,6 +1,6 @@
 [package]
 name = "ai-terminal"
-version = "0.8.2"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Fast terminal that needs little memory, for AI-native LFS: the system's AI agent explains errors and suggests commands"
