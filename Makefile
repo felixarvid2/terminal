@@ -9,7 +9,7 @@ FLAGS = --frozen --offline $(if $(TARGET),--target $(TARGET))
 all: build
 
 deps:
-	$(BLOOD) pkg fetch --frozen
+	$(BLOOD) pkg fetch
 
 dev: deps
 	mkdir -p "$(dir $(BIN))"
