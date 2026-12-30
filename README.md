@@ -28,6 +28,7 @@ Det här är en separat förhandsversion. Den kan vara installerad samtidigt som
 | Ctrl+Shift+Alt+pil | Flytta gränsen mellan rutor |
 | Ctrl+Shift+Z | Förstora en ruta eller visa alla igen |
 | Ctrl+PgUp / PgDn, Alt+1 … 9 | Byt flik |
+| Ctrl+Shift+Alt+T | Öppna den senast stängda fliken med samma namn, skalrutor och kataloger |
 | Ctrl+Shift+O | Visa fliköversikten |
 | Ctrl+Shift+W / Q | Stäng rutan eller hela fönstret |
 | Ctrl+Shift+C / V | Kopiera eller klistra in |

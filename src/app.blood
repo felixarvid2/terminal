@@ -47,7 +47,7 @@ pub struct App {
     pub config_text: str = "",
     pub system_dark: bool = false,
     pub reader: Reader = Reader {},
-    pub closed: Vec<str> = [],
+    pub closed: Vec<Book> = [],
     pub code: u8 = 0,
 }
 
@@ -220,10 +220,7 @@ pub fn App.remove(mut a: App, id: u64, detach: bool) needs { Gtk, Events, Linux 
     let tab = a.position(id)
     if i == a.panes.len() || tab == a.tabs.len() { return }
     if !a.sheet.kind.is_empty() { a.dismiss() }
-    if !detach && a.panes[i].info.shell {
-        if a.closed.len() >= 20 { let _ = a.closed.remove(0) ?? return }
-        a.closed.push(a.panes[i].directory())
-    }
+    let selected = a.current == tab
     a.panes[i].close(detach)
     let _ = a.panes.swap_remove(i) ?? return
     a.tabs[tab].remove(id)
@@ -232,7 +229,7 @@ pub fn App.remove(mut a: App, id: u64, detach: bool) needs { Gtk, Events, Linux 
         if a.current > 0 && (a.current > tab || a.current == a.tabs.len()) { a.current -= 1 }
     }
     if a.tabs.is_empty() { a.exiting = true }
-    else { a.select_tab(a.current) }
+    else if selected { a.select_tab(a.current) }
 }
 
 pub fn App.send_input(mut a: App, data: [u8]) needs { Linux, Events } {

@@ -133,6 +133,7 @@ pub fn App.close_ids(mut a: App, ids: Vec<u64>, detach: bool) -> u64
             return 0
         }
     } else if ids.len() == a.panes.len() { a.remember() }
+    else { a.remember_closed(ids) }
     for item in ids { a.remove(item,detach) }
     id
 }

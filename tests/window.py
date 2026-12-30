@@ -204,6 +204,46 @@ cwd = '~'
     print("named layouts, live PTYs and group resume: ok")
 
 
+def test_reopen(home):
+    sets = home / "config/ai-terminal-blood/sets"
+    sets.mkdir(exist_ok=True)
+    for name in ("left", "right"):
+        (home / name).mkdir()
+    (sets / "undo.toml").write_text("""
+[[tab]]
+name = 'Åter'
+beside = [
+  {cwd='~/left', command='echo $$ >> runs'},
+  {cwd='~/right', command='echo $$ >> runs'}
+]
+[[tab]]
+name = 'Manual'
+cwd = '~'
+""")
+    with process([BIN, "--set", "undo"], home / "reopen.log") as app:
+        win = focus()
+        wait(lambda: all((home / d / "runs").exists() for d in ("left", "right")))
+        assert "Åter" in x("getwindowname", win)
+        key("ctrl+shift+Right")
+        x("mousemove", 533, 79, "click", 1)
+        wait(lambda: "Manual" in x("getwindowname", win))
+        key("ctrl+shift+alt+t")
+        wait(lambda: "Åter" in x("getwindowname", win))
+        time.sleep(.2)
+        for directory in ("right", "left"):
+            type_text("echo $$ > reopened")
+            key("Return")
+            target = home / directory
+            wait(lambda: (target / "reopened").exists())
+            runs = (target / "runs").read_text().splitlines()
+            assert len(runs) == 1 and (target / "reopened").read_text().strip() != runs[0]
+            key("ctrl+shift+Left")
+        capture("reopen")
+        key("ctrl+shift+q")
+        assert app.wait(timeout=5) == 0
+    print("reopen keeps tab name, both directories and focus without replaying commands: ok")
+
+
 def test_close(home):
     with new_window(home, "-e", "/bin/sleep", "60") as app:
         focus()
@@ -851,7 +891,7 @@ def main():
         (home / ".bashrc").write_text('PS1="felix@lfs:~\\\\$ "\n')
         if os.environ.get("TEST_CASE") == "screenshot":
             return screenshot(home)
-        for case in (test_keyboard, test_protocol, test_scroll, test_shells, test_drag, test_clipboard, test_agent, test_reconnect, test_sets, test_close, test_pressure, test_settings, test_images, test_hints, test_ssh, test_transfer):
+        for case in (test_keyboard, test_protocol, test_scroll, test_shells, test_drag, test_clipboard, test_agent, test_reconnect, test_sets, test_reopen, test_close, test_pressure, test_settings, test_images, test_hints, test_ssh, test_transfer):
             if any(s in case.__name__ for s in os.environ.get("TEST_CASE", "").split(",")):
                 case(home)
 

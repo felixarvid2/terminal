@@ -144,6 +144,30 @@ pub fn App.open_book(mut a: App, book: Book) needs { Gtk, Linux, Events, std.sys
     a.select_tab(current)
 }
 
+/// Only whole tabs go on the undo stack. As in automatic restore, never
+/// replay a command or reconnect to a host just because the user reopens one.
+pub fn App.remember_closed(mut a: App, ids: Vec<u64>) needs { Linux, std.sys.Env, std.sys.Fs } {
+    let tab = a.position(ids[0])
+    if tab >= a.tabs.len() || a.targets(tab).len() != ids.len() { return }
+    let book = a.snapshot(.Restore,ids) catch { Problem { .. } => { return } }
+    if book.tabs.len() != 1 { return }
+    book.tabs[0].broadcast = false
+    if a.closed.len() >= 20 { let _ = a.closed.remove(0) ?? return }
+    a.closed.push(move book)
+}
+
+pub fn App.reopen(mut a: App) needs { Gtk, Linux, Events, std.sys.Fs, std.sys.Env } {
+    let book = a.closed.pop() catch {
+        std.NotFound { .. } => { a.notify(a.tr("No tab has been closed.")); return }
+    }
+    a.open_book(book) catch {
+        Problem { message } => {
+            a.closed.push(move book)
+            a.notify(a.tr(message))
+        }
+    }
+}
+
 pub fn App.restore_path(a: App) -> str needs { std.sys.Env } {
     "${base_dir("XDG_STATE_HOME",".local/state")}/tabs.toml"
 }
