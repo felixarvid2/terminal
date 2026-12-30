@@ -318,6 +318,7 @@ pub fn dispatch(mut a: App, ev: Event, text: str)
         18 => a.last_second = 0,
         20 | 21 | 22 | 23 | 24 => a.pointer_event(ev,text),
         25 => if ev.widget == a.tabs[a.current].active { a.paste(text) },
+        26 => if a.cfg.copy && a.panel && !text.is_empty() { Gtk.copy(text,0) },
         _ => {},
     }
 }

@@ -43,7 +43,7 @@ pub fn endpoint(doc: toml.Value) -> Endpoint needs { std.sys.Env, std.sys.Fs } f
     Endpoint { url, secret }
 }
 
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 pub enum Stage { Idle, Connecting, Init, Loading, Creating, Ready, Asking, Canceling, Failed }
 
 pub struct Approval {
@@ -68,6 +68,7 @@ pub struct Agent {
     pub sent: str = "",
     pub answer: str = "",
     pub tool: str = "",
+    priv tools: Map<str,str> = Map.new(),
     pub approval: Approval = Approval {},
     pub error: str = "",
     pub restarted: bool = false,
@@ -95,7 +96,7 @@ priv fn transmit(mut a: Agent, msg: str) needs { Events } {
 }
 
 priv fn request(mut a: Agent, method: str, params: str, stage: Stage) needs { Events } {
-    a.stage = stage.clone()
+    a.stage = stage
     a.serial += 1
     a.deadline = Events.now() + (if a.stage == .Asking { 300000 } else { 20000 })
     let msg = "{\"jsonrpc\":\"2.0\",\"id\":${a.serial},\"method\":\"$method\",\"params\":$params}"
@@ -120,6 +121,7 @@ pub fn Agent.begin(mut a: Agent, ep: Endpoint, text: str) needs { Events } {
     a.sent = ""
     a.answer = ""
     a.tool = ""
+    a.tools = Map.new()
     a.truncated = false
     a.restarted = false
     a.prompt = text.clone()
@@ -147,12 +149,20 @@ priv fn permission(id: str, params: std.json.Value, last: str) -> Approval {
     let title = string_field(call, "title")
     let input = field(call, "rawInput")
     let args = if input.is_null() { "" } else { input.encode() }
-    let ap = Approval { request: id.clone(), title: short(shown(if title.is_empty() { last } else { title }), 240),
-                        arguments: short(shown(args), 10000) }
+    let label_text = shown(if title.is_empty() { last } else { title })
+    let details = shown(args)
+    let ap = Approval { request: id.clone(), title: short(label_text, 240), arguments: short(details, 10000) }
     let options = field(params, "options")
+    let seen: Vec<str> = []
+    let ambiguous = options.len() > 32
     for i in 0..std.num.min(options.len(), 32) {
         let o = options.at(i) ?? .Null
         let key = string_field(o, "optionId")
+        if key.is_empty() || key.len() > 1024 || seen.contains(key) {
+            ambiguous = true
+            continue
+        }
+        seen.push(key.clone())
         match string_field(o, "kind") {
             "allow_once" => ap.once = key,
             "allow_always" => ap.always = key,
@@ -160,8 +170,12 @@ priv fn permission(id: str, params: std.json.Value, last: str) -> Approval {
             _ => {},
         }
     }
-    // Never approve arguments the user could not inspect in full.
-    if shown(args).len() > 10000 { ap.once = ""; ap.always = "" }
+    // A duplicated option ID cannot even be trusted to mean "deny".
+    if ambiguous { ap.deny = "" }
+    if ambiguous || label_text.trim().is_empty() || label_text.len() > 240 || details.len() > 10000 {
+        ap.once = ""
+        ap.always = ""
+    }
     ap
 }
 
@@ -207,7 +221,13 @@ priv fn update(mut a: Agent, u: std.json.Value) {
                 } else { a.answer.push(text) }
             }
         },
-        "tool_call" => a.tool = short(shown(string_field(u, "title")), 256),
+        "tool_call" => {
+            let key = string_field(u, "toolCallId")
+            a.tool = short(shown(string_field(u, "title")), 256)
+            if !key.is_empty() && key.len() <= 1024 && a.tools.len() < 128 {
+                a.tools.insert(key, a.tool.clone())
+            }
+        },
         "tool_call_update" => {
             if string_field(u, "status") == "failed" { a.tool.push(" (failed)") }
         },
@@ -232,7 +252,9 @@ priv fn receive(mut a: Agent, msg: std.json.Value) needs { Events } {
         } else if method == "session/request_permission" {
             if current && a.approval.request.is_empty() && (id.is_str() || id.is_number()) {
                 a.approval_serial += 1
-                a.approval = permission(id.encode(), p, a.tool)
+                let tool_id = string_field(field(p,"toolCall"),"toolCallId")
+                let fallback = a.tools.get(tool_id) ?? ""
+                a.approval = permission(id.encode(), p, fallback)
             } else { transmit(mut a, decision(id.encode(), "")) }
         } else {
             transmit(mut a, "{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}")
@@ -326,4 +348,20 @@ test "ACP permission replies echo the server ID and never guess a choice" {
     let o = std.json.Value.parse("{\"toolCall\":{\"title\":\"restart\"},\"options\":[{\"optionId\":\"a\",\"kind\":\"allow_once\"}]}")?
     let ap = permission("42", o, "")
     assert ap.once == "a" && ap.always == "" && ap.deny == ""
+}
+
+test "permission options require a complete title, visible arguments and unambiguous ids" {
+    let params = std.json.Value.parse("{\"toolCall\":{\"toolCallId\":\"known\"},\"options\":[{\"optionId\":\"a\",\"kind\":\"allow_once\"}]}")?
+    assert permission("2",params,"").once.is_empty()
+    assert permission("2",params,"read file").once == "a"
+    let title = ""
+    for i in 0..250u64 { title.push("x") }
+    assert permission("2",params,title).once.is_empty()
+    let duplicate = std.json.Value.parse("{\"toolCall\":{\"title\":\"restart\"},\"options\":[{\"optionId\":\"a\",\"kind\":\"allow_once\"},{\"optionId\":\"a\",\"kind\":\"reject_once\"}]}")?
+    let ap = permission("3",duplicate,"")
+    assert ap.once.is_empty() && ap.deny.is_empty()
+    let args = ""
+    for i in 0..41u64 { args.push(title) }
+    let long = std.json.Value.parse("{\"toolCall\":{\"title\":\"update\",\"rawInput\":\"$args\"},\"options\":[{\"optionId\":\"a\",\"kind\":\"allow_once\"}]}")?
+    assert permission("4",long,"").once.is_empty()
 }

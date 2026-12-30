@@ -253,6 +253,17 @@ uint64_t ait_button(BUF(label), BUF(code), int32_t icon) {
     return HANDLE(w);
 }
 
+static gboolean label_selection(GtkLabel *label, GdkEventButton *e, gpointer data) {
+    int a, b;
+    if (e->button == 1 && gtk_label_get_selection_bounds(label, &a, &b)) {
+        const char *s = gtk_label_get_text(label);
+        const char *lo = g_utf8_offset_to_pointer(s, MIN(a, b));
+        const char *hi = g_utf8_offset_to_pointer(s, MAX(a, b));
+        if (hi > lo) post((Event){ .kind = 26 }, lo, hi - lo);
+    }
+    return FALSE;
+}
+
 uint64_t ait_label(BUF(text), int32_t wrap) {
     STRING(text);
     GtkWidget *w = gtk_label_new(text_s);
@@ -261,6 +272,7 @@ uint64_t ait_label(BUF(text), int32_t wrap) {
         gtk_label_set_line_wrap(GTK_LABEL(w), TRUE);
         gtk_label_set_line_wrap_mode(GTK_LABEL(w), PANGO_WRAP_WORD_CHAR);
         gtk_label_set_selectable(GTK_LABEL(w), TRUE);
+        g_signal_connect(w, "button-release-event", G_CALLBACK(label_selection), NULL);
         gtk_label_set_max_width_chars(GTK_LABEL(w), 1);
     } else gtk_label_set_ellipsize(GTK_LABEL(w), PANGO_ELLIPSIZE_END);
     return HANDLE(w);

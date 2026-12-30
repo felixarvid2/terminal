@@ -15,6 +15,7 @@ priv struct Photo {
     priv visible: bool = true,
 }
 
+@derive(Copy)
 priv struct Piece {
     priv id: u32,
     priv behind: bool,

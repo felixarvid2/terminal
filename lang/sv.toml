@@ -368,3 +368,4 @@
 "Cannot open the history." = "Det gick inte att öppna historiken."
 "Open this SSH connection manually to retain its extra options." = "Öppna SSH-anslutningen manuellt för att behålla extra alternativ."
 "Could not move the tab." = "Det gick inte att flytta fliken."
+"Selected commands are from another pane. Choose attachments again." = "De valda kommandona hör till en annan ruta. Välj på nytt vad som ska följa med."

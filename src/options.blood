@@ -2,7 +2,7 @@ namespace ait
 
 pub const HELP: str = "ai-terminal-blood [--working-directory DIR | --set NAME | --resume NUMBER] [-e COMMAND [ARGUMENTS...]]\n\n  -e, --                   run a program instead of the shell\n  --working-directory DIR  start in this directory\n  --set NAME               open a named set of tabs and panes\n  --list                   list detached sessions\n  --resume NUMBER          resume a session\n  --end NUMBER             end a detached session\n  --check [QUESTION]       contact the local AI agent\n  --keys                   list commands and shortcuts\n  --version, -V\n  --help, -h\n\nSettings: ~/.config/ai-terminal-blood/config.toml\n"
 
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 pub enum Action {
     Window, Help, Version, Keys, List, Keeper, Ssh, Check, OpenSet, Resume, End,
 }

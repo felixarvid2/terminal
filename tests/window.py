@@ -617,6 +617,19 @@ def test_agent(home):
         time.sleep(1.7)
         capture("explain")
         assert "Exit status: 2" in log.read_text(), log.read_text()
+        # The first command is harmless inside this private home. Selection
+        # copies, and insertion into Bash must wait for an explicit Return.
+        clipboard("unchanged")
+        x("mousemove", 741, 266, "click", "--repeat", 2, "--delay", 60, 1)
+        time.sleep(.2)
+        assert run("xclip", "-o", "-selection", "clipboard") == "mkdir"
+        x("mousemove", 748, 311, "click", 1)
+        time.sleep(.3)
+        assert not (home / "finns").exists()
+        capture("inserted")
+        key("Return")
+        wait(lambda: (home / "finns/inte").is_dir())
+        x("mousemove", 860, 670, "click", 1)
         type_text("restart")
         key("Return")
         wait(lambda: "restart" in log.read_text())
@@ -630,6 +643,54 @@ def test_agent(home):
         key("ctrl+shift+q")
         assert app.wait(timeout=5) == 0
     print("agent review, redaction, error context and approval: ok")
+
+
+def test_reconnect(home):
+    state = home / "reconnect.json"
+    server_log = home / "reconnect-server.log"
+    log = home / "reconnect.log"
+    config = home / "reconnect.toml"
+    ready = home / "ready"
+    os.environ.update(AI_AGENT_CONFIG=str(config), AI_ACP_SECRET="test")
+    cmd = [sys.executable, HERE / "fake_goose.py", "--state", state, "--log", log,
+           "--ready", ready, "--port"]
+    with new_window(home) as app:
+        focus()
+        with process(cmd + ["0"], server_log):
+            port = wait(lambda: ready.exists() and ready.read_text())
+            config.write_text(f"[goose]\nport={port}\n")
+            key("ctrl+shift+a")
+            type_text("first-question")
+            key("Return")
+            wait(lambda: state.exists() and "katalogen" in state.read_text())
+            time.sleep(.7)
+        time.sleep(.4)
+        ready.unlink()
+        with process(cmd + [port], server_log):
+            wait(lambda: ready.exists() and ready.read_text())
+            type_text("second-question")
+            key("Return")
+            wait(lambda: "second-question" in log.read_text())
+            assert "load: s1" in log.read_text() and "prompt in s1, 2 before" in log.read_text()
+            wait(lambda: len(json.loads(state.read_text())["s1"]) == 4)
+            time.sleep(.75)
+        # When Goose has forgotten the session, a fresh one should work too.
+        time.sleep(.4)
+        ready.unlink()
+        state.write_text("{}")
+        with process(cmd + [port], server_log):
+            wait(lambda: ready.exists() and ready.read_text())
+            type_text("fresh-session")
+            key("Return")
+            wait(lambda: "fresh-session" in log.read_text())
+            wait(lambda: "katalogen" in state.read_text())
+            time.sleep(.75)
+            assert log.read_text().count("load: s1") == 2, log.read_text()
+            assert len(json.loads(state.read_text())["s1"]) == 2
+            capture("new-session")
+            key("ctrl+shift+q")
+            assert app.wait(timeout=5) == 0
+    print("ACP reconnect with saved session and fallback to a new one: ok")
 
 
 def main():
@@ -647,7 +708,7 @@ def main():
         (home / ".bashrc").write_text('PS1="felix@lfs:~\\\\$ "\n')
         if os.environ.get("TEST_CASE") == "screenshot":
             return screenshot(home)
-        for case in (test_keyboard, test_scroll, test_shells, test_clipboard, test_agent, test_sets, test_close, test_settings, test_images, test_hints, test_ssh, test_transfer):
+        for case in (test_keyboard, test_scroll, test_shells, test_clipboard, test_agent, test_reconnect, test_sets, test_close, test_settings, test_images, test_hints, test_ssh, test_transfer):
             if any(s in case.__name__ for s in os.environ.get("TEST_CASE", "").split(",")):
                 case(home)
 

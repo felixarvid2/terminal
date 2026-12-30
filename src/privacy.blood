@@ -3,6 +3,7 @@ namespace ait
 /// Compile the whole policy before connecting. A bad rule cancels the request.
 pub struct Privacy { priv rules: Vec<Rule> }
 priv struct Rule { priv re: regex.Matcher, priv kind: Replacement }
+@derive(Copy)
 priv enum Replacement { All, Prefix, Url, Xml, Value, PrivateKey }
 
 priv fn add_rule(mut rules: Vec<Rule>, pattern: str, kind: Replacement) fails { Problem } {
@@ -105,6 +106,9 @@ priv fn replacement(rule: Rule, caps: regex.Captures, hay: str) -> str {
 
 pub fn Privacy.redact(policy: Privacy, text: str) -> str {
     let hay = clean(text, true)
+    // User-supplied replacement patterns can expand their own output.
+    // Keep an oversized intermediate value out of the next matching pass.
+    if hay.len() > 1048576 { return "[REDACTED]" }
     for rule in policy.rules {
         let out = ""
         let start: u64 = 0
@@ -116,10 +120,12 @@ pub fn Privacy.redact(policy: Privacy, text: str) -> str {
                 !hay.is_char_boundary(span.hi) { return "[REDACTED]" }
             out.push(hay[start..span.lo])
             out.push(replacement(rule, caps, hay))
+            if out.len() > 1048576 { return "[REDACTED]" }
             start = span.hi
         }
         if start > 0 {
             out.push(hay[start..hay.len()])
+            if out.len() > 1048576 { return "[REDACTED]" }
             hay = move out
         }
     }
@@ -159,4 +165,52 @@ test "broken privacy rules stop the request" {
     let bad = toml.parse("[privacy]\nredact_patterns=['(']")?
     assert (try privacy(bad)).is_err()
     assert (try privacy(toml.parse("privacy=1")?)).is_err()
+}
+
+test "redact nested JSON, command arguments, configuration formats and HTTP traffic" {
+    let p = privacy(empty_table())?
+    for pair in [
+        ("export GITHUB_TOKEN=abc123","export GITHUB_TOKEN=[REDACTED]"),
+        ("PGPASSWORD='a b' psql","PGPASSWORD='[REDACTED]' psql"),
+        ("mysql --password hunter2 db","mysql --password [REDACTED] db"),
+        ("mysql -u root -phunter2 db","mysql -u root -p[REDACTED] db"),
+        ("tool --token \"a b\" -v","tool --token [REDACTED] -v"),
+        ("curl -H 'Authorization: Bearer abc.def' https://x.se","curl -H 'Authorization: Bearer [REDACTED]' https://x.se"),
+        ("sshpass -p 'a b' ssh bob@x.se","sshpass -p [REDACTED] ssh bob@x.se"),
+        ("openssl rsa -passin pass:hunter2 -in k.pem","openssl rsa -passin pass:[REDACTED] -in k.pem"),
+        ("machine x.se login bob password hunter2\n","machine x.se login bob password [REDACTED]\n"),
+        ("https://hooks.slack.com/services/T000/B000/abcdef","https://hooks.slack.com/services/[REDACTED]"),
+        ("curl https://discord.com/api/webhooks/123/abc-def -d x","curl https://discord.com/api/webhooks/[REDACTED] -d x"),
+        ("Cookie: session=abc; other=def\nAccept: */*","Cookie: [REDACTED]\nAccept: */*"),
+        ("< Set-Cookie: id=abc; Path=/\n< Server: x","< Set-Cookie: [REDACTED]\n< Server: x"),
+        ("Authorization: Digest username=\"bob\", response=\"abc\"","Authorization: Digest [REDACTED]"),
+        ("{\"auths\": {\"x.se\": {\"auth\": \"Ym9iOmh1bnRlcjI=\"}}}","{\"auths\": {\"x.se\": {\"auth\": \"[REDACTED]\"}}}"),
+        ("{\"Authorization\": \"Bearer hunter2\"}","{\"Authorization\": \"Bearer [REDACTED]\"}"),
+        ("{\"password\": \"a\\\"hunter2\", \"x\": 1}","{\"password\": \"[REDACTED]\", \"x\": 1}"),
+        ("\"{\\\"password\\\":\\\"a\\\\\\\"hunter2\\\"}\"","\"{\\\"password\\\":\\\"[REDACTED]\\\"}\""),
+        ("{\\\\\\\"db_password\\\\\\\": \\\\\\\"hunter2\\\\\\\"}","{\\\\\\\"db_password\\\\\\\": \\\\\\\"[REDACTED]\\\\\\\"}"),
+        ("<db:api_key id='1'>abc</db:api_key>","<db:api_key id='1'>[REDACTED]</db:api_key>"),
+        ("body=password%3Dhunter%212%26x%3D1","body=password%3D[REDACTED]%26x%3D1"),
+        ("*:*:*:bob:hunter2","*:*:*:bob:[REDACTED]"),
+        ("Your password is hunter2","Your password is [REDACTED]"),
+        ("aws_secret_access_key = hello","aws_secret_access_key = [REDACTED]"),
+        ("spring.datasource.password=hunter2","spring.datasource.password=[REDACTED]"),
+        ("X-Auth-Token: abc123\n","X-Auth-Token: [REDACTED]\n"),
+        ("PrivateKey = abc=\nAddress = 10.0.0.1","PrivateKey = [REDACTED]\nAddress = 10.0.0.1"),
+        ("AccountName=x;AccountKey=abc==;EndpointSuffix=core","AccountName=x;AccountKey=[REDACTED];EndpointSuffix=core"),
+        ("https://x.se/a?sv=2024&sig=abc%3D","https://x.se/a?sv=2024&sig=[REDACTED]"),
+        ("    client-key-data: abc\n","    client-key-data: [REDACTED]\n"),
+        ("-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nabc\n-----END PGP PRIVATE KEY BLOCK-----\nb","[REDACTED PRIVATE KEY]\nb"),
+    ] {
+        let (before, after) = pair
+        let actual = p.redact(before)
+        assert actual == after
+        assert p.redact(actual) == actual
+    }
+    for line in ["mysql -u root -p", "mkdir -p /srv/data", "ssh -p 2222 bob@x.se", "npm_config_cache is set",
+                 "grep --token -v x", "tokenizer: fast", "The cookie jar: empty", "2026-12-26 10:11:12 INFO auth: ok",
+                 "Permission denied (publickey,password).", "usage: login <token> [options] <name>",
+                 "the password is incorrect", "src/main.rs:12:5: error: no 1", "12:34:56:78:90", "::1:22:33:a:b"] {
+        assert p.redact(line) == line
+    }
 }

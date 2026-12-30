@@ -2,7 +2,7 @@ namespace ait
 
 /// The same tree parser serves explicit sets, saved geometry and detached
 /// sessions. Only an explicitly opened set may contain runnable commands.
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 pub enum Purpose { Set, Restore, Detached }
 
 pub struct Place {
