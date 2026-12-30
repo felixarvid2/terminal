@@ -1,8 +1,19 @@
 Första förhandsversionen av [AI Terminal i Blood](https://github.com/felixarvid2/terminal/tree/blood-v0.1.0). Den kan installeras bredvid den vanliga AI Terminal. Paketet heter `ai-terminal-blood` och har egna inställningar, egna sessioner och en egen ikon. Den stabila Rust-versionen och dess apt-förråd påverkas inte.
 
+## Hämta för Linux
+
+| Dator | Debianpaket |
+| --- | --- |
+| x86-64, vanliga Intel- och AMD-datorer | [ai-terminal-blood_0.1.0_amd64.deb](https://raw.githubusercontent.com/felixarvid2/terminal/009b24ffe5474f3cfce191cd0c324ebe82445372/0.1.0/ai-terminal-blood_0.1.0_amd64.deb) |
+| 64-bitars ARM | [ai-terminal-blood_0.1.0_arm64.deb](https://raw.githubusercontent.com/felixarvid2/terminal/009b24ffe5474f3cfce191cd0c324ebe82445372/0.1.0/ai-terminal-blood_0.1.0_arm64.deb) |
+
+[SHA256SUMS](https://raw.githubusercontent.com/felixarvid2/terminal/009b24ffe5474f3cfce191cd0c324ebe82445372/0.1.0/SHA256SUMS) · [Alla paketfiler](https://github.com/felixarvid2/terminal/tree/009b24ffe5474f3cfce191cd0c324ebe82445372/0.1.0)
+
+Länkarna går till en fast version i samma GitHub-repo. Under **Assets** finns källkoden. Paketen är byggda för Debian 13 och använder bibliotek som också finns i Ubuntu 24.04.
+
 ## Installera
 
-Hämta [amd64 för x86-64](https://github.com/felixarvid2/terminal/releases/download/blood-v0.1.0/ai-terminal-blood_0.1.0_amd64.deb) eller [arm64 för 64-bitars ARM](https://github.com/felixarvid2/terminal/releases/download/blood-v0.1.0/ai-terminal-blood_0.1.0_arm64.deb). Paketen är byggda för Debian 13 och använder bibliotek som också finns i Ubuntu 24.04. Kör i katalogen där du sparade filen.
+Kör i katalogen där du sparade paketet.
 
 ```sh
 sudo apt install "./ai-terminal-blood_0.1.0_$(dpkg --print-architecture).deb"
