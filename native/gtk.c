@@ -153,7 +153,17 @@ uint64_t ait_window(BUF(fontdir)) {
 
 extern gboolean ait_paint(GtkWidget *, cairo_t *, gpointer);
 uint64_t ait_canvas(void) {
-    canvas = gtk_drawing_area_new();
+    // A read-only GtkTextView supplies a complete AtkText interface to
+    // assistive technology. The terminal still paints the whole grid.
+    canvas = gtk_text_view_new();
+    GtkTextView *view = GTK_TEXT_VIEW(canvas);
+    gtk_text_view_set_editable(view, FALSE);
+    gtk_text_view_set_cursor_visible(view, FALSE);
+    gtk_text_view_set_monospace(view, TRUE);
+    gtk_text_view_set_accepts_tab(view, FALSE);
+    gtk_text_view_set_left_margin(view, 6);
+    gtk_text_view_set_top_margin(view, 5);
+    gtk_widget_set_app_paintable(canvas, TRUE);
     im = gtk_im_multicontext_new();
     g_signal_connect(im, "commit", G_CALLBACK(commit), NULL);
     g_signal_connect(canvas, "realize", G_CALLBACK(realized), NULL);
@@ -212,9 +222,17 @@ void ait_tip(GtkWidget *w, BUF(tip)) {
     atk_object_set_name(gtk_widget_get_accessible(w), tip_s);
 }
 
-void ait_description(GtkWidget *w, BUF(text)) {
-    STRING(text);
-    atk_object_set_description(gtk_widget_get_accessible(w), text_s);
+void ait_readable(GtkWidget *w, int start, int count, BUF(text), int caret) {
+    GtkTextBuffer *buf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(w));
+    GtkTextIter a, b;
+    gtk_text_buffer_get_iter_at_offset(buf, &a, start);
+    if (count > 0) {
+        gtk_text_buffer_get_iter_at_offset(buf, &b, start + count);
+        gtk_text_buffer_delete(buf, &a, &b);
+    }
+    if (text_len) gtk_text_buffer_insert(buf, &a, text, (int)text_len);
+    gtk_text_buffer_get_iter_at_offset(buf, &a, caret);
+    gtk_text_buffer_place_cursor(buf, &a);
 }
 
 void ait_set_text(GtkWidget *w, BUF(text)) {

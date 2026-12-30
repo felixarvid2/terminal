@@ -9,7 +9,7 @@ pub extern service Gtk {
     fn theme(css: [u8]) = "ait_theme"
     fn tag(w: u64, name: [u8], add: i32) = "ait_class"
     fn tip(w: u64, text: [u8]) = "ait_tip"
-    fn description(w: u64, text: [u8]) = "ait_description"
+    fn readable(w: u64, start: i32, count: i32, text: [u8], caret: i32) = "ait_readable"
     fn text(w: u64, text: [u8]) = "ait_set_text"
     fn markup(w: u64, text: [u8]) = "ait_markup"
     fn get(w: u64, mut buf: [u8]) -> u64 = "ait_get_text"

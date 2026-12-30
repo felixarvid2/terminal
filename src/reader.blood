@@ -1,0 +1,95 @@
+namespace ait
+
+/// Accessible text for the current viewport. AT-SPI counts Unicode scalars,
+/// VT positions count cells and the strings we pass to GTK contain UTF-8 bytes.
+pub struct Reader {
+    pub text: str = "",
+    pub caret: u64 = 0,
+    pub next: u64 = 0,
+    pub pending: bool = true,
+}
+
+priv fn fill(mut s: str, mut col: u64, end: u64) {
+    while col < end { s.push(" "); col += 1 }
+}
+
+pub fn readable(frame: vt.Snapshot) -> (str, u64) {
+    let text = ""
+    let caret: u64 = 0
+    let row: u64 = frame.rows.len()
+    let x: u64 = 0
+    if frame.cursor is .Visible { row: y, col, .. } { row = y; x = col }
+    for y in 0..frame.rows.len() {
+        let line = ""
+        let col: u64 = 0
+        let placed = false
+        for run in frame.rows[y].runs {
+            if (run.style.attrs & vt.ATTR_HIDDEN) != 0 || run.text.starts_with("\u{10eeee}") { continue }
+            if !placed && y == row && x <= run.start_col {
+                fill(mut line, mut col, x)
+                caret = text.len()+line.len()
+                placed = true
+            }
+            fill(mut line, mut col, run.start_col)
+            if !placed && y == row && x < run.end_col {
+                let inside = if run.pinned { 0 } else { std.num.min(run.text.len(),x-run.start_col) }
+                caret = text.len()+line.len()+run.text.floor_char_boundary(inside)
+                placed = true
+            }
+            line.push(run.text)
+            col = run.end_col
+        }
+        if y == row && !placed {
+            fill(mut line, mut col, x)
+            caret = text.len()+line.len()
+        }
+        text.push(line)
+        if !frame.rows[y].wrapped { text.push("\n") }
+        if text.len() > 262144 { break }
+    }
+    let end = std.num.max(caret,text.trim_end().len())
+    let visible = text[0..end].clone()
+    (visible, text[0..caret].char_count())
+}
+
+/// Send the smallest changed region, so speaking each keystroke does not
+/// also repeat the entire prompt. All cuts must fall between UTF-8 scalars.
+pub fn reader_change(old: str, fresh: str) -> (u64, u64, str) {
+    let len = std.num.min(old.len(),fresh.len())
+    let begin: u64 = 0
+    while begin < len && old.byte(begin) == fresh.byte(begin) { begin += 1 }
+    begin = old.floor_char_boundary(begin)
+    let rest: u64 = 0
+    while rest < len-begin && old.byte(old.len()-1-rest) == fresh.byte(fresh.len()-1-rest) { rest += 1 }
+    while rest > 0 && !old.is_char_boundary(old.len()-rest) { rest -= 1 }
+    (old[0..begin].char_count(), old[begin..old.len()-rest].char_count(), fresh[begin..fresh.len()-rest].clone())
+}
+
+pub fn Reader.refresh(mut r: Reader, canvas: u64, frame: vt.Snapshot, now: u64) needs { Gtk } {
+    if !r.pending || now < r.next { return }
+    r.pending = false
+    r.next = now+65
+    let (fresh, caret) = readable(frame)
+    if fresh == r.text && caret == r.caret { return }
+    let (from, count, insert) = reader_change(r.text, fresh)
+    Gtk.readable(canvas,from.to_i32(),count.to_i32(),insert,caret.to_i32())
+    r.text = fresh
+    r.caret = caret
+}
+
+test "screen reader sees the caret and inserted text in Unicode characters" {
+    let t = vt.Terminal.new(10,40)
+    t.feed_str("alpha beta gamma\r\nsecond line\r\n\r\n\r\n\r\n\x1b[31mred \x1b[1;32mgreen \x1b[7mturned\x1b[0m ┌─┐ åäö\r\n")
+    let (text, caret) = readable(t.snapshot())
+    assert text == "alpha beta gamma\nsecond line\n\n\n\nred green turned ┌─┐ åäö\n"
+    assert caret == text.char_count()
+    t.feed_str("龍e\u{301} / ")
+    let (changed, position) = readable(t.snapshot())
+    assert changed == "${text}龍e\u{301} / " && position == caret+6
+    assert reader_change("å ö ä","å ø ä") == (2u64,1u64,"ø")
+    assert reader_change("hej","hejsan") == (3u64,0u64,"san")
+    assert reader_change("höjd","hjd") == (1u64,1u64,"")
+    t.feed_str("\x1b[8msecret\x1b[0m")
+    let (hidden, _) = readable(t.snapshot())
+    assert !hidden.contains("secret")
+}

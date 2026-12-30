@@ -46,6 +46,7 @@ pub struct App {
     pub last_draw: u64 = 0,
     pub config_text: str = "",
     pub system_dark: bool = false,
+    pub reader: Reader = Reader {},
     pub closed: Vec<str> = [],
     pub code: u8 = 0,
 }
@@ -175,6 +176,7 @@ pub fn App.redraw(mut a: App, now: u64) needs { Gtk, Events, Linux } {
         }
     }
     Gtk.finish(a.w.canvas)
+    a.reader.pending = true
     a.last_draw = now
     a.full = false
 }
@@ -307,7 +309,6 @@ priv fn periodic(mut a: App, now: u64) needs { Gtk, Linux, Events, std.sys.Fs } 
     a.panes[i].cwd = a.panes[i].directory()
     let remote = a.panes[i].server()
     a.panes[i].server_name = if remote is .Some(c) { single_line(c.name(),100) } else { "" }
-    Gtk.description(a.w.canvas,short(a.panes[i].screen(),16000))
 }
 
 priv fn App.timeout(a: App) -> i32 needs { Events } {
@@ -371,6 +372,8 @@ pub fn app(opts: Options) -> u8 needs { Gtk, Events, Linux, std.sys.Env, std.sys
         a.check_banner(now)
         a.refresh_titles()
         a.redraw(now)
+        let active = a.index()
+        a.reader.refresh(a.w.canvas, a.panes[active].frame, now)
     }
     for i in 0..a.panes.len() { a.panes[i].close(false) }
     a.door.close()

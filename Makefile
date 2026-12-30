@@ -5,7 +5,7 @@ BIN ?= build/ai-terminal-blood
 TARGET ?=
 FLAGS = --frozen --offline $(if $(TARGET),--target $(TARGET))
 
-.PHONY: all deps dev build check test lint integration wayland deb
+.PHONY: all deps dev build check test lint integration wayland accessibility deb
 all: build
 
 deps:
@@ -35,6 +35,9 @@ integration: build
 
 wayland: build
 	dbus-run-session -- xvfb-run -a python3 tests/wayland.py "$(BIN)"
+
+accessibility: build
+	dbus-run-session -- xvfb-run -a /usr/bin/python3 tests/accessibility.py "$(BIN)"
 
 deb: build
 	packaging/deb.sh "$(BIN)"

@@ -41,6 +41,8 @@ Det här är en separat förhandsversion. Den kan vara installerad samtidigt som
 | Ctrl+komma | Öppna inställningarna |
 | F11 | Växla helskärm |
 
+Skärmläsare kan läsa den synliga terminaltexten och följa markören via AT-SPI. Med Ctrl+Shift+B går du till knapparna. Tab går vidare och Esc går tillbaka till terminalen.
+
 `ai-terminal-blood --keys` visar alla kommandon och dina kortkommandon. Du kan ändra dem i `~/.config/ai-terminal-blood/config.toml`. Se [exempelfilen](config.toml) och [färger och teman](docs/themes.md).
 
 Bash, zsh och fish kan markera var ett kommando börjar och slutar. Terminalen laddar [skalintegrationen](shell/) när den startar skalet. Dina startfiler lämnas i fred. Med `ssh_integration = true` under `[terminal]` kan du också få markeringar i ett interaktivt SSH-skal. `command ssh` går direkt till SSH-klienten.
@@ -98,9 +100,11 @@ build/ai-terminal-blood
 `make test` kör Blood-testerna. [Testerna med fönster](tests/window.py) använder Xvfb, en egen hemkatalog och en lokal testagent. [Wayland-testet](tests/wayland.py) kör GTK direkt mot Weston med Xvfb som virtuell skärm och inmatning.
 
 ```sh
-sudo apt install python3 python3-websockets xvfb xauth xdotool xclip imagemagick weston dbus-daemon
+sudo apt install python3 python3-websockets xvfb xauth xdotool xclip imagemagick weston dbus-daemon fish zsh \
+    python3-gi gir1.2-gtk-3.0 gir1.2-atspi-2.0 at-spi2-core
 make integration
 make wayland
+make accessibility
 ```
 
 ## Licens
