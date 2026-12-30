@@ -1,0 +1,238 @@
+namespace ait
+
+pub struct Choice {
+    pub name: str,
+    pub action: str,
+    pub detail: str = "",
+    pub note: str = "",
+    pub style: str = "",
+}
+
+/// Only the active sheet interprets its own numbered buttons. Payloads such
+/// as pasted text and session IDs are owned snapshots, never action strings.
+pub struct Sheet {
+    pub kind: str = "",
+    pub title: str = "",
+    pub text: str = "",
+    pub value: str = "",
+    pub targets: Vec<u64> = [],
+    pub search: bool = false,
+    pub edit: bool = false,
+    pub choices: Vec<Choice> = [],
+    pub buttons: Vec<Choice> = [],
+    pub shown: Vec<u64> = [],
+    pub rows: Vec<u64> = [],
+    pub cursor: u64 = 0,
+    pub focus: u64 = 0,
+}
+
+pub fn Sheet.add(mut s: Sheet, name: str, action: str, detail: str) {
+    s.choices.push(Choice { name: name.clone(), action: action.clone(), detail: detail.clone() })
+}
+
+pub fn Sheet.option(mut s: Sheet, name: str, action: str, style: str) {
+    s.buttons.push(Choice { name: name.clone(), action: action.clone(), style: style.clone() })
+}
+
+priv fn matching(choice: Choice, needle: str) -> bool {
+    if needle.is_empty() { return true }
+    let text = std.text.lower("${choice.name} ${choice.detail} ${choice.action} ${choice.note}")
+    for part in std.text.lower(needle).split(" ") {
+        if !part.is_empty() && !text.contains(part) { return false }
+    }
+    true
+}
+
+pub fn App.filter(mut a: App, needle: str) needs { Gtk } {
+    Gtk.empty(a.w.rows)
+    let s = std.mem.replace(mut a.sheet,Sheet {})
+    s.shown.clear()
+    s.rows.clear()
+    s.cursor = 0
+    if !s.text.is_empty() { let _ = label(a.w.rows,s.text,"",true,false) }
+    if s.kind == "paste" || s.kind == "link" || s.kind == "inspect" {
+        let _ = label(a.w.rows,shown(short(s.value,12000)),"code",true,false)
+    }
+    for i in 0..s.choices.len() {
+        let item = s.choices[i]
+        if !matching(item,needle) { continue }
+        let w = pack(a.w.rows,Gtk.item(item.name,"pick/${a.sheet_rev}/$i",item.detail),false)
+        if !item.note.is_empty() { Gtk.tip(w,item.note) }
+        Gtk.tag(w,"active",flag(s.rows.is_empty()))
+        s.shown.push(i)
+        s.rows.push(w)
+    }
+    if s.search && s.rows.is_empty() { let _ = label(a.w.rows,a.tr("No matches"),"dim",true,false) }
+    Gtk.reveal(a.w.list_scroll,0)
+    a.sheet = move s
+}
+
+pub fn App.dismiss(mut a: App) needs { Gtk } {
+    if a.sheet.kind.is_empty() { return }
+    Gtk.release(a.w.sheet)
+    Gtk.visible(a.w.sheet,0)
+    Gtk.empty(a.w.rows)
+    Gtk.empty(a.w.footer)
+    a.sheet = Sheet {}
+    Gtk.focus(a.w.canvas)
+    a.full = true
+}
+
+pub fn App.show_sheet(mut a: App, s: Sheet) needs { Gtk } {
+    a.dismiss()
+    if a.search { a.toggle_search(false) }
+    let i = a.index()
+    a.panes[i].copy_pos = .None
+    a.panes[i].copy_anchor = .None
+    Gtk.intercept(0)
+    a.resizing = false
+    a.sheet_rev += 1
+    let rev = a.sheet_rev
+    let width = std.num.clamp(Gtk.width(a.w.win)-40,220,570)
+    let height = std.num.clamp(Gtk.height(a.w.win)-96,120,
+        if s.edit { 183 } else if s.search { 466 } else { 326 })
+    Gtk.size(a.w.sheet,width,height)
+    Gtk.text(a.w.sheet_title,s.title)
+    Gtk.visible(a.w.filter,flag(s.search || s.edit))
+    Gtk.visible(a.w.list_scroll,flag(!s.edit || !s.text.is_empty()))
+    Gtk.text(a.w.filter,if s.edit { s.value.clone() } else { "" })
+    Gtk.select(a.w.filter,0,-1)
+    Gtk.visible(a.w.footer,flag(!s.buttons.is_empty()))
+    let first: u64 = 0
+    if !s.buttons.is_empty() { let _ = row(a.w.footer,0,true) }
+    for idx in 0..s.buttons.len() {
+        let item = s.buttons[idx]
+        let w = button(a.w.footer,item.name,"answer/$rev/$idx",item.style)
+        if first == 0 { first = w }
+    }
+    a.sheet = s.clone()
+    a.filter("")
+    a.sheet.focus = if s.edit || s.search { a.w.filter } else if first != 0 { first }
+        else { a.sheet.rows.get_cloned(0) ?? a.w.sheet }
+    Gtk.show(a.w.sheet)
+    Gtk.grab(a.w.sheet)
+    Gtk.focus(a.sheet.focus)
+}
+
+pub fn App.menu(mut a: App, kind: str) needs { Gtk, Linux } {
+    let title = match kind {
+        "commands" => "All commands", "new-menu" => "New tab",
+        "help" => "Keyboard shortcuts", "overview" => "Overview of the tabs",
+        "context" => "Terminal", _ => "The main menu",
+    }
+    let s = Sheet { kind: kind.clone(), title: a.tr(title), search: true }
+    if kind == "overview" {
+        for idx in 0..a.tabs.len() {
+            let p = a.tabs[idx].active
+            let name = a.tab_title(idx)
+            let prefix = if idx == a.current { "● " } else { "" }
+            let count = (a.tabs[idx].nodes.len()+1)/2
+            let path = a.panes[a.find(p)].directory()
+            s.add("${idx+1}     $prefix$name","go/$p","$count  ·  ${short(path,38)}")
+        }
+    } else {
+        let names: Vec<str> = match kind {
+            "new-menu" => ["new-tab","new-window","split-right","split-down","reopen-tab","open-set","background","server-tab"],
+            "menu" => ["commands","search","rename-tab","open-set","save-set","background","agent","full-screen","settings","help","close-window"],
+            "context" => ["copy","paste","select-all","copy-output","explain","search","hints","split-right","split-down","zoom-pane","close"],
+            _ => [],
+        }
+        let all = a.cfg.keys.clone()
+        if names.is_empty() {
+            for c in all {
+                if kind == "help" && c.keys.is_empty() { continue }
+                s.add(a.tr(c.label),c.name,std.text.join(c.keys,"   "))
+            }
+        } else {
+            for name in names {
+                for c in all {
+                    if c.name == name { s.add(a.tr(c.label),c.name,std.text.join(c.keys,"   ")); break }
+                }
+            }
+        }
+    }
+    a.show_sheet(s)
+}
+
+pub fn App.edit(mut a: App, kind: str, title: str, value: str) needs { Gtk } {
+    let s = Sheet { kind: kind.clone(), title: a.tr(title), value: value.clone(), edit: true, targets: [a.tabs[a.current].active] }
+    s.option(a.tr("Cancel"),"dismiss","")
+    s.option(a.tr("Done"),"accept","primary")
+    a.show_sheet(s)
+}
+
+pub fn App.confirm(mut a: App, kind: str, title: str, text: str, value: str, accept: str, warn: bool) needs { Gtk } {
+    let s = Sheet { kind: kind.clone(), title: a.tr(title), text: a.tr(text), value: value.clone(), targets: [a.tabs[a.current].active] }
+    s.option(a.tr("Cancel"),"dismiss","")
+    s.option(a.tr(accept),"accept",if warn { "danger" } else { "primary" })
+    a.show_sheet(s)
+}
+
+pub fn App.sheet_key(mut a: App, ev: Event, key: str)
+    needs { Gtk, Events, Linux, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    if ev.kind != 12 { return }
+    if key == "escape" { a.dismiss(); return }
+    if ev.widget != a.w.filter { return }
+    if a.sheet.edit {
+        if key == "enter" { a.accept("accept") }
+        return
+    }
+    let len = a.sheet.shown.len()
+    if len == 0 { return }
+    let idx = a.sheet.cursor
+    if key == "enter" {
+        let action = a.sheet.choices[a.sheet.shown[idx]].action.clone()
+        a.accept(action)
+        return
+    }
+    let delta = if key == "up" { len-1 } else if key == "down" { 1 } else { 0 }
+    let next = (idx + delta)%len
+    Gtk.tag(a.sheet.rows[idx],"active",0)
+    Gtk.tag(a.sheet.rows[next],"active",1)
+    Gtk.reveal(a.w.list_scroll,a.sheet.rows[next])
+    a.sheet.cursor = next
+}
+
+pub fn App.sheet_click(mut a: App, payload: str)
+    needs { Gtk, Events, Linux, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    if payload == "dismiss" { a.dismiss(); return }
+    let parts = payload.split("/")
+    if parts.len() != 3 || (std.num.parse_u64(parts[1]) ?? 0) != a.sheet_rev { return }
+    let idx = std.num.parse_u64(parts[2]) ?? 1000000
+    let action = if parts[0] == "answer" && idx < a.sheet.buttons.len() { a.sheet.buttons[idx].action.clone() }
+        else if parts[0] == "pick" && a.sheet.shown.contains(idx) { a.sheet.choices[idx].action.clone() }
+        else { return }
+    a.accept(action)
+}
+
+pub fn App.accept(mut a: App, action: str)
+    needs { Gtk, Events, Linux, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let kind = a.sheet.kind.clone()
+    let targets = a.sheet.targets.clone()
+    let target = targets.get_cloned(0) ?? 0
+    let value = if a.sheet.edit { input_text(a.w.filter) } else { std.mem.take(mut a.sheet.value) }
+    a.dismiss()
+    if action == "dismiss" || a.tabs.is_empty() { return }
+    if target != 0 && a.find(target) == a.panes.len() { return }
+    match kind {
+        "paste" => if target == a.tabs[a.current].active { a.paste_approved(value) },
+        "link" => if safe_uri(value) { Gtk.open_uri(a.w.win,value) },
+        "rename-tab" => {
+            let t = a.position(target)
+            a.tabs[t].name = single_line(value,90)
+        },
+        "overview" => {
+            if action.starts_with("go/") {
+                let t = a.position(std.num.parse_u64(action[3..action.len()]) ?? 0)
+                a.select_tab(t)
+            }
+        },
+        _ => a.command(action),
+    }
+}
+
+test "palette matches the original command and localised name as well as a chord" {
+    let c = Choice { name: "Döp om fliken", action: "rename-tab", detail: "ctrl+t" }
+    assert matching(c,"tab") && matching(c,"FLIK döp") && matching(c,"ctrl")
+    assert !matching(c,"pane")
+}

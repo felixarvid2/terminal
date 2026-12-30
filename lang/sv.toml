@@ -345,3 +345,5 @@
 "Offline" = "Frånkopplad"
 "Cannot read a valid /etc/ai/client/goose-secret or AI_ACP_SECRET" = "Hittar ingen giltig hemlighet i /etc/ai/client/goose-secret eller AI_ACP_SECRET."
 "Cannot reach goose. Check the address and X-Secret-Key." = "Ingen kontakt med goose. Kontrollera adressen och X-Secret-Key."
+"Invalid pattern" = "Ogiltigt sökmönster"
+"No matches" = "Inga träffar"

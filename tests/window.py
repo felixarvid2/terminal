@@ -85,6 +85,64 @@ def focus():
     return win
 
 
+def palette(action):
+    key("ctrl+shift+p")
+    type_text(action)
+    time.sleep(0.15)
+    key("Return")
+
+
+def clipboard(text):
+    sp.run(["xclip", "-selection", "clipboard", "-in"], input=text.encode(),
+           stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=5, check=True)
+
+
+def test_keyboard(home):
+    with new_window(home) as app:
+        win = focus()
+        type_text("printf 'first line\\nmore blood123\\n'")
+        key("Return", "ctrl+shift+f")
+        type_text("blood")
+        capture("search")
+        key("Escape", "ctrl+shift+p")
+        type_text("rename-tab")
+        capture("palette")
+        key("Return")
+        type_text("Min flik")
+        key("Return")
+        wait(lambda: "Min flik" in x("getwindowname", win))
+        key("ctrl+shift+t", "ctrl+shift+d")
+        type_text("echo second > result")
+        key("Return")
+        wait(lambda: (home / "result").exists())
+        key("ctrl+shift+Left")
+        type_text("echo first >> result")
+        key("Return")
+        wait(lambda: (home / "result").read_text() == "second\nfirst\n")
+        capture("split")
+        key("ctrl+shift+o")
+        capture("overview")
+        key("Escape", "alt+1")
+        assert "Min flik" in x("getwindowname", win)
+        key("ctrl+shift+alt+c")
+        assert "more blood123" in run("xclip", "-o", "-selection", "clipboard")
+        key("ctrl+shift+x", "k", "0", "v", "l", "l", "l", "y")
+        assert run("xclip", "-o", "-selection", "clipboard") == "more"
+        clipboard("echo one > pasted\necho two >> pasted\n")
+        key("ctrl+shift+v")
+        capture("confirm")
+        assert not (home / "pasted").exists()
+        key("Escape")
+        assert not (home / "pasted").exists()
+        key("ctrl+shift+v", "Tab", "Return")
+        time.sleep(0.3)
+        key("Return")
+        wait(lambda: (home / "pasted").exists() and (home / "pasted").read_text() == "one\ntwo\n")
+        key("ctrl+shift+q")
+        assert app.wait(timeout=5) == 0
+    print("search, keyboard, tabs, splits, copy mode and multiline paste: ok")
+
+
 def test_agent(home):
     log = home / "agent.log"
     state = home / "state.json"
@@ -147,7 +205,9 @@ def main():
                           LANG="C.UTF-8", LC_MESSAGES=os.environ.get("TEST_LANGUAGE", "C.UTF-8"),
                           GDK_BACKEND="x11")
         (home / ".bashrc").write_text('PS1="felix@lfs:~\\\\$ "\n')
-        test_agent(home)
+        for case in (test_keyboard, test_agent):
+            if os.environ.get("TEST_CASE","") in case.__name__:
+                case(home)
 
 
 if __name__ == "__main__":

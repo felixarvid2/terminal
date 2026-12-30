@@ -41,6 +41,10 @@ pub fn App.pointer_event(mut a: App, ev: Event, text: str) needs { Gtk, Linux, E
         a.paste(s)
         return
     }
+    if ev.kind == 20 && ev.c == 3 && (a.panes[i].term.modes().mouse_tracking == .None || (ev.mods & 1) != 0) {
+        a.menu("context")
+        return
+    }
     a.set_pointer("text")
     if ev.kind == 23 && (ev.mods & 4) != 0 {
         a.adjust_zoom(if ev.c > 0 { 1.0 } else { -1.0 })
@@ -50,11 +54,21 @@ pub fn App.pointer_event(mut a: App, ev: Event, text: str) needs { Gtk, Linux, E
 }
 
 pub fn App.paste(mut a: App, text: str) needs { Gtk, Linux, Events } {
-    let i = a.index()
+    if text.len() > 4194280 { a.notify(a.tr("That is too much to drop here.")); return }
     let s = paste_text(text)
-    if s.contains("\n") { a.notify("Multi-line paste needs confirmation"); return }
-    let bytes = a.panes[i].term.encode_paste(s)
-    a.send_input(bytes.view_of())
+    if s.contains("\n") || s.contains("\t") {
+        a.confirm("paste","Paste several lines?","The program in the terminal may run each line at once.",s,"Paste",true)
+    } else { a.paste_approved(s) }
+}
+
+pub fn App.paste_approved(mut a: App, s: str) needs { Linux, Events } {
+    let tab = a.current
+    for node in a.tabs[tab].nodes {
+        if node.pane == 0 || (!a.tabs[tab].broadcast && node.pane != a.tabs[tab].active) { continue }
+        let i = a.find(node.pane)
+        let bytes = a.panes[i].term.encode_paste(s)
+        a.panes[i].input(bytes.view_of())
+    }
 }
 
 pub fn App.adjust_zoom(mut a: App, delta: f64) needs { Gtk } {
@@ -123,15 +137,22 @@ pub fn App.command(mut a: App, what: str)
             a.full = true
         },
         "clear-banner" => { a.panes[i].marks.offered = false; a.notify("") },
+        "commands" | "menu" | "new-menu" | "overview" | "help" => a.menu(what),
+        "rename-tab" => {
+            let name = a.tab_title(tab)
+            a.edit("rename-tab","Rename the tab",name)
+        },
         "buttons" => Gtk.focus(a.w.add),
         "new-conversation" | "explain" | "explain-screen" | "attach" | "show-sent" | "review" | "send" => a.chat_action(what),
         "agent" => a.toggle_panel(!a.panel),
-        "search" | "close-search" => {
-            a.search = what == "search"
-            Gtk.visible(a.w.search,flag(a.search))
-            if a.search { Gtk.focus(a.w.needle); Gtk.select(a.w.needle,0,-1) }
-            else { Gtk.focus(a.w.canvas); a.panes[i].matches.clear(); a.full = true }
+        "copy-mode" => a.enter_copy(),
+        "search" | "close-search" => a.toggle_search(what == "search"),
+        "regex" => {
+            a.regex = !a.regex
+            a.search_start(input_text(a.w.needle))
+            Gtk.focus(a.w.needle)
         },
+        "newer" | "older" => a.search_move(what),
         _ => {
             if what.starts_with("check/") || what.starts_with("insert/") || what.starts_with("clip/") || what.starts_with("permission/") {
                 a.chat_action(what)
@@ -157,7 +178,19 @@ priv fn key(mut a: App, ev: Event, text: str)
     let pressed = chord(ev,name)
     let i = a.index()
     let cmd = lookup_key(a.cfg.keys,pressed)
+    if a.panes[i].copy_pos.is_some() && ev.d == 0 {
+        if ev.kind == 12 { a.copy_key(name,ev.mods) }
+        return
+    }
     if ev.kind == 12 {
+        if ev.widget == a.w.needle && a.search {
+            match name {
+                "up" => { a.search_move("older"); return },
+                "down" => { a.search_move("newer"); return },
+                "enter" => { a.search_move(if (ev.mods & 1) != 0 { "newer" } else { "older" }); return },
+                _ => {},
+            }
+        }
         if ev.widget == a.w.question && a.panel {
             if name == "enter" {
                 if !a.agent.busy() { a.chat_action(if (ev.mods & 4) != 0 && !a.chat.review { "review" } else { "send" }) }
@@ -188,6 +221,19 @@ priv fn key(mut a: App, ev: Event, text: str)
 
 pub fn dispatch(mut a: App, ev: Event, text: str)
     needs { Gtk, Linux, Events, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    if !a.sheet.kind.is_empty() {
+        match ev.kind {
+            10 => { a.dismiss(); return },
+            11 => { a.sheet_click(text); return },
+            12 | 13 => { a.sheet_key(ev,key_name(ev,text)); return },
+            14 | 20 | 21 | 22 | 23 | 24 | 25 => { return },
+            16 => {
+                if ev.widget == a.w.filter && a.sheet.search { a.filter(text) }
+                return
+            },
+            _ => {},
+        }
+    }
     match ev.kind {
         1 | 2 | 3 => {
             a.agent.event(ev,text)
@@ -197,7 +243,12 @@ pub fn dispatch(mut a: App, ev: Event, text: str)
         10 => a.command("close-window"),
         11 => a.command(text),
         12 | 13 => key(mut a,ev,text),
-        14 => a.send_input(text),
+        14 => {
+            let i = a.index()
+            if a.panes[i].copy_pos.is_some() { a.copy_key(std.text.lower(text),0) }
+            else { a.send_input(text) }
+        },
+        16 => if ev.widget == a.w.needle && a.search { a.search_start(text) },
         15 => {
             let i = a.index()
             let bytes = a.panes[i].term.encode_focus(Gtk.focused(a.w.canvas) != 0)

@@ -27,6 +27,7 @@ pub struct Pane {
     pub current_match: u64 = 0,
     pub dragged: Option<vt.AbsPoint> = .None,
     pub copy_pos: Option<vt.AbsPoint> = .None,
+    pub copy_kind: vt.SelectionKind = .Char,
     pub copy_anchor: Option<vt.AbsPoint> = .None,
 }
 

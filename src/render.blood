@@ -130,10 +130,22 @@ priv fn draw_row(p: Pane, r: u64, f: Metrics, cfg: Config, focus: bool, fg: u32,
     if p.term.selection() is .Some(selection) {
         paint_selection(selection, abs, p.term.cols(), x, y, f, cfg.colors.selection)
     }
-    for i in 0..p.matches.len() {
+    // Hits are sorted by absolute row; skip all preceding scrollback.
+    let lo: u64 = 0
+    let hi = p.matches.len()
+    while lo < hi {
+        let mid = lo + (hi-lo)/2
+        if p.matches[mid].abs_row < abs { lo = mid+1 } else { hi = mid }
+    }
+    for i in lo..p.matches.len() {
         let hit = p.matches[i]
-        if hit.abs_row != abs { continue }
-        let highlight = if i == p.current_match { cfg.colors.palette[3] } else { cfg.colors.selection }
+        if hit.abs_row != abs { break }
+        let highlight = cfg.colors.selection
+        if i == p.current_match {
+            Gtk.rect(x + hit.start_col.to_i32()*f.cw, y, (hit.end_col - hit.start_col).to_i32()*f.cw, f.ch, cfg.colors.palette[3], 1.0)
+            Gtk.rect(x + hit.start_col.to_i32()*f.cw, y, (hit.end_col - hit.start_col).to_i32()*f.cw, f.ch-2, highlight, 1.0)
+            continue
+        }
         Gtk.rect(x + hit.start_col.to_i32()*f.cw, y, (hit.end_col - hit.start_col).to_i32()*f.cw, f.ch, highlight, 1.0)
     }
     for run in data.runs { draw_run(p, r, run, x, y, f, cfg, fg, bg) }

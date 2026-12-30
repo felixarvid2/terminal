@@ -6,6 +6,8 @@
 static GtkWidget *canvas;
 static GtkIMContext *im;
 static GtkCssProvider *css;
+static gboolean intercept;
+void ait_intercept(int32_t active) { intercept = active; }
 
 static int mods(guint s) {
     return (s & GDK_SHIFT_MASK ? 1 : 0) | (s & GDK_MOD1_MASK ? 2 : 0)
@@ -25,7 +27,7 @@ static gboolean key(GtkWindow *win, GdkEventKey *k, gpointer data) {
         if (!down) return FALSE;
         gboolean entry = GTK_IS_ENTRY(focus) || GTK_IS_TEXT_VIEW(focus);
         if (v == GDK_KEY_Escape || v == GDK_KEY_F11 || (m & 5) == 5 ||
-            (entry && (v == GDK_KEY_Return || v == GDK_KEY_KP_Enter) && !(m & 1)) ||
+            (entry && (v == GDK_KEY_Return || v == GDK_KEY_KP_Enter) && (GTK_IS_ENTRY(focus) || !(m & 1))) ||
             (entry && (v == GDK_KEY_Up || v == GDK_KEY_Down) && GTK_IS_ENTRY(focus))) {
             emit((Event){ .kind = 12, .widget = HANDLE(focus), .a = v, .b = gdk_keyval_to_unicode(v),
                           .mods = m, .d = 1 }, gdk_keyval_name(v));
@@ -33,7 +35,7 @@ static gboolean key(GtkWindow *win, GdkEventKey *k, gpointer data) {
         }
         return FALSE;
     }
-    if (!k->is_modifier && !(m & 14) &&
+    if (!intercept && !k->is_modifier && !(m & 14) &&
         (v >= GDK_KEY_dead_grave || v == GDK_KEY_Multi_key || gdk_keyval_to_unicode(v) >= 32) &&
         gtk_im_context_filter_keypress(im, k)) return TRUE;
     if (k->is_modifier) return FALSE;
@@ -329,4 +331,36 @@ void ait_open_uri(GtkWindow *parent, BUF(uri)) {
 void ait_markup(GtkLabel *label, BUF(markup)) {
     STRING(markup);
     gtk_label_set_markup(label, markup_s);
+}
+
+uint64_t ait_item(BUF(title), BUF(action_id), BUF(detail)) {
+    GtkWidget *w = (GtkWidget *)(uintptr_t)ait_button(title, title_len, action_id, action_id_len, 0);
+    GtkWidget *old = gtk_bin_get_child(GTK_BIN(w));
+    gtk_widget_destroy(old);
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    GtkWidget *primary = (GtkWidget *)(uintptr_t)ait_label(title, title_len, 0);
+    gtk_box_pack_start(GTK_BOX(row), primary, TRUE, TRUE, 0);
+    if (detail_len) {
+        GtkWidget *hint = (GtkWidget *)(uintptr_t)ait_label(detail, detail_len, 0);
+        gtk_style_context_add_class(gtk_widget_get_style_context(hint), "dim");
+        gtk_box_pack_end(GTK_BOX(row), hint, FALSE, TRUE, 0);
+    }
+    gtk_container_add(GTK_CONTAINER(w), row);
+    gtk_widget_show_all(row);
+    STRING(title);
+    atk_object_set_name(gtk_widget_get_accessible(w), title_s);
+    gtk_style_context_add_class(gtk_widget_get_style_context(w), "item");
+    return HANDLE(w);
+}
+
+void ait_reveal(GtkScrolledWindow *scroll, GtkWidget *row) {
+    GtkAdjustment *v = gtk_scrolled_window_get_vadjustment(scroll);
+    if (!v) return;
+    if (!row) {
+        gtk_adjustment_set_value(v, 0);
+        return;
+    }
+    GtkAllocation rect;
+    gtk_widget_get_allocation(row, &rect);
+    gtk_adjustment_clamp_page(v, rect.y, rect.y + rect.height);
 }

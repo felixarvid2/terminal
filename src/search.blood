@@ -1,0 +1,198 @@
+namespace ait
+
+/// Limit work per trip through GTK, including on compressed scrollback.
+pub struct SearchJob {
+    pub pane: u64,
+    pub total: u64,
+    pub row: u64 = 0,
+    pub pattern: Option<regex.Matcher> = .None,
+    pub literal: vt.SearchState,
+}
+
+priv fn scan_row(mut hits: Vec<vt.SearchMatch>, re: regex.Matcher, row: u64, text: str, width: ui.tokens.WidthMethod) {
+    let n: u64 = 0
+    let col: u64 = 0
+    while n < text.len() && hits.len() < 50000 {
+        let .Some(span) = re.find_bytes_at(text,n) else { break }
+        if span.lo < n || span.hi < span.lo || !text.is_char_boundary(span.lo) || !text.is_char_boundary(span.hi) { break }
+        if span.lo == span.hi {
+            if span.lo >= text.len() { break }
+            let next = span.lo+1
+            while next < text.len() && !text.is_char_boundary(next) { next += 1 }
+            col += ui.tokens.str_width_range_with(text,n,next,width,8)
+            n = next
+            continue
+        }
+        let start = col + ui.tokens.str_width_range_with(text,n,span.lo,width,8)
+        col = start + ui.tokens.str_width_range_with(text,span.lo,span.hi,width,8)
+        hits.push(vt.SearchMatch { abs_row: row, start_col: start, end_col: std.num.max(start+1,col) })
+        n = span.hi
+    }
+}
+
+pub fn App.search_start(mut a: App, needle: str) needs { Gtk } {
+    let i = a.index()
+    a.job = .None
+    a.panes[i].matches.clear()
+    a.panes[i].current_match = 0
+    a.full = true
+    Gtk.tag(a.w.regex,"active",flag(a.regex))
+    Gtk.tag(a.w.count,"error",0)
+    Gtk.text(a.w.count,"")
+    if !a.search || needle.is_empty() || needle.len() > 4096 { return }
+    let job = SearchJob { pane: a.panes[i].id, total: a.panes[i].term.total_rows(),
+                          literal: a.panes[i].term.search_start(needle) }
+    if a.regex {
+        let re = regex.Matcher.compile(needle,regex.CompileOptions { budget: .Runtime }) catch {
+            regex.Refused { .. } => {
+                Gtk.tag(a.w.count,"error",1)
+                Gtk.text(a.w.count,a.tr("Invalid pattern"))
+                return
+            }
+        }
+        job.pattern = .Some(move re)
+        a.panes[i].scroll(.Bottom)
+    }
+    a.job = .Some(move job)
+    Gtk.text(a.w.count,"…")
+}
+
+pub fn App.search_step(mut a: App) needs { Gtk, Events } {
+    let .Some(job) = std.mem.replace(mut a.job,.None) else { return }
+    let i = a.index()
+    if a.panes[i].id != job.pane || !a.search { return }
+    let more = false
+    if job.pattern is .Some(re) {
+        let until = Events.now() + 6
+        let sb = a.panes[i].term.scrollback_len()
+        while job.row < job.total {
+            let r = job.row
+            if r >= a.panes[i].term.total_rows() { break }
+            let text = if r < sb { a.panes[i].term.scrollback_row_text(r) } else { a.panes[i].term.row_text(r-sb) }
+            let width = a.panes[i].term.width_method()
+            scan_row(mut a.panes[i].matches,re,r,text,width)
+            job.row += 1
+            if a.panes[i].matches.len() >= 50000 { break }
+            if Events.now() >= until { more = true; break }
+        }
+    } else {
+        let hits = std.mem.take(mut a.panes[i].matches)
+        more = a.panes[i].term.search_step(mut job.literal,256,mut hits) == .Continue
+        a.panes[i].matches = move hits
+    }
+    let count = a.panes[i].matches.len()
+    if more && count < 50000 { a.job = .Some(move job); return }
+    if count > 0 { a.panes[i].current_match = count-1 }
+    a.search_move("")
+}
+
+pub fn App.search_move(mut a: App, direction: str) needs { Gtk } {
+    let i = a.index()
+    let count = a.panes[i].matches.len()
+    if count == 0 { Gtk.text(a.w.count,"0"); return }
+    let current = a.panes[i].current_match
+    let n = match direction {
+        "older" => (current+count-1)%count,
+        "newer" => (current+1)%count,
+        _ => current,
+    }
+    a.panes[i].current_match = n
+    let r = a.panes[i].matches[n].abs_row
+    let height = a.panes[i].term.rows()
+    let pos = a.panes[i].term.scrollback_len() - a.panes[i].term.viewport_offset()
+    if r < pos || r >= pos + height { a.panes[i].show_row(r.saturating_sub(height/2)) }
+    let suffix = if count >= 50000 { "+" } else { "" }
+    Gtk.text(a.w.count,"${n+1}/$count$suffix")
+    a.full = true
+}
+
+pub fn App.toggle_search(mut a: App, on: bool) needs { Gtk } {
+    a.search = on
+    Gtk.visible(a.w.search,flag(on))
+    if on {
+        Gtk.focus(a.w.needle)
+        Gtk.select(a.w.needle,0,-1)
+        a.search_start(input_text(a.w.needle))
+    } else {
+        a.search_start("")
+        Gtk.focus(a.w.canvas)
+    }
+}
+
+pub fn App.enter_copy(mut a: App) needs { Gtk, Events } {
+    let i = a.index()
+    let p = a.panes[i]
+    let r = p.term.scrollback_len() - p.term.viewport_offset() + p.term.cursor().row
+    let col = p.term.cursor().col
+    a.panes[i].copy_pos = .Some(vt.AbsPoint.new(r,col))
+    a.panes[i].copy_anchor = .None
+    a.panes[i].term.clear_selection()
+    a.panes[i].marks.offered = false
+    a.full = true
+    Gtk.focus(a.w.canvas)
+    Gtk.intercept(1)
+    a.notify(a.tr("Move with the arrows or as in vi. v: select, V: whole lines, Ctrl+v: a block. Esc: leave."))
+}
+
+pub fn App.copy_key(mut a: App, name: str, mods: i32) needs { Gtk, Events } {
+    let i = a.index()
+    let .Some(point) = a.panes[i].copy_pos else { return }
+    let last = a.panes[i].term.total_rows()-1
+    let right = a.panes[i].term.cols()-1
+    let height = a.panes[i].term.rows()
+    let top = a.panes[i].term.scrollback_len()-a.panes[i].term.viewport_offset()
+    let pos = point
+    match name {
+        "escape" | "q" | "enter" | "y" => {
+            if name == "enter" || name == "y" { a.panes[i].copy_selection(true) }
+            else { a.panes[i].term.clear_selection() }
+            a.panes[i].copy_pos = .None
+            a.panes[i].copy_anchor = .None
+            Gtk.intercept(0)
+            a.full = true
+            a.notify("")
+            return
+        },
+        "left" | "h" => pos.col = pos.col.saturating_sub(1),
+        "right" | "l" => pos.col += 1,
+        "up" | "k" => pos.abs_row = pos.abs_row.saturating_sub(1),
+        "down" | "j" => pos.abs_row += 1,
+        "pageup" => pos.abs_row = pos.abs_row.saturating_sub(height),
+        "pagedown" => pos.abs_row += height,
+        "home" | "0" => pos.col = 0,
+        "end" | "$" => pos.col = right,
+        "g" => pos.abs_row = if (mods & 1) != 0 { last } else { 0 },
+        "v" => {
+            let kind: vt.SelectionKind = if (mods & 4) != 0 { .Block } else if (mods & 1) != 0 { .Line } else { .Char }
+            if a.panes[i].copy_anchor.is_some() && kind == a.panes[i].copy_kind {
+                a.panes[i].copy_anchor = .None
+                a.panes[i].term.clear_selection()
+            } else {
+                a.panes[i].copy_anchor = .Some(pos)
+                a.panes[i].copy_kind = kind
+            }
+        },
+        _ => {},
+    }
+    pos.abs_row = std.num.min(pos.abs_row,last)
+    pos.col = std.num.min(pos.col,right)
+    a.panes[i].copy_pos = .Some(pos)
+    if pos.abs_row < top { a.panes[i].show_row(pos.abs_row) }
+    else if pos.abs_row >= top+height { a.panes[i].show_row(pos.abs_row-height+1) }
+    if a.panes[i].copy_anchor is .Some(anchor) {
+        let kind = a.panes[i].copy_kind
+        a.panes[i].term.set_selection(vt.Selection { anchor, focus: pos, kind })
+    }
+    a.full = true
+}
+
+test "regex search maps UTF-8 byte offsets to cell columns" {
+    let matches: Vec<vt.SearchMatch> = []
+    let re = regex.Matcher.compile("ab[0-9]",regex.CompileOptions { budget: .Runtime })?
+    let t = vt.Terminal.new(2,30)
+    scan_row(mut matches,re,10,"龍åab1 ab2",t.width_method())
+    assert matches.len() == 2 && matches[0].start_col == 3 && matches[1].end_col == 10
+    let zero = regex.Matcher.compile("a*",regex.CompileOptions { budget: .Runtime })?
+    scan_row(mut matches,zero,22,"åa",t.width_method())
+    assert matches.len() == 3
+}
