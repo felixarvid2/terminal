@@ -65,6 +65,7 @@ pub fn App.pointer_event(mut a: App, ev: Event, text: str) needs { Gtk, Linux, E
         }
     }
     if ev.kind == 24 {
+        if ev.c < 0 { a.notify(a.tr("That is too much to drop here.")); return }
         let s = drop_text(text,ev.c == 1) catch { Problem { message } => { a.notify(a.tr(message)); return } }
         a.paste(s)
         return

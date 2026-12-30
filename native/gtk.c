@@ -95,9 +95,27 @@ static gboolean scroll(GtkWidget *w, GdkEventScroll *e, gpointer data) {
     return TRUE;
 }
 
+// The accessibility buffer is read-only. Negotiate the drop here so GTK
+// doesn't try to insert data into that buffer or move the terminal's caret.
+static gboolean drag_motion(GtkWidget *w, GdkDragContext *ctx, int x, int y, guint time, gpointer unused) {
+    GdkAtom target = gtk_drag_dest_find_target(w, ctx, NULL);
+    gdk_drag_status(ctx, target == GDK_NONE ? 0 : GDK_ACTION_COPY, time);
+    return TRUE;
+}
+
+static gboolean drag_drop(GtkWidget *w, GdkDragContext *ctx, int x, int y, guint time, gpointer unused) {
+    GdkAtom target = gtk_drag_dest_find_target(w, ctx, NULL);
+    if (target == GDK_NONE) return FALSE;
+    gtk_drag_get_data(w, ctx, target, time);
+    return TRUE;
+}
+
 static void drop(GtkWidget *w, GdkDragContext *ctx, int x, int y, GtkSelectionData *d, guint info, guint time, gpointer unused) {
+    g_signal_stop_emission_by_name(w, "drag-data-received");
     gboolean ok = FALSE;
-    if (info == 1) {
+    if (gtk_selection_data_get_length(d) > 1024*1024) {
+        emit((Event){ .kind = 24, .a = x, .b = y, .c = -1 }, NULL);
+    } else if (info == 1) {
         g_auto(GStrv) uris = gtk_selection_data_get_uris(d);
         if (uris) {
             g_autofree char *text = g_strjoinv("\n", uris);
@@ -178,12 +196,14 @@ uint64_t ait_canvas(void) {
     g_signal_connect(canvas, "scroll-event", G_CALLBACK(scroll), NULL);
     g_signal_connect(canvas, "draw", G_CALLBACK(ait_paint), NULL);
     g_signal_connect(canvas, "size-allocate", G_CALLBACK(allocated), NULL);
-    gtk_drag_dest_set(canvas, GTK_DEST_DEFAULT_ALL, NULL, 0, GDK_ACTION_COPY);
+    gtk_drag_dest_set(canvas, 0, NULL, 0, GDK_ACTION_COPY);
     GtkTargetList *targets = gtk_target_list_new(NULL, 0);
     gtk_target_list_add_uri_targets(targets, 1);
     gtk_target_list_add_text_targets(targets, 2);
     gtk_drag_dest_set_target_list(canvas, targets);
     gtk_target_list_unref(targets);
+    g_signal_connect(canvas, "drag-motion", G_CALLBACK(drag_motion), NULL);
+    g_signal_connect(canvas, "drag-drop", G_CALLBACK(drag_drop), NULL);
     g_signal_connect(canvas, "drag-data-received", G_CALLBACK(drop), NULL);
     AtkObject *a = gtk_widget_get_accessible(canvas);
     atk_object_set_role(a, ATK_ROLE_TERMINAL);

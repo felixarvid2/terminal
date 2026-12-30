@@ -31,6 +31,36 @@ with tempfile.TemporaryDirectory() as home:
             rows, cols = map(int, Path(home, "size").read_text().split())
             assert rows >= 5 and cols >= 20, (rows, cols)
             assert not subprocess.check_output([exe, "--list"], env=env, timeout=4)
-            print(f"Wayland: {cols}×{rows} on a real PTY, clean exit")
+            # Deliver input to Weston's X11 seat. GTK has no X11 display
+            # here and can only receive the corresponding Wayland events.
+            env["SHELL"] = "/bin/bash"
+            with subprocess.Popen([exe, "--working-directory", home], env=env) as app:
+                try:
+                    time.sleep(.8)
+                    def x(*args):
+                        return subprocess.check_output(["xdotool", *args], text=True, timeout=5).strip()
+                    x("mousemove", "180", "180")
+                    window = dict(line.split("=", 1) for line in x("getmouselocation", "--shell").splitlines())["WINDOW"]
+                    x("windowfocus", "--sync", window)
+                    x("mousemove", "--window", window, "180", "180", "click", "1")
+                    for i in range(2):
+                        if i:
+                            x("key", "ctrl+shift+d")
+                            time.sleep(.55)
+                        x("type", "--delay", "12", f"echo $$ > pane{i}")
+                        x("key", "Return")
+                        for _ in range(80):
+                            if Path(home, f"pane{i}").exists():
+                                break
+                            time.sleep(.04)
+                        assert Path(home, f"pane{i}").exists(), (log.read_text(), app.poll())
+                    assert Path(home,"pane0").read_text() != Path(home,"pane1").read_text()
+                    x("key", "ctrl+shift+q")
+                    assert app.wait(timeout=5) == 0
+                finally:
+                    if app.poll() is None:
+                        app.terminate()
+            assert not subprocess.check_output([exe, "--list"], env=env, timeout=4)
+            print(f"Wayland: {cols}×{rows} on a real PTY, input, split panes and clean exit")
         finally:
             weston.terminate()

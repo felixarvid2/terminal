@@ -341,6 +341,78 @@ def test_shells(home):
     os.environ["SHELL"] = original
 
 
+def test_drag(home):
+    files = [home / name for name in ("normal", "en fil på ö", r"ett\'citat", 'a"b', "percent%20", "a; b", "a&b")]
+    for path in files:
+        path.touch()
+    url = "https://example.invalid/search?q=x&lang=sv"
+    result = home / "arguments.json"
+    (home / "save.py").write_text("import json,sys\nopen('arguments.json','w').write(json.dumps(sys.argv[1:]))\n")
+
+    def source(paths):
+        return process(["/usr/bin/python3", HERE / "drag.py", *[p.as_uri() for p in paths], "--", url],
+                       home / "source.log")
+
+    def position():
+        def find():
+            try:
+                return x("search", "--onlyvisible", "--name", "drag-source").splitlines()[-1]
+            except (sp.CalledProcessError, IndexError):
+                return None
+        src = wait(find)
+        x("windowmove", src, 1090, 60)
+        x("windowraise", src)
+        time.sleep(.2)
+
+    def send(win, y, expected):
+        if result.exists():
+            result.unlink()
+        x("windowfocus", "--sync", win)
+        type_text("python3 save.py ")
+        x("mousemove", 1180, y)
+        time.sleep(.1)
+        x("mousedown", 1)
+        for xx in (1160, 1130, 1060, 940, 780, 560, 400):
+            x("mousemove", xx, 260)
+            time.sleep(.055)
+        time.sleep(.2)
+        x("mouseup", 1)
+        time.sleep(.4)
+        x("windowfocus", "--sync", win)
+        assert not result.exists(), "drag sent a newline"
+        capture("drop")
+        key("Return")
+        wait(lambda: result.exists() and result.stat().st_size)
+        assert json.loads(result.read_text()) == expected, (expected, result.read_text())
+
+    original = os.environ["SHELL"]
+    with source(files):
+        position()
+        for shell in ("bash", "zsh", "fish", "dash"):
+            path = shutil.which(shell)
+            if not path:
+                continue
+            os.environ["SHELL"] = path
+            with new_window(home) as app:
+                win = focus()
+                position()
+                time.sleep(.2)
+                send(win, 100, list(map(str, files)))
+                if shell == "bash":
+                    send(win, 210, [url])
+                key("ctrl+shift+q")
+                assert app.wait(timeout=5) == 0
+            print(f"{shell} file drop with quoting: ok")
+    os.environ["SHELL"] = original
+    with source([home / "line\nbreak"]), new_window(home) as app:
+        win = focus()
+        position()
+        send(win, 100, [])
+        key("ctrl+shift+q")
+        assert app.wait(timeout=5) == 0
+    print("URL as one argument and filename with a newline rejected: ok")
+
+
 def test_clipboard(home):
     config = home / "config/ai-terminal-blood/config.toml"
     query = home / "query.py"
@@ -708,7 +780,7 @@ def main():
         (home / ".bashrc").write_text('PS1="felix@lfs:~\\\\$ "\n')
         if os.environ.get("TEST_CASE") == "screenshot":
             return screenshot(home)
-        for case in (test_keyboard, test_scroll, test_shells, test_clipboard, test_agent, test_reconnect, test_sets, test_close, test_settings, test_images, test_hints, test_ssh, test_transfer):
+        for case in (test_keyboard, test_scroll, test_shells, test_drag, test_clipboard, test_agent, test_reconnect, test_sets, test_close, test_settings, test_images, test_hints, test_ssh, test_transfer):
             if any(s in case.__name__ for s in os.environ.get("TEST_CASE", "").split(",")):
                 case(home)
 
