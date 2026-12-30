@@ -231,6 +231,10 @@ pub fn App.accept(mut a: App, action: str)
         "settings" => {
             a.setting_action(action,detail,caption) catch { Problem { message } => { a.notify(a.tr(message)) } }
         },
+        "windows" => if target == a.tabs[a.current].active {
+            let dest = std.num.parse_u64(action) ?? 0
+            if dest != 0 { a.transfer(false,dest) }
+        },
         "close" => { let _ = a.close_ids(targets,action == "detach") },
         "save-set" | "replace-set" => {
             a.save_set(value.trim(),kind == "replace-set") catch { Problem { message } => { a.notify(a.tr(message)) } }

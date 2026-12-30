@@ -409,6 +409,50 @@ def test_ssh(home):
     print("interactive SSH prompt integration, copied output and same server tab: ok")
 
 
+def test_transfer(home):
+    with new_window(home) as app:
+        initial = focus()
+        key("ctrl+shift+t")
+        palette("rename-tab")
+        type_text("Transfer")
+        key("Return")
+        type_text("echo $$ > before")
+        key("Return")
+        wait(lambda: (home / "before").exists())
+        before = (home / "before").read_text()
+        palette("tab-to-new-window")
+        second = wait(lambda: next((w for w in windows() if w != initial), None))
+        x("windowfocus", "--sync", second)
+        time.sleep(0.35)
+        assert "Transfer" in x("getwindowname", second)
+        type_text("echo $$ > after")
+        key("Return")
+        wait(lambda: (home / "after").exists())
+        assert (home / "after").read_text() == before
+        palette("tab-to-window")
+        capture("transfer")
+        key("Return")
+        wait(lambda: windows() == [initial])
+        x("windowfocus", "--sync", initial)
+        wait(lambda: "Transfer" in x("getwindowname", initial))
+        type_text("echo $$ > returned")
+        key("Return")
+        wait(lambda: (home / "returned").exists())
+        assert (home / "returned").read_text() == before
+        palette("restart")
+        assert app.wait(timeout=5) == 0
+        win = focus()
+        assert "Transfer" in x("getwindowname", win)
+        type_text("echo $$ > restarted")
+        key("Return")
+        wait(lambda: (home / "restarted").exists())
+        assert (home / "restarted").read_text() == before
+        key("ctrl+shift+q")
+        wait(lambda: not windows())
+        assert not run(BIN, "--list")
+    print("new window, tab transfer back, restart with the same PTY: ok")
+
+
 def test_agent(home):
     log = home / "agent.log"
     state = home / "state.json"
@@ -471,7 +515,7 @@ def main():
                           LANG="C.UTF-8", LC_MESSAGES=os.environ.get("TEST_LANGUAGE", "C.UTF-8"),
                           GDK_BACKEND="x11")
         (home / ".bashrc").write_text('PS1="felix@lfs:~\\\\$ "\n')
-        for case in (test_keyboard, test_agent, test_sets, test_close, test_settings, test_images, test_hints, test_ssh):
+        for case in (test_keyboard, test_agent, test_sets, test_close, test_settings, test_images, test_hints, test_ssh, test_transfer):
             if os.environ.get("TEST_CASE","") in case.__name__:
                 case(home)
 

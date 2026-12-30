@@ -39,6 +39,7 @@ pub extern service Gtk {
     fn title(bar: u64, title: u64) = "gtk_header_bar_set_custom_title"
     fn start(bar: u64, w: u64) = "gtk_header_bar_pack_start"
     fn end(bar: u64, w: u64) = "gtk_header_bar_pack_end"
+    fn present(win: u64) = "gtk_window_present"
     fn default_size(win: u64, w: i32, h: i32) = "gtk_window_set_default_size"
     fn fullscreen(win: u64) = "gtk_window_fullscreen"
     fn unfullscreen(win: u64) = "gtk_window_unfullscreen"

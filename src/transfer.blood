@@ -1,0 +1,111 @@
+namespace ait
+
+/// Same-UID, private Unix sockets. A window accepts only a title enquiry or
+/// a numeric ID of an existing detached session, never a command or a path.
+priv const MOVE: u8 = 31
+
+pub struct Door {
+    pub fd: i32 = -1,
+    pub watch: u32 = 0,
+    pub path: str = "",
+}
+
+pub fn Door.listen() -> Door needs { Linux, Events, std.sys.Env } {
+    let dir = runtime_dir()
+    if dir.is_empty() { return Door {} }
+    let path = "$dir/window-${Linux.pid()}.ipc"
+    let fd = Linux.socket(path,1)
+    if fd < 0 { return Door {} }
+    Door { fd, path, watch: Events.watch(fd,0,0) }
+}
+
+pub fn Door.close(mut d: Door) needs { Events, Linux } {
+    Events.unwatch(d.watch)
+    Linux.unbind(d.fd,d.path)
+    d.fd = -1
+    d.watch = 0
+}
+
+pub fn App.receive(mut a: App) needs { Gtk, Linux, Events, std.sys.Fs, std.sys.Env } {
+    let fd = Linux.accept(a.door.fd)
+    a.door.watch = Events.watch(a.door.fd,0,0)
+    if fd < 0 { return }
+    defer Linux.close(fd)
+    let buf: Vec<u8> = Vec.filled(32,0)
+    let _ = Linux.poll(-1,fd,-1,4,125)
+    let n = Linux.recv(fd,mut buf)
+    if n == 1 && buf[0] == INFO {
+        let _ = Linux.send(fd,INFO,a.tab_title(a.current))
+    } else if n > 1 && buf[0] == MOVE && a.sheet.kind.is_empty() {
+        let raw = std.text.from_utf8_slice(buf.view_of()[1..n.to_u64()]) ?? ""
+        let id = std.num.parse_u64(raw) ?? 0
+        if id > 0 && (a.attach_group(id) ?? false) {
+            let _ = Linux.send(fd,MOVE,"")
+            Gtk.present(a.w.win)
+        }
+    }
+}
+
+priv fn request_window(pid: u64, tag: u8, data: str) -> Option<str> needs { Linux, std.sys.Env } {
+    let dir = runtime_dir()
+    if pid == 0 || pid == Linux.pid() || dir.is_empty() { return .None }
+    let fd = Linux.socket("$dir/window-$pid.ipc",0)
+    if fd < 0 { return .None }
+    defer Linux.close(fd)
+    if Linux.send(fd,tag,data) != 1 { return .None }
+    if Linux.poll(-1,fd,-1,4,if tag == INFO { 160 } else { 2000 }) <= 0 { return .None }
+    let buf: Vec<u8> = Vec.filled(1024,0)
+    let n = Linux.recv(fd,mut buf)
+    if n < 1 || buf[0] != tag { return .None }
+    .Some(std.text.from_utf8_slice(buf.view_of()[1..n.to_u64()]) ?? "")
+}
+
+pub fn App.windows(mut a: App) needs { Gtk, Linux, Events, std.sys.Fs, std.sys.Env } {
+    let s = Sheet { kind: "windows", title: a.tr("To which window?"), search: true,
+                    targets: [a.tabs[a.current].active] }
+    let dir = runtime_dir()
+    if dir.is_empty() { a.notify(a.tr("This cannot go on without the window.")); return }
+    let until = Events.now()+1200
+    for entry in std.sys.Fs.list(dir) ?? [] {
+        let name = entry.name
+        if !name.starts_with("window-") || !name.ends_with(".ipc") { continue }
+        let pid = std.num.parse_u64(name[7..name.len()-4]) ?? 0
+        if request_window(pid,INFO,"") is .Some(title) { s.add(single_line(title,100),"$pid","$pid") }
+        if Events.now() > until { break }
+    }
+    if s.choices.is_empty() { a.notify(a.tr("There is no other window.")); return }
+    a.show_sheet(s)
+}
+
+priv fn wait_for_peers(ids: Vec<u64>) -> bool needs { Linux, Events, std.sys.Env, std.sys.Fs } {
+    let dir = runtime_dir()
+    let end = Events.now()+650
+    for id in ids {
+        while !(std.sys.Fs.exists("$dir/$id.sock") ?? false) {
+            if Events.now() >= end { return false }
+            let _ = Linux.poll(-1,-1,-1,0,3)
+        }
+    }
+    true
+}
+
+pub fn App.transfer(mut a: App, all: bool, dest: u64)
+    needs { Gtk, Events, Linux, std.sys.Env, std.sys.Fs } {
+    if !all && dest == 0 && a.tabs.len() == 1 { a.notify(a.tr("It is the only tab in the window.")); return }
+    if a.cfg.keep == "never" { a.notify(a.tr("This cannot go on without the window.")); return }
+    let ids = a.targets(if all { a.tabs.len() } else { a.current })
+    let peers: Vec<u64> = []
+    for id in ids { peers.push(a.panes[a.find(id)].info.id) }
+    let bin = proc_path(0)
+    if bin.ends_with(" (deleted)") { bin = bin[0..bin.len()-10].clone() }
+    let id = a.close_ids(ids,true)
+    if id == 0 { return }
+    let ready = wait_for_peers(peers)
+    let ok = if !ready { false } else if dest == 0 { execute([bin,"--resume","$id"],false) }
+        else { request_window(dest,MOVE,"$id").is_some() }
+    if !ok {
+        // If a target closes during a transfer, get the PTY back here.
+        if a.attach_group(id) ?? false { a.exiting = false }
+        if !a.exiting { a.notify(a.tr("Could not move the tab.")) }
+    }
+}

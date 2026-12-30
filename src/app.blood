@@ -3,6 +3,7 @@ namespace ait
 pub struct App {
     pub w: Widgets,
     pub cfg: Config,
+    pub door: Door = Door {},
     pub data: str,
     pub dir: str,
     pub home: str,
@@ -351,11 +352,13 @@ pub fn app(opts: Options) -> u8 needs { Gtk, Events, Linux, std.sys.Env, std.sys
     if a.exiting { std.sys.Stdio.eprintln(a.banner); return 1 }
     if !problem.is_empty() { a.notify(problem) }
     a.refresh_titles()
+    a.door = Door.listen()
     Gtk.show(win)
     Gtk.focus(a.w.canvas)
     while !a.exiting {
         let (ev, text) = next_event(a.timeout())
-        if ev.kind == 6 { handle_io(mut a,ev) }
+        if ev.kind == 6 && ev.widget == 0 { a.receive() }
+        else if ev.kind == 6 { handle_io(mut a,ev) }
         else if ev.kind != 0 { dispatch(mut a,ev,text) }
         if a.exiting { break }
         let now = Events.now()
@@ -367,6 +370,7 @@ pub fn app(opts: Options) -> u8 needs { Gtk, Events, Linux, std.sys.Env, std.sys
         a.redraw(now)
     }
     for i in 0..a.panes.len() { a.panes[i].close(false) }
+    a.door.close()
     Events.ws_close()
     Gtk.destroy(win)
     a.code
