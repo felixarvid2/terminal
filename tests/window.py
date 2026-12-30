@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Exercise the actual GTK window, shell, PTY and ACP connection in an isolated X server.
+
+    xvfb-run -a -s '-screen 0 1280x900x24' python3 tests/window.py
+"""
+
+import contextlib
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess as sp
+import sys
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+BIN = Path(sys.argv[1] if len(sys.argv) > 1 else HERE.parent / "build/ai-terminal-blood").resolve()
+CAPTURES = os.environ.get("TEST_SCREENSHOTS")
+
+
+def run(*args, **kw):
+    return sp.check_output(args, timeout=5, **kw).decode().strip()
+
+
+def x(*args):
+    return run("xdotool", *(str(arg) for arg in args))
+
+
+def key(*keys):
+    x("key", "--delay", "24", *keys)
+    time.sleep(0.08)
+
+
+def type_text(text):
+    x("type", "--delay", "5", "--", text)
+
+
+def wait(check, timeout=6):
+    until = time.monotonic() + timeout
+    while time.monotonic() < until:
+        result = check()
+        if result:
+            return result
+        time.sleep(0.06)
+    raise AssertionError(f"condition not met: {check}")
+
+
+def capture(name):
+    if CAPTURES:
+        time.sleep(0.16)
+        run("import", "-window", "root", "-depth", "8", str(Path(CAPTURES) / f"{name}.png"))
+
+
+def windows():
+    try:
+        return x("search", "--onlyvisible", "--name", "AI Terminal").splitlines()
+    except sp.CalledProcessError:
+        return []
+
+
+@contextlib.contextmanager
+def process(args, log, **kw):
+    with open(log, "ab") as out:
+        child = sp.Popen(args, stdout=out, stderr=sp.STDOUT, **kw)
+        try:
+            yield child
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                child.wait(timeout=5)
+            if data := log.read_text():
+                print(data, file=sys.stderr)
+
+
+def new_window(home, *args):
+    return process([BIN, "--working-directory", home, *args], home / "window.log")
+
+
+def focus():
+    win = wait(windows)[-1]
+    x("windowmove", win, 0, 0)
+    x("windowfocus", "--sync", win)
+    time.sleep(0.3)
+    return win
+
+
+def test_agent(home):
+    log = home / "agent.log"
+    state = home / "state.json"
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    agent_config = home / "agent.toml"
+    agent_config.write_text(f"[goose]\nport={port}\n[privacy]\nredact_keys=['pinkod']\n")
+    os.environ.update(AI_AGENT_CONFIG=str(agent_config), AI_ACP_SECRET="test")
+    cmd = [sys.executable, HERE / "fake_goose.py", "--port", str(port),
+           "--state", state, "--log", log]
+    with process(cmd, home / "server.log"), new_window(home) as app:
+        focus()
+        type_text("ls /finns/inte")
+        key("Return")
+        time.sleep(0.25)
+        capture("error")
+        key("ctrl+shift+a")
+        type_text("why? password=abc123 pinkod=9999")
+        key("ctrl+Return")
+        capture("review")
+        assert log.exists() and not log.read_text(), "context sent before explicit request"
+        key("Return")
+        wait(lambda: state.exists() and "katalogen" in state.read_text())
+        time.sleep(0.8)
+        capture("answer")
+        payload = log.read_text()
+        assert "why?" in payload and "REDACTED" in payload, payload
+        assert not any(s in payload for s in ("abc123", "9999", "/finns/inte")), payload
+        key("ctrl+shift+e")
+        wait(lambda: "/finns/inte" in log.read_text())
+        time.sleep(1.7)
+        capture("explain")
+        assert "Exit status: 2" in log.read_text(), log.read_text()
+        type_text("restart")
+        key("Return")
+        wait(lambda: "restart" in log.read_text())
+        time.sleep(0.9)
+        capture("approval")
+        assert "approval:" not in log.read_text()
+        key("Escape")
+        wait(lambda: "approval:" in log.read_text())
+        assert "'optionId': 'no'" in log.read_text()
+        assert len(json.loads(state.read_text())) == 1
+        key("ctrl+shift+q")
+        assert app.wait(timeout=5) == 0
+    print("agent review, redaction, error context and approval: ok")
+
+
+def main():
+    if not os.environ.get("DISPLAY"):
+        raise SystemExit("use xvfb-run")
+    with tempfile.TemporaryDirectory() as work:
+        home = Path(work)
+        for sub in ("config/ai-terminal-blood", "run", "state"):
+            (home / sub).mkdir(mode=0o700, parents=True)
+        os.environ.pop("LC_ALL", None)
+        os.environ.update(XDG_RUNTIME_DIR=str(home / "run"), XDG_CONFIG_HOME=str(home / "config"),
+                          XDG_STATE_HOME=str(home / "state"), HOME=work, SHELL="/bin/bash",
+                          LANG="C.UTF-8", LC_MESSAGES=os.environ.get("TEST_LANGUAGE", "C.UTF-8"),
+                          GDK_BACKEND="x11")
+        (home / ".bashrc").write_text('PS1="felix@lfs:~\\\\$ "\n')
+        test_agent(home)
+
+
+if __name__ == "__main__":
+    main()

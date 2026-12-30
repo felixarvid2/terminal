@@ -91,7 +91,12 @@ priv fn replacement(rule: Rule, caps: regex.Captures, hay: str) -> str {
             let n: u64 = 0
             while n < value.len() && value.byte(n) == 92 { n += 1 }
             if n < value.len() && (value.byte(n) == 34 || value.byte(n) == 39) { n += 1 }
-            if value[n..value.len()].starts_with("[REDACTED") { return caps.text(hay, 0) ?? "[REDACTED]" }
+            // The unquoted value pattern stops just before a closing bracket.
+            if value == "[REDACTED" && caps.get(2) is .Some(span) {
+                if span.hi < hay.len() && hay.byte(span.hi) == 93 {
+                    return caps.text(hay, 0) ?? "[REDACTED]"
+                }
+            }
             let q = value[0..n]
             "$prefix${q}[REDACTED]$q"
         },
@@ -127,6 +132,7 @@ test "secrets in configuration, commands, headers, keys and hidden characters" {
     for pair in [
         ("password=hunter2", "password=[REDACTED]"),
         ("pin=1234", "pin=[REDACTED]"),
+        ("password=[REDACTEDhunter2", "password=[REDACTED]"),
         ("personnummer 900101-1234", "personnummer [REDACTED]"),
         ("psk: 'abc def'", "psk: '[REDACTED]'"),
         ("https://alice:s3cret@example.com/x", "https://alice:[REDACTED]@example.com/x"),

@@ -31,6 +31,7 @@ pub struct App {
     pub search: bool = false,
     pub regex: bool = false,
     pub panel: bool = false,
+    pub chat: Chat = Chat {},
     pub agent: Agent = Agent {},
     pub last_second: u64 = 0,
     pub last_blink: u64 = 0,
@@ -318,6 +319,7 @@ pub fn app(opts: Options) -> u8 needs { Gtk, Events, Linux, std.sys.Env, std.sys
         if a.exiting { break }
         let now = Events.now()
         periodic(mut a,now)
+        a.chat_tick(now)
         a.check_banner(now)
         a.refresh_titles()
         a.redraw(now)

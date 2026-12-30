@@ -51,6 +51,7 @@ pub fn style(data: str, colors: Colors) needs { std.sys.Fs, Gtk } {
 
 priv fn dot(parent: u64, class_name: str, tip: str) needs { Gtk } {
     let b = button(parent, "", class_name, "dot")
+    Gtk.size(b,18,18)
     Gtk.valign(b, 3)
     Gtk.tag(b, class_name, 1)
     Gtk.tip(b, tip)
@@ -123,8 +124,8 @@ pub fn widgets(win: u64, words: Map<str,str>) -> Widgets needs { Gtk } {
     let question_scroll = pack(panel,Gtk.scroll(question,0),false)
     Gtk.size(question_scroll,-1,64)
     let bottom = row(panel,4,false)
-    let attach = icon(bottom,"mail-attachment-symbolic","attach",translate(words,"Commands"))
-    let review = icon(bottom,"view-reveal-symbolic","review",translate(words,"Review first"))
+    let attach = icon(bottom,"mail-attachment-symbolic","attach",translate(words,"More commands to include"))
+    let review = icon(bottom,"view-reveal-symbolic","review",translate(words,"See what will be sent"))
     let _ = row(bottom,0,true)
     let send = button(bottom,translate(words,"Send"),"send","primary")
     Gtk.visible(panel,0)

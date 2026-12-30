@@ -60,6 +60,8 @@ pub struct Agent {
     pub generation: u64 = 0,
     pub session: str = "",
     pub url: str = "",
+    priv connected_key: str = "",
+    pub approval_serial: u64 = 0,
     pub serial: u64 = 0,
     pub deadline: u64 = 0,
     pub prompt: str = "",
@@ -79,6 +81,7 @@ pub fn Agent.busy(a: Agent) -> bool {
 pub fn Agent.stop(mut a: Agent, why: str) needs { Events } {
     Events.ws_close()
     a.generation = 0
+    a.connected_key = ""
     a.error = why.clone()
     a.stage = .Failed
     a.prompt = ""
@@ -121,6 +124,8 @@ pub fn Agent.begin(mut a: Agent, ep: Endpoint, text: str) needs { Events } {
     a.restarted = false
     a.prompt = text.clone()
     if a.url != ep.url { a.session = ""; a.stage = .Idle }
+    if a.connected_key != ep.secret { a.stage = .Idle }
+    a.connected_key = ep.secret.clone()
     if a.stage == .Ready { ready(mut a); return }
     a.url = ep.url.clone()
     a.generation = Events.ws_open(ep.url, ep.secret)
@@ -226,6 +231,7 @@ priv fn receive(mut a: Agent, msg: std.json.Value) needs { Events } {
             if current && method == "session/update" { update(mut a, field(p, "update")) }
         } else if method == "session/request_permission" {
             if current && a.approval.request.is_empty() && (id.is_str() || id.is_number()) {
+                a.approval_serial += 1
                 a.approval = permission(id.encode(), p, a.tool)
             } else { transmit(mut a, decision(id.encode(), "")) }
         } else {

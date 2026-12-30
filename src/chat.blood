@@ -1,0 +1,321 @@
+namespace ait
+
+priv const REQUEST: str = "I am at a terminal and read the answer in a narrow panel beside it. Be brief. Put each command I can run alone in its own code block marked sh, without a leading $: the panel puts it on my command line, and I run it myself. Say so if a command deletes or overwrites something.\n"
+
+pub struct Turn {
+    pub question: str,
+    pub answer: Vec<Block> = [],
+    pub target: u64,
+    pub warning: str = "",
+}
+
+pub struct Chat {
+    pub turns: Vec<Turn> = [],
+    pub updating: bool = false,
+    pub dirty: bool = false,
+    pub changed: u64 = 0,
+    pub revision: u64 = 0,
+    pub show_sent: bool = false,
+    pub review: bool = false,
+    pub draft: str = "",
+    pub target: u64 = 0,
+    pub question: str = "",
+    pub menu: bool = false,
+    pub history: Vec<Finished> = [],
+    pub picked: Vec<bool> = [],
+    pub error: str = "",
+}
+
+pub fn App.toggle_panel(mut a: App, show: bool) needs { Gtk, Events } {
+    if !a.cfg.agent && show { a.notify(a.tr("The agent is turned off in config.toml.")); return }
+    a.panel = show
+    Gtk.visible(a.w.panel,flag(show))
+    Gtk.tag(a.w.agent,"active",flag(show))
+    if show {
+        a.chat.dirty = true
+        a.chat.changed = 0
+        Gtk.focus(a.w.question)
+    } else {
+        if !a.agent.approval.request.is_empty() { a.agent.decide("deny") }
+        Gtk.focus(a.w.canvas)
+    }
+    a.full = true
+}
+
+priv fn App.back_to_draft(mut a: App) needs { Gtk } {
+    a.chat.review = false
+    a.chat.error = ""
+    a.chat.dirty = true
+    Gtk.text(a.w.question,a.chat.draft)
+    Gtk.focus(a.w.question)
+}
+
+priv fn App.question_parts(a: App) -> Vec<str> {
+    let parts: Vec<str> = []
+    let count: u64 = 0
+    for yes in a.chat.picked { if yes { count += 1 } }
+    if count > 0 {
+        for j in 0..a.chat.picked.len() {
+            if a.chat.picked[j] { parts.push(evidence(a.chat.history[j], 36000/count)) }
+        }
+    }
+    parts
+}
+
+priv fn App.ask(mut a: App, explain: str, review: bool)
+    needs { Gtk, Events, std.sys.Fs, std.sys.Env, std.sys.Random } fails { Problem } {
+    if a.agent.busy() { fail Problem { message: "The agent is already working. Wait, or stop it first." } }
+    let doc = agent_file()?
+    let policy = privacy(doc)?
+    let draft = input_text(a.w.question)
+    let editing = a.chat.review && explain.is_empty()
+    let prompt = draft.trim()
+    let data: Vec<str> = []
+    let id = a.tabs[a.current].active
+    let i = a.index()
+    if editing {
+        id = a.chat.target
+    } else if !explain.is_empty() {
+        let selection = if explain == "explain" { a.panes[i].term.selected_text() } else { "" }
+        let last = a.panes[i].last() ?? Finished {}
+        if !selection.is_empty() {
+            prompt = a.tr("Explain the text below, which I have marked in the terminal.")
+            data.push(excerpt(selection,40000))
+        } else if explain == "explain" && last.failed() {
+            prompt = a.tr("The command below failed. Explain what went wrong and why, and suggest how I fix it.")
+            data.push(evidence(last,40000))
+        } else {
+            prompt = a.tr("Explain what my terminal shows. If something is wrong, suggest how I fix it.")
+            data.push(excerpt(a.panes[i].screen(),40000))
+        }
+        a.panes[i].marks.offered = false
+    } else {
+        data = a.question_parts()
+        if !data.is_empty() { id = a.chat.target }
+    }
+    if prompt.is_empty() { fail Problem { message: "Enter a question of at most 64000 bytes." } }
+    let text = if editing { prompt.clone() } else { "${a.tr(REQUEST)}$prompt${fenced(data)?}" }
+    text = policy.redact(text)
+    if text.len() > MAX_PROMPT || text.trim().is_empty() { fail Problem { message: "Question too long" } }
+    a.chat.menu = false
+    a.chat.show_sent = false
+    a.chat.error = ""
+    if !editing {
+        a.chat.draft = draft
+        a.chat.target = id
+        a.chat.question = short(policy.redact(prompt),2000)
+        if review || a.cfg.review {
+            a.chat.review = true
+            Gtk.text(a.w.question,text)
+            Gtk.focus(a.w.question)
+            return
+        }
+    }
+    let ep = endpoint(doc)?
+    let q = if editing { short(text,600) } else { a.chat.question.clone() }
+    if a.chat.turns.len() >= 16 { let _ = try a.chat.turns.remove(0) }
+    a.chat.turns.push(Turn { question: q, target: id })
+    a.chat.history.clear()
+    a.chat.picked.clear()
+    a.chat.review = false
+    a.chat.updating = true
+    a.agent.begin(ep,text)
+    Gtk.text(a.w.question,"")
+    Gtk.focus(a.w.question)
+}
+
+priv fn App.reply_action(mut a: App, action: str) needs { Gtk, Events, Linux } {
+    let args = action.split("/")
+    if args.len() != 4 || (std.num.parse_u64(args[1]) ?? 0) != a.chat.revision { return }
+    let t = std.num.parse_u64(args[2]) ?? a.chat.turns.len()
+    if t >= a.chat.turns.len() { return }
+    let b = std.num.parse_u64(args[3]) ?? a.chat.turns[t].answer.len()
+    if b >= a.chat.turns[t].answer.len() { return }
+    let block = a.chat.turns[t].answer[b]
+    if block.style != "code" { return }
+    if args[0] == "clip" { Gtk.copy(block.text,0); return }
+    let i = a.index()
+    if block.insert && a.panes[i].id == a.chat.turns[t].target && a.panes[i].info.shell &&
+        a.panes[i].marks.prompt && !a.panes[i].marks.running && !a.panes[i].term.is_alt_screen() &&
+        !a.tabs[a.current].broadcast && block.text == clean(block.text,false) {
+        let bytes = a.panes[i].term.encode_paste(block.text)
+        a.panes[i].input(bytes.view_of())
+        Gtk.focus(a.w.canvas)
+    } else {
+        Gtk.copy(block.text,0)
+        a.notify(a.tr("Copied: the tab is not at a free command line."))
+    }
+}
+
+pub fn App.chat_action(mut a: App, action: str)
+    needs { Gtk, Events, Linux, std.sys.Fs, std.sys.Env, std.sys.Random } {
+    if !a.cfg.agent { a.notify(a.tr("The agent is turned off in config.toml.")); return }
+    if action.starts_with("clip/") || action.starts_with("insert/") { a.reply_action(action); return }
+    a.chat.dirty = true
+    a.chat.changed = 0
+    match action {
+        "new-conversation" => {
+            a.agent.cancel()
+            Events.ws_close()
+            a.agent = Agent {}
+            let rev = a.chat.revision
+            a.chat = Chat { revision: rev }
+            Gtk.text(a.w.question,"")
+            a.toggle_panel(true)
+        },
+        "show-sent" => {
+            a.chat.show_sent = !a.chat.show_sent
+            a.chat.menu = false
+        },
+        "attach" => {
+            a.chat.menu = !a.chat.menu
+            a.chat.show_sent = false
+            let i = a.index()
+            if a.chat.menu && (a.chat.target != a.panes[i].id || !a.chat.picked.contains(true)) {
+                a.chat.target = a.panes[i].id
+                a.chat.history = a.panes[i].marks.history.clone()
+                a.chat.picked = Vec.filled(a.chat.history.len(),false)
+            }
+        },
+        "send" | "review" | "explain" | "explain-screen" => {
+            if a.agent.busy() && action == "send" { a.agent.cancel(); return }
+            if action == "review" && a.chat.review { a.back_to_draft(); return }
+            if !a.panel { a.toggle_panel(true) }
+            let explain = if action.starts_with("explain") { action.clone() } else { "" }
+            a.ask(explain,action == "review") catch { Problem { message } => { a.chat.error = a.tr(message) } }
+        },
+        _ => {
+            let args = action.split("/")
+            if args.len() != 3 || (std.num.parse_u64(args[1]) ?? 0) != a.chat.revision { return }
+            if args[0] == "check" {
+                let idx = std.num.parse_u64(args[2]) ?? a.chat.picked.len()
+                if idx < a.chat.picked.len() { a.chat.picked[idx] = !a.chat.picked[idx] }
+            } else if args[0] == "permission" && a.panel {
+                a.agent.decide(args[2])
+                Gtk.focus(a.w.question)
+            }
+        },
+    }
+}
+
+priv fn App.render_turn(a: App, t: u64) needs { Gtk } {
+    let turn = a.chat.turns[t]
+    let body = a.w.conversation
+    let _ = label(body,turn.question,"question",true,false)
+    if !turn.warning.is_empty() { let _ = label(body,a.tr(turn.warning),"warn",true,false) }
+    for i in 0..turn.answer.len() {
+        let block = turn.answer[i]
+        let w = label(body,block.text,block.style,true,false)
+        if block.style != "code" {
+            Gtk.markup(w,emphasis(block.text))
+            continue
+        }
+        if !block.caution.is_empty() { let _ = label(body,"⚠  ${a.tr(block.caution)}","warn",true,false) }
+        let buttons = row(body,5,false)
+        let token = "${a.chat.revision}/$t/$i"
+        if block.insert { let _ = button(buttons,a.tr("Insert"),"insert/$token","flat") }
+        let _ = button(buttons,a.tr("Copy"),"clip/$token","")
+    }
+}
+
+priv fn App.render_chat(a: App) needs { Gtk } {
+    let body = a.w.conversation
+    let busy = a.agent.busy()
+    let rev = a.chat.revision
+    let ap = a.agent.approval
+    let approving = !ap.request.is_empty()
+    Gtk.empty(body)
+    Gtk.text(a.w.send,if busy { a.tr("Stop the agent") } else { a.tr("Send") })
+    Gtk.tag(a.w.send,"danger",flag(busy))
+    Gtk.tag(a.w.send,"primary",flag(!busy))
+    Gtk.enabled(a.w.review,flag(!busy))
+    Gtk.enabled(a.w.attach,flag(!busy && !a.chat.review))
+    Gtk.tag(a.w.attach,"active",flag(a.chat.menu || a.chat.picked.contains(true)))
+    Gtk.tag(a.w.review,"active",flag(a.chat.review))
+    Gtk.tip(a.w.review,a.tr(if a.chat.review { "Back to the question" } else { "See what will be sent" }))
+    Gtk.size(a.w.question_scroll,-1,if a.chat.review { std.num.clamp(Gtk.height(a.w.panel)/2,100,430) } else { 64 })
+    Gtk.visible(a.w.show_sent,flag(!a.agent.sent.is_empty() && !a.chat.review && !approving))
+    Gtk.text(a.w.show_sent,a.tr(if a.chat.show_sent { "Hide what was sent" } else { "Show what was sent" }))
+    let status = if approving { "Permission" } else if busy { "Working" }
+        else if a.agent.stage == .Failed { "Offline" } else { "Ready" }
+    Gtk.text(a.w.status,a.tr(status))
+    Gtk.tag(a.w.status,"success",flag(status == "Ready"))
+    Gtk.tag(a.w.status,"warn",flag(status != "Ready"))
+    if approving {
+        let _ = label(body,a.tr("The agent asks for permission:"),"head",true,false)
+        let _ = label(body,ap.title,"title",true,false)
+        if !ap.arguments.is_empty() { let _ = label(body,ap.arguments,"code",true,false) }
+        let controls = row(body,4,false)
+        let _ = button(controls,a.tr("Deny"),"permission/$rev/deny","danger")
+        if !ap.once.is_empty() { let _ = button(controls,a.tr("Allow once"),"permission/$rev/once","flat") }
+        if !ap.always.is_empty() { let _ = button(controls,a.tr("Always allow"),"permission/$rev/always","") }
+        return
+    }
+    if a.chat.review {
+        let _ = label(body,a.tr("See what will be sent"),"head",true,false)
+        let _ = label(body,a.tr("Edit the text below. Send with Enter. Esc returns to your question."),"dim",true,false)
+    } else if a.chat.menu {
+        let _ = label(body,a.tr("Include these commands:"),"head",true,false)
+        if a.chat.history.is_empty() {
+            let _ = label(body,a.tr("No completed commands in this pane."),"dim",true,false)
+        }
+        for j in 0..a.chat.history.len() {
+            let i = a.chat.history.len()-1-j
+            let item = a.chat.history[i]
+            let glyph = if a.chat.picked[i] { "☑" } else { "☐" }
+            let name = single_line(item.command,160)
+            let b = button(body,"$glyph  $name  ·  ${item.status}","check/$rev/$i","flat")
+            Gtk.tip(b,shown(short(item.output,512)))
+        }
+        let _ = button(body,a.tr("Done"),"attach","primary")
+    } else if a.chat.show_sent {
+        let _ = label(body,a.agent.sent,"code",true,false)
+    } else {
+        if a.chat.turns.is_empty() {
+            let _ = label(body,a.tr("Ask the agent"),"head",true,false)
+            let _ = label(body,a.tr("Ask a question or use Ctrl+Shift+E to explain an error. Review the text with Ctrl+Enter before sending."),"dim",true,false)
+        }
+        for t in 0..a.chat.turns.len() { a.render_turn(t) }
+        if busy {
+            if !a.agent.answer.is_empty() { let _ = label(body,shown(short(a.agent.answer,16000)),"",true,false) }
+            let info = if a.agent.tool.is_empty() { a.tr("The agent is thinking") } else { a.agent.tool.clone() }
+            let _ = label(body,"…  $info","dim",true,false)
+        }
+        if a.agent.truncated { let _ = label(body,a.tr("The rest of the answer is not shown: it is too long."),"warn",true,false) }
+        if !a.agent.error.is_empty() { let _ = label(body,a.tr(a.agent.error),"error",true,false) }
+        Gtk.bottom(a.w.scroll)
+    }
+    if !a.chat.error.is_empty() { let _ = label(body,a.chat.error,"error",true,false) }
+}
+
+pub fn App.chat_tick(mut a: App, now: u64) needs { Gtk, Events } {
+    if !a.cfg.agent {
+        if a.agent.stage != .Idle {
+            a.agent.cancel()
+            Events.ws_close()
+            a.agent = Agent {}
+            a.chat = Chat {}
+            Gtk.text(a.w.question,"")
+        }
+        return
+    }
+    a.agent.tick()
+    if a.chat.updating && !a.agent.busy() {
+        a.chat.updating = false
+        let last = a.chat.turns.len()-1
+        a.chat.turns[last].answer = answer_blocks(a.agent.answer)
+        if a.agent.restarted {
+            a.chat.turns[last].warning = "Connected again, in a new conversation: the agent does not remember what is above."
+        }
+        if a.agent.sent.is_empty() && input_text(a.w.question).is_empty() { Gtk.text(a.w.question,a.chat.draft) }
+        a.chat.draft = ""
+        a.chat.dirty = true
+        a.chat.changed = 0
+    }
+    if a.panel && a.chat.dirty && now >= a.chat.changed + 100 {
+        a.chat.dirty = false
+        a.chat.changed = now
+        a.chat.revision += 1
+        a.render_chat()
+    }
+}

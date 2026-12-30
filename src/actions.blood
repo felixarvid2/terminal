@@ -63,18 +63,6 @@ pub fn App.adjust_zoom(mut a: App, delta: f64) needs { Gtk } {
     a.layout = true
 }
 
-pub fn App.toggle_panel(mut a: App, show: bool) needs { Gtk } {
-    if !a.cfg.agent { return }
-    a.panel = show
-    Gtk.visible(a.w.panel,flag(show))
-    Gtk.tag(a.w.agent,"active",flag(show))
-    if show {
-        Gtk.text(a.w.status,a.tr("Ready"))
-        Gtk.focus(a.w.question)
-    } else { Gtk.focus(a.w.canvas) }
-    a.full = true
-}
-
 pub fn App.command(mut a: App, what: str)
     needs { Gtk, Linux, Events, std.sys.Env, std.sys.Fs, std.sys.Random } {
     let i = a.index()
@@ -136,6 +124,7 @@ pub fn App.command(mut a: App, what: str)
         },
         "clear-banner" => { a.panes[i].marks.offered = false; a.notify("") },
         "buttons" => Gtk.focus(a.w.add),
+        "new-conversation" | "explain" | "explain-screen" | "attach" | "show-sent" | "review" | "send" => a.chat_action(what),
         "agent" => a.toggle_panel(!a.panel),
         "search" | "close-search" => {
             a.search = what == "search"
@@ -144,7 +133,9 @@ pub fn App.command(mut a: App, what: str)
             else { Gtk.focus(a.w.canvas); a.panes[i].matches.clear(); a.full = true }
         },
         _ => {
-            if what.starts_with("tab-index/") {
+            if what.starts_with("check/") || what.starts_with("insert/") || what.starts_with("clip/") || what.starts_with("permission/") {
+                a.chat_action(what)
+            } else if what.starts_with("tab-index/") {
                 a.select_tab(std.num.parse_u64(what[10..what.len()]) ?? num)
             } else if what.starts_with("tab-close/") {
                 let idx = std.num.parse_u64(what[10..what.len()]) ?? num
@@ -167,6 +158,18 @@ priv fn key(mut a: App, ev: Event, text: str)
     let i = a.index()
     let cmd = lookup_key(a.cfg.keys,pressed)
     if ev.kind == 12 {
+        if ev.widget == a.w.question && a.panel {
+            if name == "enter" {
+                if !a.agent.busy() { a.chat_action(if (ev.mods & 4) != 0 && !a.chat.review { "review" } else { "send" }) }
+                return
+            }
+            if name == "escape" {
+                if a.chat.review { a.chat_action("review") }
+                else if a.chat.menu { a.chat_action("attach") }
+                else { a.toggle_panel(false) }
+                return
+            }
+        }
         if name == "escape" && ev.d == 1 {
             if a.search { a.command("close-search") }
             else if a.panel { a.toggle_panel(false) }
@@ -186,6 +189,11 @@ priv fn key(mut a: App, ev: Event, text: str)
 pub fn dispatch(mut a: App, ev: Event, text: str)
     needs { Gtk, Linux, Events, std.sys.Env, std.sys.Fs, std.sys.Random } {
     match ev.kind {
+        1 | 2 | 3 => {
+            a.agent.event(ev,text)
+            a.chat.dirty = true
+            if !a.panel && !a.agent.approval.request.is_empty() { a.agent.decide("deny") }
+        },
         10 => a.command("close-window"),
         11 => a.command(text),
         12 | 13 => key(mut a,ev,text),

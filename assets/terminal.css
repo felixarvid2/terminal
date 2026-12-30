@@ -31,7 +31,7 @@ button.primary:hover { background: mix(@ink, @accent, .75); }
 button.danger, button.danger label { color: @red; }
 button.agent label { font-size: 17pt; color: @violet; }
 button.agent { padding: 0 7px; }
-button.dot { min-height: 14px; min-width: 14px; padding: 0; border-radius: 100%; margin: 0 3px; }
+button.dot { min-height: 16px; min-width: 16px; padding: 0; border-radius: 100%; margin: 0 3px; }
 button.min { background: @yellow; }
 button.max { background: @green; }
 button.exit { background: @red; }

@@ -325,3 +325,8 @@ void ait_open_uri(GtkWindow *parent, BUF(uri)) {
     STRING(uri);
     gtk_show_uri_on_window(parent, uri_s, GDK_CURRENT_TIME, NULL);
 }
+
+void ait_markup(GtkLabel *label, BUF(markup)) {
+    STRING(markup);
+    gtk_label_set_markup(label, markup_s);
+}

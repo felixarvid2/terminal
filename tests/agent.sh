@@ -1,9 +1,9 @@
 #!/bin/bash
 # The program against a pretend `goose serve`: the connection, the secret, and
 # that passwords are gone from what is sent. Needs python3 with websockets.
-#   tests/agent.sh target/debug/ai-terminal
+#   tests/agent.sh build/ai-terminal-blood
 set -euo pipefail
-bin=$(realpath "${1:-target/debug/ai-terminal}")
+bin=$(realpath "${1:-build/ai-terminal-blood}")
 here=$(dirname "$(realpath "$0")")
 dir=$(mktemp -d)
 port=${PORT:-3299}

@@ -1,0 +1,130 @@
+namespace ait
+
+pub struct Block {
+    pub text: str,
+    pub style: str = "",
+    pub insert: bool = false,
+    pub caution: str = "",
+}
+
+/// A command is an explicitly marked, complete, one-line shell example.
+/// Preserve controls visibly for copying. Never strip one to make it runnable.
+priv fn code_block(language: str, source: str, complete: bool) -> Block {
+    let code = source.trim_matches("\n")
+    let shell = match language {
+        "sh" | "shell" | "bash" | "zsh" | "fish" | "console" | "shell-session" | "terminal" => true,
+        _ => false,
+    }
+    if (shell || language.is_empty()) && code.starts_with("$ ") {
+        let commands: Vec<str> = []
+        for line in code.lines() {
+            if line.starts_with("$ ") || (language == "console" && line.starts_with("# ")) {
+                commands.push(line[2..line.len()].clone())
+            }
+        }
+        code = std.text.join(commands,"\n")
+        shell = true
+    }
+    let insert = complete && shell && !code.trim().is_empty() && code.len() <= 4096 && code == clean(code,false)
+    Block { text: shown(code), style: "code", insert, caution: if insert { warning(code) } else { "" } }
+}
+
+pub fn answer_blocks(text: str) -> Vec<Block> {
+    let blocks: Vec<Block> = []
+    let fence = ""
+    let lang = ""
+    let part = ""
+    for line in text.lines() {
+        let s = line.trim()
+        if !fence.is_empty() {
+            if s == fence {
+                blocks.push(code_block(lang,part,true))
+                fence = ""
+                part = ""
+            } else {
+                part.push(line)
+                part.push("\n")
+            }
+            continue
+        }
+        let start = s.starts_with("```") || s.starts_with("~~~")
+        let title = s.starts_with("# ") || s.starts_with("## ") || s.starts_with("### ")
+        let list = s.starts_with("- ") || s.starts_with("* ")
+        if s.is_empty() || start || title || list {
+            if !part.is_empty() { blocks.push(Block { text: shown(part) }); part = "" }
+            if blocks.len() >= 160 { blocks.push(Block { text: "…", style: "dim" }); return blocks }
+            if start {
+                fence = s[0..3].clone()
+                lang = s[3..s.len()].trim()
+            } else if title {
+                blocks.push(Block { text: shown(s.trim_matches("#").trim()), style: "head" })
+            } else if list { part = "•  ${s[2..s.len()]}" }
+        } else {
+            if !part.is_empty() { part.push(" ") }
+            part.push(s)
+        }
+    }
+    if !fence.is_empty() { blocks.push(code_block(lang,part,false)) }
+    else if !part.is_empty() { blocks.push(Block { text: shown(part) }) }
+    blocks
+}
+
+priv fn escape_markup(s: str) -> str {
+    s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;")
+}
+
+/// Generate only these three Pango element names. No agent-supplied markup,
+/// URLs or GTK actions can be interpreted by the label.
+pub fn emphasis(s: str) -> str {
+    let out = ""
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != 96 && s.byte(i) != 42 { i += 1; continue }
+        let token = if s.byte(i) == 96 { "`" } else if s[i..s.len()].starts_with("**") { "**" } else { "*" }
+        let j = i + token.len()
+        let .Some(n) = (try s[j..s.len()].find(token)).ok() else { i = j; continue }
+        let tag = match token { "`" => "tt", "**" => "b", _ => "i" }
+        out.push(escape_markup(s[start..i].clone()))
+        out.push("<$tag>${escape_markup(s[j..j+n].clone())}</$tag>")
+        i = j + n + token.len()
+        start = i
+    }
+    out.push(escape_markup(s[start..s.len()].clone()))
+    out
+}
+
+pub fn warning(code: str) -> str {
+    let patterns = [
+        (r"\b(mkfs\S*|wipefs|sfdisk|fdisk|parted|cfdisk|gdisk|sgdisk|blkdiscard|shred|mkswap)\b|\bdd\b.*\bof=|>\s*/dev/(sd|nvme|vd|mmcblk|mapper)", "Writes directly to a disk"),
+        (r"\b(curl|wget)\b.*\|.*\b(ba|z|da|fi)?sh\b|\b(eval|bash|sh)\b.*\b(curl|wget)\b", "Runs code straight from the network"),
+        (r"\b(rm|rmdir|unlink|truncate)(\s|$)|\bfind\b.*\s-delete\b|\bbtrfs\s+subvolume\s+delete\b", "Deletes files"),
+        (r"\bgit\s+(reset\s+--hard|clean\s+-\S*f|checkout\s+(--\s|\.)|restore\s|branch\s+-D|stash\s+(drop|clear))", "Throws away changes that git has not saved"),
+        (r"\bgit\s+push\b.*(\s-f\b|--force)", "Overwrites the history on the server"),
+        (r"\b(chmod|chown|chgrp)\s+(-\S*R|--recursive)", "Changes permissions on many files"),
+        (r"\b(lpkg|apt|apt-get|dnf|pacman|flatpak)\s+(remove|purge|autoremove|uninstall|erase|-R)", "Removes programs"),
+        (r"\b(reboot|poweroff|shutdown|halt|kexec)\b", "Restarts or shuts down the computer"),
+        (r"\bsystemctl\b.*\s(stop|disable|mask|restart|isolate)\s", "Affects a service that may be in use"),
+        (r"\b(sudo|doas|pkexec|run0|su)\b", "Runs as root"),
+    ]
+    for rule in patterns {
+        let (pattern, note) = rule
+        let r = regex.Matcher.compile(pattern,regex.CompileOptions { budget: .Runtime }) catch {
+            regex.Refused { .. } => { return "Check the command before running it." }
+        }
+        if r.find_bytes_at(code,0).is_some() { return note.clone() }
+    }
+    ""
+}
+
+test "only finished one-line shell blocks can be inserted" {
+    let parts = answer_blocks("**Hi**\n\n```sh\n$ ls\nfiles\n```\n~~~bash\necho a\necho b\n~~~\n```sh\npwd")
+    assert parts.len() == 4 && parts[1].insert && parts[1].text == "ls"
+    assert !parts[2].insert && !parts[3].insert
+    assert !code_block("sh","echo a\u{202e}",true).insert
+    assert !code_block("py","print(1)",true).insert
+    assert emphasis("**x** & `<a>` *fel*") == "<b>x</b> &amp; <tt>&lt;a&gt;</tt> <i>fel</i>"
+    assert warning("ls -la") == ""
+    assert warning("sudo rm -rf tmp") == "Deletes files"
+    assert warning("git reset --hard") == "Throws away changes that git has not saved"
+}
