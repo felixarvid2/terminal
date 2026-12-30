@@ -8,10 +8,10 @@ En Linuxterminal för Wayland och X11, skriven i [Blood](https://blood-lang.org/
 
 ## Installera
 
-Hämta paketet för din dator från [Blood 0.1.0](https://github.com/felixarvid2/terminal/releases/tag/blood-v0.1.0). I Debian 13 och Ubuntu 24.04 använder en vanlig x86-64-dator `amd64` och en 64-bitars ARM-dator `arm64`. Öppna en terminal i katalogen där du sparade filen och kör
+Hämta paketet för din dator från [Blood 0.1.1](https://github.com/felixarvid2/terminal/releases/tag/blood-v0.1.1). I Debian 13 och Ubuntu 24.04 använder en vanlig x86-64-dator `amd64` och en 64-bitars ARM-dator `arm64`. Öppna en terminal i katalogen där du sparade filen och kör
 
 ```sh
-sudo apt install "./ai-terminal-blood_0.1.0_$(dpkg --print-architecture).deb"
+sudo apt install "./ai-terminal-blood_0.1.1_$(dpkg --print-architecture).deb"
 ai-terminal-blood
 ```
 

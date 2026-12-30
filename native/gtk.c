@@ -169,11 +169,30 @@ uint64_t ait_window(BUF(fontdir)) {
     return HANDLE(w);
 }
 
+// The accessible text mirrors a grid sized by the window. Measuring that
+// text for layout would feed full-width TUI output back into PTY resizes.
+typedef struct { GtkTextView parent; } AitCanvas;
+typedef struct { GtkTextViewClass parent; } AitCanvasClass;
+G_DEFINE_TYPE(AitCanvas, ait_canvas, GTK_TYPE_TEXT_VIEW)
+
+static void canvas_preferred_size(GtkWidget *widget, gint *minimum, gint *natural) {
+    // The explicit size request in window.blood sets the minimum instead.
+    *minimum = *natural = 0;
+}
+
+static void ait_canvas_class_init(AitCanvasClass *klass) {
+    GtkWidgetClass *widget = GTK_WIDGET_CLASS(klass);
+    widget->get_preferred_width = canvas_preferred_size;
+    widget->get_preferred_height = canvas_preferred_size;
+}
+
+static void ait_canvas_init(AitCanvas *self) {}
+
 extern gboolean ait_paint(GtkWidget *, cairo_t *, gpointer);
 uint64_t ait_canvas(void) {
     // A read-only GtkTextView supplies a complete AtkText interface to
     // assistive technology. The terminal still paints the whole grid.
-    canvas = gtk_text_view_new();
+    canvas = g_object_new(ait_canvas_get_type(), NULL);
     GtkTextView *view = GTK_TEXT_VIEW(canvas);
     gtk_text_view_set_editable(view, FALSE);
     gtk_text_view_set_cursor_visible(view, FALSE);

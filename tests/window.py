@@ -424,6 +424,57 @@ printf '\033_Ga=a,i=1,r=1,z=100,s=3\033\\'
 read -r line; seq 100; read -r line"""
 
 
+def test_tui(home):
+    # Like Claude Code's startup dialog, redraw a full-width border after
+    # every resize. The accessible text used to enlarge the window in a loop.
+    script = home / "tui.py"
+    script.write_text(r"""import os, select, tty
+from pathlib import Path
+tty.setraw(0)
+assert os.read(0, 1) == b"a"
+last = None
+while True:
+    size = os.get_terminal_size()
+    if size != last:
+        assert size.columns < 350, "runaway resize"
+        last = size
+        frame = "\033[H\033[2J\033[48;2;0;255;0m" + "─" * size.columns + "\033[0m"
+        os.write(1, frame.encode())
+        with open("tui-sizes", "a") as out:
+            print(size.columns, size.lines, file=out)
+    if select.select([0], [], [], .05)[0]:
+        Path("tui-input").write_bytes(os.read(0, 1))
+        break
+""")
+    with new_window(home, "-e", sys.executable, script) as app:
+        win = focus()
+        sizes = home / "tui-sizes"
+
+        def geometry():
+            info = dict(line.split("=", 1) for line in x("getwindowgeometry", "--shell", win).splitlines())
+            return int(info["WIDTH"]), int(info["HEIGHT"])
+
+        def check_frame(expected):
+            wait(lambda: pixel_count(screen_bytes(), b"\x00\xff\x00") > expected[0] * 5)
+            time.sleep(.4)
+            assert geometry() == expected, (expected, geometry())
+
+        initial = geometry()
+        key("a")
+        wait(lambda: sizes.exists() and sizes.read_text())
+        check_frame(initial)
+        small = (700, 410)
+        x("windowsize", win, *small)
+        wait(lambda: len(sizes.read_text().splitlines()) >= 2)
+        check_frame(small)
+        widths = [int(line.split()[0]) for line in sizes.read_text().splitlines()]
+        assert widths[-1] < widths[0], widths
+        key("b")
+        assert app.wait(timeout=4) == 0
+        assert (home / "tui-input").read_bytes() == b"b"
+    print("full-width TUI redraw, stable window, manual resize and input: ok")
+
+
 def test_protocol(home):
     # Collect the bytes received by an application, not just what's visible.
     script = home / "protocol.py"
@@ -1011,7 +1062,7 @@ def main():
             os.environ["AIT_RENDER_INFO"] = "1"
         if os.environ.get("TEST_CASE") == "screenshot":
             return screenshot(home)
-        for case in (test_keyboard, test_protocol, test_scroll, test_shells, test_drag, test_clipboard, test_agent, test_reconnect, test_sets, test_reopen, test_close, test_crash, test_pressure, test_settings, test_renderer, test_images, test_hints, test_ssh, test_transfer):
+        for case in (test_keyboard, test_tui, test_protocol, test_scroll, test_shells, test_drag, test_clipboard, test_agent, test_reconnect, test_sets, test_reopen, test_close, test_crash, test_pressure, test_settings, test_renderer, test_images, test_hints, test_ssh, test_transfer):
             if any(s in case.__name__ for s in os.environ.get("TEST_CASE", "").split(",")):
                 case(home)
 
