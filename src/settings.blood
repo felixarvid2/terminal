@@ -1,0 +1,122 @@
+namespace ait
+
+priv fn bool_text(v: bool) -> str { if v { "true" } else { "false" } }
+
+priv fn Sheet.toggle(mut s: Sheet, words: Map<str,str>, key: str, caption: str, state: bool) {
+    let detail = translate(words,if state { "On" } else { "Off" })
+    s.add(translate(words,caption),"toggle/$key/${bool_text(!state)}",detail)
+}
+
+pub fn App.settings(mut a: App) needs { Gtk } {
+    let c = a.cfg
+    let s = Sheet { kind: "settings", title: a.tr("Settings"), search: true }
+    let next = match c.theme { "dark" => "light", "light" => "system", _ => "dark" }
+    let theme = match c.theme { "dark" => a.tr("Dark"), "light" => a.tr("Light"), "system" => a.tr("System"), _ => c.theme.clone() }
+    s.add(a.tr("Theme"),"cycle/colors.theme/$next",theme)
+    s.add(a.tr("Font"),"edit/font.family",c.family)
+    s.add(a.tr("Size of the text"),"edit/font.size","${c.size}")
+    s.add(a.tr("Line height"),"edit/font.line_height","${c.line_height}")
+    s.toggle(a.words,"font.ligatures","Ligatures",c.ligatures)
+    s.add(a.tr("Cover of the background"),"edit/window.opacity","${c.opacity}")
+    s.add(a.tr("Minimum contrast"),"edit/terminal.minimum_contrast","${c.contrast}")
+    let cursor = match c.cursor { "block" => "beam", "beam" => "underline", _ => "block" }
+    s.add(a.tr("Cursor"),"cycle/terminal.cursor/$cursor",c.cursor)
+    s.toggle(a.words,"terminal.cursor_blink","Blinking cursor",c.blink)
+    s.toggle(a.words,"terminal.copy_on_select","Copy what is marked at once",c.copy)
+    s.toggle(a.words,"terminal.clipboard_write","Let programs write to the clipboard",c.clipboard)
+    s.toggle(a.words,"terminal.confirm_close","Ask before a running program is closed",c.confirm)
+    let keep = match c.keep { "ask" => "always", "always" => "never", _ => "ask" }
+    s.add(a.tr("Keep programs running"),"cycle/terminal.keep/$keep",c.keep)
+    s.toggle(a.words,"terminal.shell_integration","Shell integration",c.integrate)
+    s.toggle(a.words,"terminal.ssh_integration","See commands on servers over SSH too",c.ssh)
+    s.toggle(a.words,"terminal.command_on_top","Show the command on top of long output",c.sticky)
+    s.add(a.tr("Scrollback lines"),"edit/terminal.scrollback","${c.scrollback}")
+    s.add(a.tr("Tell when a command is done, after"),"edit/terminal.notify_after","${c.notify_after}")
+    s.toggle(a.words,"window.hide_mouse","Hide pointer when typing",c.hide_mouse)
+    s.toggle(a.words,"window.restore_tabs","Begin with the tabs from the last time",c.restore)
+    s.toggle(a.words,"agent.enabled","Use the agent",c.agent)
+    s.toggle(a.words,"agent.offer_help","Offer help when a command fails",c.offer)
+    s.toggle(a.words,"agent.review","Show all that will be sent first",c.review)
+    s.add(a.tr("Panel width"),"edit/agent.panel_width","${c.panel_width}")
+    s.add(a.tr("Open config.toml"),"settings-file","↗")
+    a.show_sheet(s)
+}
+
+priv fn checked_value(path: str, value: str) -> str fails { Problem } {
+    let input = value.trim()
+    if input.is_empty() || input != clean(input,false) || input.len() > 200 { fail Problem { message: "Invalid setting" } }
+    let v = input.replace(",",".")
+    if path == "font.family" { return toml.format_toml_string(input) }
+    if path == "terminal.scrollback" || path == "terminal.notify_after" || path == "agent.panel_width" {
+        let n = std.num.parse_u64(v) ?? 1000001
+        let min: u64 = if path == "agent.panel_width" { 260 } else { 0 }
+        let max: u64 = if path == "terminal.notify_after" { 86400 } else if path == "agent.panel_width" { 1000 } else { 1000000 }
+        if n < min || n > max { fail Problem { message: "Expected $min … $max" } }
+        return "$n"
+    }
+    let x = std.num.parse_f64(v) ?? -1.0
+    let (lo,hi): (f64,f64) = match path {
+        "font.size" => (5.0,96.0),
+        "font.line_height" => (0.8,3.0),
+        "window.opacity" => (0.1,1.0),
+        "terminal.minimum_contrast" => (1.0,21.0),
+        _ => { fail Problem { message: "Unknown setting" } },
+    }
+    if !std.f64.is_finite(x) || x < lo || x > hi { fail Problem { message: "Expected $lo … $hi" } }
+    "$x"
+}
+
+pub fn App.change_setting(mut a: App, path: str, raw: str)
+    needs { Gtk, Linux, std.sys.Fs } fails { Problem } {
+    let file = "${a.dir}/config.toml"
+    // Read the file again before changing a single value so an editor's
+    // intervening changes and comments are preserved.
+    let old = if std.sys.Fs.exists(file) ?? true {
+        let .Some(s) = (try std.sys.Fs.read_text(file)).ok() else { fail Problem { message: "Cannot read $file" } }
+        s
+    } else { "" }
+    let .Some(updated) = (try toml.set_value(old,path,raw)).ok() else { fail Problem { message: "Cannot update $path in config.toml" } }
+    let .Some(doc) = (try toml.parse(updated)).ok() else { fail Problem { message: "Invalid config.toml" } }
+    let cfg = parse_config(doc,a.dir,a.system_dark)?
+    if Linux.save(file,updated) != 1 { fail Problem { message: "Cannot save $file" } }
+    a.config_text = updated
+    a.cfg = cfg
+    if path == "font.size" { a.zoom = 0.0 }
+    a.configure()
+}
+
+pub fn App.setting_action(mut a: App, action: str, value: str, label: str)
+    needs { Linux, Gtk, Events, std.sys.Fs } fails { Problem } {
+    if action == "settings-file" {
+        let file = "${a.dir}/config.toml"
+        if !(std.sys.Fs.exists(file) ?? true) {
+            let example = std.sys.Fs.read_text("${a.data}/config.toml") ?? "# ai-terminal-blood\n"
+            if Linux.save(file,example) == 0 { fail Problem { message: "Cannot save $file" } }
+        }
+        if !execute(["xdg-open",file.clone()],false) { a.notify(file) }
+        return
+    }
+    let parts = action.split("/")
+    if parts.len() < 2 { return }
+    let path = parts[1].clone()
+    if parts[0] == "edit" { a.edit("setting/$path",label,value); return }
+    let raw = match parts[0] {
+        "toggle" => parts.get_cloned(2) ?? "false",
+        "cycle" => toml.format_toml_string(parts.get_cloned(2) ?? ""),
+        "setting" => checked_value(path,value)?,
+        _ => { return },
+    }
+    a.change_setting(path,raw)?
+    a.settings()
+}
+
+test "edit exactly one setting with comments, and constrain typed values" {
+    let src = "# example\n[font]\nsize = 10.5  # points\n\n[keys]\n'f5'='search'\n"
+    let new = toml.set_value(src,"font.size",checked_value("font.size","13,5")?)?
+    assert new.contains("13.5  # points") && new.contains("'f5'='search'")
+    let full = toml.set_value(new,"agent.review","true")?
+    assert section(toml.parse(full)?,"agent").get_bool("review") == .Some(true)
+    assert (try checked_value("font.size","nan")).is_err()
+    assert (try checked_value("font.size","10\n[agent]")).is_err()
+    assert (try checked_value("agent.panel_width","20000")).is_err()
+}

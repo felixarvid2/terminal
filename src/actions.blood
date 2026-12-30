@@ -152,6 +152,10 @@ pub fn App.command(mut a: App, what: str)
             let name = a.tab_title(tab)
             a.edit("rename-tab","Rename the tab",name)
         },
+        "settings" => a.settings(),
+        "settings-file" => {
+            a.setting_action(what,"","") catch { Problem { message } => { a.notify(a.tr(message)) } }
+        },
         "buttons" => Gtk.focus(a.w.add),
         "new-conversation" | "explain" | "explain-screen" | "attach" | "show-sent" | "review" | "send" => a.chat_action(what),
         "agent" => a.toggle_panel(!a.panel),

@@ -89,8 +89,9 @@ pub fn App.show_sheet(mut a: App, s: Sheet) needs { Gtk } {
     a.sheet_rev += 1
     let rev = a.sheet_rev
     let width = std.num.clamp(Gtk.width(a.w.win)-40,220,570)
-    let height = std.num.clamp(Gtk.height(a.w.win)-96,120,
-        if s.edit { 183 } else if s.search { 466 } else { 326 })
+    let ideal = if s.edit { 180 } else if s.search { std.num.clamp(126 + 36*s.choices.len().to_i32(),180,466) }
+        else if s.kind == "close" || s.kind == "replace-set" { 235 } else { 326 }
+    let height = std.num.clamp(Gtk.height(a.w.win)-96,120,ideal)
     Gtk.size(a.w.sheet,width,height)
     Gtk.text(a.w.sheet_title,s.title)
     Gtk.visible(a.w.filter,flag(s.search || s.edit))
@@ -211,10 +212,24 @@ pub fn App.accept(mut a: App, action: str)
     let targets = a.sheet.targets.clone()
     let target = targets.get_cloned(0) ?? 0
     let value = if a.sheet.edit { input_text(a.w.filter) } else { std.mem.take(mut a.sheet.value) }
+    let detail = ""
+    let caption = ""
+    if kind == "settings" {
+        for item in a.sheet.choices {
+            if item.action == action { detail = item.detail.clone(); caption = item.name.clone(); break }
+        }
+    }
     a.dismiss()
     if action == "dismiss" || a.tabs.is_empty() { return }
     if target != 0 && a.find(target) == a.panes.len() { return }
+    if kind.starts_with("setting/") {
+        a.setting_action(kind,value,"") catch { Problem { message } => { a.notify(a.tr(message)) } }
+        return
+    }
     match kind {
+        "settings" => {
+            a.setting_action(action,detail,caption) catch { Problem { message } => { a.notify(a.tr(message)) } }
+        },
         "close" => { let _ = a.close_ids(targets,action == "detach") },
         "save-set" | "replace-set" => {
             a.save_set(value.trim(),kind == "replace-set") catch { Problem { message } => { a.notify(a.tr(message)) } }

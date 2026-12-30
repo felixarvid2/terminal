@@ -219,6 +219,51 @@ def test_close(home):
     print("close confirmation, leave running and end from CLI: ok")
 
 
+def test_settings(home):
+    import tomllib
+    config_dir = home / "config/ai-terminal-blood"
+    file = config_dir / "config.toml"
+    file.write_text("# keep me\n[font]\nsize = 10.5  # points\n\n[keys]\n'f5'='rename-tab'\n")
+    with new_window(home) as app:
+        win = focus()
+        key("ctrl+comma")
+        capture("settings")
+        type_text("colors.theme")
+        key("Return")
+        wait(lambda: tomllib.loads(file.read_text()).get("colors", {}).get("theme") == "light")
+        capture("light")
+        type_text("font.size")
+        key("Return")
+        type_text("12.5")
+        key("Return")
+        wait(lambda: tomllib.loads(file.read_text())["font"]["size"] == 12.5)
+        type_text("window.restore_tabs")
+        key("Return")
+        wait(lambda: tomllib.loads(file.read_text()).get("window", {}).get("restore_tabs"))
+        key("Escape", "F5")
+        type_text("Restored")
+        key("Return")
+        assert "Restored" in x("getwindowname", win)
+        key("ctrl+shift+d")
+        type_text("echo DONTSTORE")
+        key("Return")
+        time.sleep(0.25)
+        key("ctrl+shift+q")
+        assert app.wait(timeout=5) == 0
+    assert "# keep me" in file.read_text() and "# points" in file.read_text()
+    assert file.stat().st_mode & 0o777 == 0o600
+    layout = home / "state/ai-terminal-blood/tabs.toml"
+    assert "beside" in layout.read_text() and "DONTSTORE" not in layout.read_text()
+    with process([BIN], home / "restore.log") as app:
+        win = focus()
+        assert "Restored" in x("getwindowname", win)
+        capture("restored")
+        key("ctrl+shift+q")
+        assert app.wait(timeout=5) == 0
+    file.unlink()
+    print("live settings, shortcut override, comments, automatic restore without commands: ok")
+
+
 def test_agent(home):
     log = home / "agent.log"
     state = home / "state.json"
@@ -281,7 +326,7 @@ def main():
                           LANG="C.UTF-8", LC_MESSAGES=os.environ.get("TEST_LANGUAGE", "C.UTF-8"),
                           GDK_BACKEND="x11")
         (home / ".bashrc").write_text('PS1="felix@lfs:~\\\\$ "\n')
-        for case in (test_keyboard, test_agent, test_sets, test_close):
+        for case in (test_keyboard, test_agent, test_sets, test_close, test_settings):
             if os.environ.get("TEST_CASE","") in case.__name__:
                 case(home)
 
