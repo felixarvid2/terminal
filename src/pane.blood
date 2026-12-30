@@ -74,10 +74,14 @@ pub fn Pane.close(mut p: Pane, detach: bool) needs { Events, Linux } {
 
 pub fn Pane.flush(mut p: Pane) needs { Events, Linux } {
     if p.fd < 0 { return }
-    if p.pending_size.len() != 0 && Linux.send(p.fd, RESIZE, p.pending_size.view_of()) != 0 {
+    // Respect the socket's write threshold for ordinary data. The remaining
+    // capacity lets an explicit END or DETACH overtake input still queued
+    // in the window, even while the child is not reading from its PTY.
+    if p.pending_size.len() != 0 && (Linux.poll(-1,p.fd,-1,8,0) & 8) != 0 &&
+       Linux.send(p.fd, RESIZE, p.pending_size.view_of()) != 0 {
         p.pending_size.clear()
     }
-    while p.pending.len() > 0 {
+    while p.pending.len() > 0 && (Linux.poll(-1,p.fd,-1,8,0) & 8) != 0 {
         let n = std.num.min(p.pending.len(), PACKET)
         if Linux.send(p.fd, INPUT, p.pending.view_of()[0..n]) != 1 { break }
         p.pending.consume(n)
@@ -204,6 +208,8 @@ priv fn Pane.feed(mut p: Pane, bytes: [u8], replay: bool, clipboard: bool) needs
 }
 
 pub fn Pane.poll(mut p: Pane, mut buf: Vec<u8>, clipboard: bool) needs { Events, Linux, Gtk } {
+    // Another input event may already have armed a fresh write watch.
+    Events.unwatch(p.watch)
     p.watch = 0
     if p.fd < 0 { return }
     let count: u64 = 0
@@ -214,6 +220,8 @@ pub fn Pane.poll(mut p: Pane, mut buf: Vec<u8>, clipboard: bool) needs { Events,
             if n > 0 && buf[0] == ERROR {
                 p.error = std.text.from_utf8_lossy(buf.view_of()[1..n.to_u64()])
             } else if p.error.is_empty() { p.done = true }
+            Events.unwatch(p.watch)
+            p.watch = 0
             Linux.close(p.fd)
             p.fd = -1
             return

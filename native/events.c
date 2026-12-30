@@ -47,6 +47,8 @@ void ait_payload(char *dst, size_t n) {
 }
 
 static gboolean ready(gint fd, GIOCondition condition, gpointer id) {
+    // A one-shot descriptor watch must survive a full event queue.
+    if (queue.length >= 8192 || queued > 33554432) return G_SOURCE_CONTINUE;
     emit((Event){ .widget = HANDLE(id), .kind = 6, .a = fd, .b = condition }, NULL);
     return G_SOURCE_REMOVE;
 }

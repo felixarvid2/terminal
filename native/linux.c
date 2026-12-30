@@ -154,8 +154,10 @@ int32_t ait_recv(int32_t fd, char *data, size_t size) {
 }
 
 int32_t ait_poll(int32_t master, int32_t peer, int32_t server, int32_t flags, int32_t ms) {
+    // poll() reports HUP even with an empty event mask. Ignore the PTY
+    // while a final output packet waits for space on the window socket.
     struct pollfd fds[] = {
-        { master, (short)((flags & 1 ? POLLIN : 0) | (flags & 2 ? POLLOUT : 0)), 0 },
+        { flags & 3 ? master : -1, (short)((flags & 1 ? POLLIN : 0) | (flags & 2 ? POLLOUT : 0)), 0 },
         { peer, (short)((flags & 4 ? POLLIN : 0) | (flags & 8 ? POLLOUT : 0)), 0 },
         { server, POLLIN, 0 }
     };

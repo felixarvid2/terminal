@@ -220,6 +220,49 @@ def test_close(home):
     print("close confirmation, leave running and end from CLI: ok")
 
 
+def test_pressure(home):
+    # The first program pauses halfway through reading and must get exactly
+    # what was pasted. The second stops reading entirely. End must still work
+    # and must never accidentally leave the process running in the background.
+    text = "0123456789abcdef" * 65536
+    (home / "input.py").write_text("""
+import os, sys, time, tty
+from pathlib import Path
+tty.setraw(0)
+Path("input.pid").write_text(str(os.getpid()))
+seen = bytearray(os.read(0, 16))
+Path("input.started").touch()
+time.sleep(.45 if sys.argv[1] == "drain" else 60)
+while len(seen) < 1048576:
+    part = os.read(0, 65536)
+    assert part
+    seen.extend(part)
+Path("input.result").write_bytes(seen)
+""")
+    for mode in ("drain", "stop"):
+        with new_window(home, "-e", sys.executable, "input.py", mode) as app:
+            focus()
+            pid = home / "input.pid"
+            wait(lambda: pid.exists() and pid.stat().st_size)
+            child = Path("/proc") / pid.read_text()
+            assert child.is_dir()
+            clipboard(text)
+            key("ctrl+shift+v")
+            started = home / "input.started"
+            wait(started.exists)
+            if mode == "stop":
+                time.sleep(.2)
+                key("ctrl+shift+q", "Tab", "Return")
+            assert app.wait(timeout=8) == 0
+            wait(lambda: not child.exists())
+            assert not run(BIN, "--list")
+            if mode == "drain":
+                assert (home / "input.result").read_text() == text
+            started.unlink()
+            pid.unlink()
+    print("1 MiB paste with PTY backpressure and explicit end while blocked: ok")
+
+
 def test_settings(home):
     import tomllib
     config_dir = home / "config/ai-terminal-blood"
@@ -808,7 +851,7 @@ def main():
         (home / ".bashrc").write_text('PS1="felix@lfs:~\\\\$ "\n')
         if os.environ.get("TEST_CASE") == "screenshot":
             return screenshot(home)
-        for case in (test_keyboard, test_protocol, test_scroll, test_shells, test_drag, test_clipboard, test_agent, test_reconnect, test_sets, test_close, test_settings, test_images, test_hints, test_ssh, test_transfer):
+        for case in (test_keyboard, test_protocol, test_scroll, test_shells, test_drag, test_clipboard, test_agent, test_reconnect, test_sets, test_close, test_pressure, test_settings, test_images, test_hints, test_ssh, test_transfer):
             if any(s in case.__name__ for s in os.environ.get("TEST_CASE", "").split(",")):
                 case(home)
 
