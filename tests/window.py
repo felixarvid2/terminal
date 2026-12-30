@@ -362,6 +362,53 @@ def test_hints(home):
     print("path hints and pager over an anonymous file descriptor: ok")
 
 
+def test_ssh(home):
+    binary = home / "bin"
+    binary.mkdir(exist_ok=True)
+    run("cc", "-o", binary / "ssh", HERE / "ssh.c")
+    server = home / "server"
+    server.mkdir(exist_ok=True)
+    (server / ".hushlogin").touch()
+    (server / ".bash_profile").write_text("PS1='remote> '\n")
+    calls = home / "calls"
+    env = dict(os.environ, PATH=f"{binary}:{os.environ['PATH']}", CALLS=str(calls), OUT=str(home / "out"))
+    config = home / "config/ai-terminal-blood/config.toml"
+    config.write_text("[terminal]\nssh_integration = true\n")
+    with process([BIN, "--working-directory", home], home / "remote.log", env=env) as app:
+        win = focus()
+        type_text("ssh -p 22 me@web1")
+        key("Return")
+        time.sleep(0.65)
+        capture("ssh")
+        wait(lambda: calls.exists() and "-t -p 22 -- me@web1 dir=" in calls.read_text())
+        type_text('cd /usr; echo ~ > "$OUT"')
+        key("Return")
+        wait(lambda: (home / "out").exists() and (home / "out").read_text().strip() == str(server))
+        type_text("echo remote-marker")
+        key("Return")
+        time.sleep(0.3)
+        key("ctrl+shift+alt+c")
+        assert run("xclip", "-o", "-selection", "clipboard") == "remote-marker"
+        wait(lambda: "me@web1" in x("getwindowname", win))
+        palette("server-tab")
+        wait(lambda: calls.read_text().count("-t -p 22 -- me@web1 dir=\n") == 2)
+        time.sleep(0.65)
+        type_text('echo "$PWD" > "$OUT"')
+        key("Return")
+        wait(lambda: (home / "out").read_text().strip() == "/usr")
+        capture("ssh-two")
+        type_text("exit")
+        key("Return")
+        time.sleep(0.35)
+        type_text("exit")
+        key("Return")
+        time.sleep(0.35)
+        key("ctrl+shift+q")
+        assert app.wait(timeout=5) == 0
+    config.unlink()
+    print("interactive SSH prompt integration, copied output and same server tab: ok")
+
+
 def test_agent(home):
     log = home / "agent.log"
     state = home / "state.json"
@@ -424,7 +471,7 @@ def main():
                           LANG="C.UTF-8", LC_MESSAGES=os.environ.get("TEST_LANGUAGE", "C.UTF-8"),
                           GDK_BACKEND="x11")
         (home / ".bashrc").write_text('PS1="felix@lfs:~\\\\$ "\n')
-        for case in (test_keyboard, test_agent, test_sets, test_close, test_settings, test_images, test_hints):
+        for case in (test_keyboard, test_agent, test_sets, test_close, test_settings, test_images, test_hints, test_ssh):
             if os.environ.get("TEST_CASE","") in case.__name__:
                 case(home)
 

@@ -13,6 +13,7 @@ pub struct Pane {
     pub area: Rect = Rect {},
     pub cwd: str = "",
     pub title: str = "",
+    pub server_name: str = "",
     pub argv: Vec<str> = [],
     pub first: str = "",
     pub dirty: bool = true,
@@ -128,6 +129,7 @@ pub fn Pane.directory(p: Pane) -> str needs { Linux } {
 }
 
 pub fn Pane.caption(p: Pane, home: str) -> str {
+    if !p.server_name.is_empty() { return "↗  ${p.server_name}" }
     if !p.title.is_empty() { return p.title.clone() }
     if !p.cwd.is_empty() {
         if home != "" && (p.cwd == home || p.cwd.starts_with("$home/")) {

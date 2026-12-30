@@ -1,0 +1,238 @@
+namespace ait
+
+/// Pass-through for ordinary ssh invocations. Only an interactive login
+/// without a command or configured RemoteCommand gets OSC 133 integration.
+priv const FLAGS_WITH_VALUE: str = "BbcDEeFIiJLlmOoPpQRSWw"
+priv const OURS: str = "exec sh -c 'AIT=1;"
+
+pub struct SshCall {
+    pub server: str = "",
+    pub options: Vec<str> = [],
+    pub shell: bool = true,
+    pub reusable: bool = true,
+}
+
+pub fn ssh_call(args: Vec<str>) -> Option<SshCall> {
+    let c = SshCall {}
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--" {
+            i += 1
+            if c.server.is_empty() && i < args.len() { c.server = args[i].clone(); i += 1 }
+            break
+        }
+        if !arg.starts_with("-") || arg == "-" {
+            if !c.server.is_empty() { break }
+            c.server = arg.clone()
+            i += 1
+            continue
+        }
+        c.options.push(arg.clone())
+        i += 1
+        for n in 1..arg.len() {
+            if arg.byte(n) >= 128 { return .None }
+            let flag = std.text.from_scalar(arg.byte(n).to_u32())
+            if "NfGnTsVOQW".contains(flag) { c.shell = false }
+            // Never copy an arbitrary configuration file, command or port
+            // forward from /proc into a second ssh invocation.
+            if !"46AatvYxXCqiplJ".contains(flag) { c.reusable = false }
+            if FLAGS_WITH_VALUE.contains(flag) {
+                if n+1 == arg.len() {
+                    if i >= args.len() { return .None }
+                    c.options.push(args[i].clone())
+                    i += 1
+                }
+                break
+            }
+        }
+    }
+    if c.server.is_empty() || c.server.starts_with("-") || c.server.len() > 1024 || c.server != clean(c.server,false) { return .None }
+    if i < args.len() {
+        if i+1 == args.len() && args[i].starts_with(OURS) {
+            if !c.options.is_empty() && c.options[0] == "-t" { let _ = try c.options.remove(0) }
+        } else { c.shell = false }
+    }
+    .Some(move c)
+}
+
+pub fn SshCall.name(c: SshCall) -> str {
+    if !c.server.starts_with("ssh://") { return c.server.clone() }
+    let name = c.server[6..c.server.len()].clone().trim_matches("/")
+    let colon = name.rfind(":") ?? name.len()
+    if colon < name.len() && !name[colon..name.len()].contains("]") { return name[0..colon].clone() }
+    name
+}
+
+pub fn SshCall.words(c: SshCall) -> Vec<str> {
+    let args = c.options.clone()
+    args.push("--")
+    args.push(c.server.clone())
+    args
+}
+
+priv fn has_shell(c: SshCall) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("ssh")
+    std.sys.arg(mut cmd,"-G")
+    for option in c.words() { std.sys.arg(mut cmd,option) }
+    cmd.timeout_ns = 6000000000
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => { return false } }
+    if !(out.status is .Code(0)) || out.timed_out { return false }
+    for line in std.text.lower(out.stdout).lines() {
+        if line.starts_with("remotecommand ") && line != "remotecommand none" { return false }
+        if line.starts_with("sessiontype ") && line != "sessiontype default" { return false }
+        if line.starts_with("requesttty ") && line != "requesttty auto" && line != "requesttty yes" &&
+           line != "requesttty force" && line != "requesttty true" { return false }
+    }
+    true
+}
+
+priv fn compact(script: str) -> str {
+    let out = ""
+    for line in script.lines() {
+        let text = line.trim()
+        if text.is_empty() || text.starts_with("#") { continue }
+        out.push(text)
+        out.push("\n")
+    }
+    out
+}
+
+/// The login shell can be sh, bash, zsh or fish. Encode characters where
+/// their quoting rules differ. The inner shell receives only a fixed script
+/// with quoted data and the integration files shipped with the application.
+pub fn ssh_command(server: str, dir: str, bash: str, zsh: str, fish: str) -> str {
+    let script = r#"s=${SHELL:-/bin/sh}
+n=${s##*/}
+export COLORTERM=truecolor
+[ -e ~/.hushlogin ] || cat /run/motd.dynamic /etc/motd 2>/dev/null
+"#
+    if dir.starts_with("/") && dir == clean(dir,false) {
+        script.push("cd ${quote(dir)} 2>/dev/null\n")
+    }
+    let label = quote(clean(server,false).replace("%","%25").replace(";","%3B"))
+    script.push(r#"here() { printf '\033]133;ait-server;server=%s;shell=%s\007' "#)
+    script.push(label)
+    script.push(r#" "$n"; }
+case $n in
+bash) here
+exec 9<<'AIT_END'
+exec 9<&-
+__ait_away=1
+if [ -r /etc/profile ]; then . /etc/profile; fi
+for __ait_f in ~/.bash_profile ~/.bash_login ~/.profile; do
+if [ -r "$__ait_f" ]; then . "$__ait_f"; break; fi
+done
+unset __ait_f
+"#)
+    let cut = bash.find("# PS0 needs") ?? 0
+    script.push(compact(bash[cut..bash.len()].clone()))
+    script.push(r#"AIT_END
+exec "$s" --rcfile /dev/fd/9 -i;;
+zsh) if AIT_DIR=$(mktemp -d); then
+cat > "$AIT_DIR/.zshenv" <<'AIT_END'
+rm -f "$AIT_DIR/.zshenv"
+rmdir "$AIT_DIR"
+unset AIT_DIR
+__ait_away=1
+"#)
+    script.push(compact(zsh))
+    script.push(r#"AIT_END
+if [ -n "${ZDOTDIR+x}" ]; then export AIT_ZDOTDIR="$ZDOTDIR"; fi
+export AIT_DIR ZDOTDIR="$AIT_DIR"
+here
+exec "$s" -l
+fi;;
+fish) here
+exec "$s" -l -C "#)
+    let fish_script = "set -g __ait_away 1\n${compact(fish)}"
+    script.push(quote(fish_script))
+    script.push(";;\nesac\nexec \"$$s\" -l\n")
+    let safe = ""
+    for c in script.chars() {
+        match c {
+            10 => safe.push(r"\0012"),
+            33 => safe.push(r"\0041"),
+            34 => safe.push(r"\0042"),
+            36 => safe.push(r"\0044"),
+            37 => safe.push(r"\0045"),
+            39 => safe.push(r"\0047"),
+            92 => safe.push(r"\0134"),
+            96 => safe.push(r"\0140"),
+            _ => safe.push_char(c),
+        }
+    }
+    "$OURS exec sh -c \"$$(printf %b \"$safe\")\"'"
+}
+
+pub fn ssh(args: Vec<str>) -> u8 needs { Linux, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let argv: Vec<str> = ["ssh"]
+    let integrate = false
+    if Linux.tty() == 1 && ssh_call(args) is .Some(c) {
+        if c.shell && !c.name().starts_with("git@") && has_shell(c) {
+            let path = "${data_path()}/shell"
+            let bash = std.sys.Fs.read_text("$path/bash.sh") ?? ""
+            let zsh = std.sys.Fs.read_text("$path/zsh/.zshenv") ?? ""
+            let fish = std.sys.Fs.read_text("$path/fish.fish") ?? ""
+            let dir = std.sys.Env.var("AIT_SSH_DIRECTORY") ?? ""
+            if !bash.is_empty() && !zsh.is_empty() && !fish.is_empty() {
+                argv.push("-t")
+                for arg in c.words() { argv.push(arg.clone()) }
+                argv.push(ssh_command(c.name(),dir,bash,zsh,fish))
+                integrate = true
+            }
+        }
+    }
+    if !integrate { for arg in args { argv.push(arg.clone()) } }
+    let _ = execute(argv,true)
+    std.sys.Stdio.eprintln("Cannot start ssh")
+    127
+}
+
+pub fn Pane.server(p: Pane) -> Option<SshCall> needs { std.sys.Fs } {
+    let pid = p.foreground()
+    if pid < 1 { return .None }
+    let comm = std.sys.Fs.read_text("/proc/$pid/comm") ?? ""
+    if comm.trim() != "ssh" { return .None }
+    let line = std.sys.Fs.read_text("/proc/$pid/cmdline") ?? ""
+    let args = line.split("\x00")
+    if args.len() < 3 || basename(args[0]) != "ssh" { return .None }
+    let .Some(c) = ssh_call(args.slice(1,args.len()-1)) else { return .None }
+    if c.shell { .Some(c) } else { .None }
+}
+
+pub fn App.same_server(mut a: App, what: str)
+    needs { Gtk, Linux, Events, std.sys.Env, std.sys.Fs } {
+    let i = a.index()
+    let .Some(c) = a.panes[i].server() else { a.notify(a.tr("This pane does not show a server over SSH.")); return }
+    if !c.reusable { a.notify(a.tr("Open this SSH connection manually to retain its extra options.")); return }
+    let argv: Vec<str> = []
+    let cwd = a.panes[i].directory()
+    let dir = a.panes[i].marks.remote_dir.clone()
+    if a.cfg.ssh {
+        if dir.starts_with("/") && dir == clean(dir,false) && dir.len() < 4096 {
+            argv.push("/usr/bin/env")
+            argv.push("AIT_SSH_DIRECTORY=$dir")
+        }
+        argv.push(proc_path(0))
+        argv.push("--ssh")
+    } else { argv.push("ssh") }
+    for arg in c.words() { argv.push(arg.clone()) }
+    let mode = match what { "server-right" => "split-right", "server-down" => "split-down", _ => "new-tab" }
+    a.add(argv,cwd,mode,"",0)
+}
+
+test "pass through commands, batch jobs and noninteractive SSH options unchanged" {
+    let c = ssh_call(["-vp","22","-i","key","felix@web1","-A"]) ?? SshCall {}
+    assert c.shell && c.reusable && c.name() == "felix@web1"
+    assert c.words() == ["-vp","22","-i","key","-A","--","felix@web1"]
+    assert (ssh_call(["ssh://felix@web1:2222/"]) ?? SshCall {}).name() == "felix@web1"
+    for line in ["web1 ls -la","-N -L 80:a:80 web1","-fN web1","-W a:22 web1","web1 -T","-O exit web1","-vN web1"] {
+        assert !(ssh_call(line.split(" ")) ?? SshCall {}).shell
+    }
+    assert !(ssh_call(["-o","ProxyCommand=x","host"]) ?? SshCall {}).reusable
+    assert ssh_call(["-p"]).is_none() && ssh_call(["--","-v"]).is_none()
+    let script = ssh_command("a'b\u{1b}c;","/tmp/a'b $(x)","ok","ok","ok")
+    let body = script[OURS.len()..script.len()-1]
+    assert !body.contains("'") && !body.contains("!") && !body.contains("`") && !body.contains("\n")
+}

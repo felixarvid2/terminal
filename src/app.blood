@@ -301,6 +301,8 @@ priv fn periodic(mut a: App, now: u64) needs { Gtk, Linux, Events, std.sys.Fs } 
     }
     let i = a.index()
     a.panes[i].cwd = a.panes[i].directory()
+    let remote = a.panes[i].server()
+    a.panes[i].server_name = if remote is .Some(c) { single_line(c.name(),100) } else { "" }
     Gtk.description(a.w.canvas,short(a.panes[i].screen(),16000))
 }
 

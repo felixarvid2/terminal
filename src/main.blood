@@ -9,7 +9,7 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn run(args: Vec<str>) -> u8 needs { Gtk, std.sys.Random, Events, Linux, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+priv fn run(args: Vec<str>) -> u8 needs { Gtk, std.sys.Random, std.sys.Process, Events, Linux, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let opt = parse_args(args) catch {
         Usage { arg } => {
             std.sys.Stdio.eprintln("$NAME: $arg?\n\n$HELP")
@@ -17,6 +17,7 @@ priv fn run(args: Vec<str>) -> u8 needs { Gtk, std.sys.Random, Events, Linux, pt
         }
     }
     if opt.action == .Keeper { return keeper() }
+    if opt.action == .Ssh { return ssh(opt.argv) }
     if opt.action == .List { return list_sessions() }
     if opt.action == .End { return end_session(std.num.parse_u64(opt.value) ?? 0) }
     if opt.action == .Check {

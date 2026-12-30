@@ -89,6 +89,7 @@ pub fn App.command(mut a: App, what: str)
     match what {
         "new-tab" | "split-right" | "split-down" => a.add([],cwd,what,"",0),
         "new-window" => { let _ = execute([proc_path(0),"--working-directory",cwd],false) },
+        "server-tab" | "server-right" | "server-down" => a.same_server(what),
         "reopen-tab" => if (try a.closed.pop()).ok() is .Some(path) { a.add([],path,"new-tab","",0) },
         "previous-tab" => a.select_tab((tab+num-1)%num),
         "next-tab" => a.select_tab((tab+1)%num),
