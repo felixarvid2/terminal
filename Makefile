@@ -31,6 +31,7 @@ lint: deps
 integration: build
 	python3 tests/keeper.py "$(BIN)"
 	tests/agent.sh "$(BIN)"
+	xvfb-run -a -s '-screen 0 1280x900x24' python3 tests/reattach.py "$(BIN)"
 	xvfb-run -a -s '-screen 0 1280x900x24' python3 tests/window.py "$(BIN)"
 
 wayland: build

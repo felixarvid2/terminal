@@ -21,6 +21,7 @@ trap 'rm -rf -- "$work"' EXIT
 root=$work/debian/$name
 doc=$root/usr/share/doc/$name
 share=$root/usr/share/$name
+mkdir -p "$root/DEBIAN"
 
 install -Dm755 "$bin" "$root/usr/bin/$name"
 strip=${STRIP:-strip}
@@ -61,7 +62,6 @@ if [[ -z "$depends" ]]; then
     depends=$(cd "$work" && dpkg-shlibdeps -O -e"debian/$name/usr/bin/$name" | sed -n 's/^shlibs:Depends=//p')
 fi
 [[ -n "$depends" && $depends != *$'\n'* ]]
-mkdir -p "$root/DEBIAN"
 cat > "$root/DEBIAN/control" <<EOF
 Package: $name
 Version: $version

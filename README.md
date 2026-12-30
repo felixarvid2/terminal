@@ -118,6 +118,8 @@ make wayland
 make accessibility
 ```
 
+Kör `python3 tests/package.py build/deb/*.deb` efter `make deb` för att verifiera paketinnehållet och köra det installerade programmet från en tillfällig katalog. För ett ARM64-paket på x86-64 kan du ange sökvägen till ett ARM64-system med `QEMU_LD_PREFIX` och använda `qemu-aarch64`. [Återanslutningstestet](tests/reattach.py) startar hjälpprocessen och fönstret var för sig och kontrollerar att de använder samma skal.
+
 ## Licens
 
 [MIT](LICENSE). Licenser för de medföljande typsnitten finns i [assets/fonts](assets/fonts/). Licenser för Blood och dess beroenden finns i [packaging/licenses](packaging/licenses/).
