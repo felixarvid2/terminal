@@ -115,6 +115,7 @@ pub fn App.check_banner(mut a: App, now: u64) needs { Gtk } {
 
 pub fn App.configure(mut a: App) needs { Gtk, std.sys.Fs } {
     style(a.data,a.cfg.colors)
+    graphics(a.w.canvas,a.cfg.gl)
     a.metrics = font_metrics(a.w.canvas,a.cfg,a.zoom)
     Gtk.visible(a.w.agent,flag(a.cfg.agent))
     if !a.cfg.agent { a.panel = false; Gtk.visible(a.w.panel,0) }
@@ -321,7 +322,7 @@ priv fn App.timeout(a: App) -> i32 needs { Events } {
 
 pub fn app(opts: Options) -> u8 needs { Gtk, Events, Linux, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random } {
     let reports = "${base_dir("XDG_STATE_HOME",".local/state")}/crash"
-    Linux.report_init(reports,"$NAME $VERSION\nPID ${Linux.pid()}\nGTK 3 / Cairo\n")
+    Linux.report_init(reports,"$NAME $VERSION\nPID ${Linux.pid()}\nGTK 3\n")
     let data = data_path()
     let win = Gtk.window("$data/assets/fonts")
     if win == 0 {

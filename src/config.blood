@@ -27,6 +27,7 @@ pub struct Config {
     pub offer: bool = true,
     pub review: bool = false,
     pub panel_width: i32 = 400,
+    pub gl: bool = false,
     pub colors: Colors = Colors {},
     pub theme: str = "dark",
     pub keys: Vec<Command> = [],
@@ -161,6 +162,7 @@ pub fn parse_config(doc: toml.Value, dir: str, dark: bool) -> Config needs { std
         offer: a.get_bool("offer_help") ?? true,
         review: a.get_bool("review") ?? false,
         panel_width: number(a, "panel_width", 400.0, 260.0, 1000.0).to_i32(),
+        gl: use_gl(section(doc,"gpu"))?,
         colors, theme, keys,
     }
 }

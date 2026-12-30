@@ -1,0 +1,46 @@
+namespace ait
+
+/// Pango gives us premultiplied glyph runs. Kitty and Sixel use straight
+/// RGBA. Blend both against the retained framebuffer in premultiplied form.
+priv const VERTEX: str = r#"#version 150
+uniform vec4 rect;
+out vec2 uv;
+void main() {
+    vec2 p = vec2(gl_VertexID & 1, (gl_VertexID >> 1) & 1);
+    uv = p;
+    gl_Position = vec4(rect.xy + p * rect.zw, 0.0, 1.0);
+}
+"#
+
+priv const FRAGMENT: str = r#"#version 150
+uniform sampler2D image;
+uniform bool straight;
+in vec2 uv;
+out vec4 color;
+void main() {
+    color = texture(image, uv);
+    if (straight) color.rgb *= color.a;
+}
+"#
+
+pub fn graphics(canvas: u64, enabled: bool) needs { Gtk } {
+    Gtk.renderer(canvas,flag(enabled),VERTEX,FRAGMENT)
+}
+
+pub fn use_gl(doc: toml.Value) -> bool fails { Problem } {
+    let backend = doc.get_str("api") ?? "auto"
+    match backend {
+        "auto" | "cpu" => false,
+        "gl" | "gpu" => true,
+        _ => fail Problem { message: "Expected gpu.api = \"auto\", \"cpu\", \"gl\" or \"gpu\"" },
+    }
+}
+
+test "graphics acceleration is explicit and the default avoids a GL context" {
+    assert !use_gl(toml.parse("")?)?
+    assert !use_gl(toml.parse("api='cpu'")?)?
+    assert use_gl(toml.parse("api='gpu'")?)?
+    assert use_gl(toml.parse("api='gl'")?)?
+    let unsupported = toml.parse("api='wrong'")?
+    assert (try use_gl(unsupported)).is_err()
+}

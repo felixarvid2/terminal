@@ -50,6 +50,10 @@ Skärmläsare kan läsa den synliga terminaltexten och följa markören via AT-S
 
 Bash, zsh och fish kan markera var ett kommando börjar och slutar. Terminalen laddar [skalintegrationen](shell/) när den startar skalet. Dina startfiler lämnas i fred. Med `ssh_integration = true` under `[terminal]` kan du också få markeringar i ett interaktivt SSH-skal. `command ssh` går direkt till SSH-klienten.
 
+### Grafik
+
+Processorn ritar som standard med Cairo. Du kan byta till **OpenGL** under **Ritning** i inställningarna eller sätta `api = "gl"` under `[gpu]`. Ändringen gäller direkt. Båda lägena uppdaterar de rader som ändrats. OpenGL-läget sparar även färdiga textrader och textfragment i grafikminnet. Om OpenGL 3.2 saknas används CPU-läget. Skriv `AIT_RENDER_INFO=1 ai-terminal-blood` i ett annat fönster för att se vilket läge som används.
+
 ## Agenten
 
 Du kan använda terminalen utan en agent. För den som kör `goose serve` med ACP är standardadressen `ws://127.0.0.1:3284/acp`. Terminalen läser `[goose]` och `[privacy]` från `/etc/ai/agent.toml` och nyckeln från `/etc/ai/client/goose-secret`. Variablerna `AI_AGENT_CONFIG` och `AI_ACP_SECRET` kan ersätta de värdena. Anslutningen är begränsad till den lokala datorn. Vilken modelltjänst agenten i sin tur använder beror på hur du har ställt in Goose.
@@ -88,7 +92,7 @@ Vid en allvarlig felsignal sparar programmet en lokal rapport i `~/.local/state/
 Använd [Blood 0.0.27](https://github.com/anomalyco/blood/releases/tag/v0.0.27). I Debian 13 behövs följande byggverktyg och bibliotek.
 
 ```sh
-sudo apt install git make clang pkg-config libgtk-3-dev libfontconfig1-dev libsoup-3.0-dev dpkg-dev
+sudo apt install git make clang pkg-config libgtk-3-dev libfontconfig1-dev libepoxy-dev libsoup-3.0-dev dpkg-dev
 git clone --branch blood https://github.com/felixarvid2/terminal.git terminal-blood
 cd terminal-blood
 make test
@@ -96,18 +100,18 @@ make
 build/ai-terminal-blood
 ```
 
-`make dev` bygger för utveckling. `make deb` skapar ett paket i `build/deb/`. Beroendena hämtas och verifieras med [package.lock](package.lock) före det lokala bygget. För egna verktygskedjor kan du välja `CLANG` eller ange en egen `BLOOD_CC` som även hittar GTK:s och libsoup:s huvuden.
+`make dev` bygger för utveckling. `make deb` skapar ett paket i `build/deb/`. Beroendena hämtas och verifieras med [package.lock](package.lock) före det lokala bygget. Om Clang ligger utanför systemets kataloger kan Blood behöva hitta kompilatorns egna huvudfiler. Placera i så fall en kopia av [byggskriptet](packaging/clang-gtk) bredvid din Clang i verktygskedjans `bin/` och sätt `BLOOD_CC` till skriptets fullständiga sökväg. Variabeln `CLANG` väljer vilken Clang skriptet anropar.
 
 ### Vad som är skrivet i Blood
 
-[Programmet](src/) hanterar terminalemulering med Bloods `vt`, skalen via `pty`, inmatning, layout, bildvisning, inställningar, sökning, agentprotokoll och sekretessregler. [C-koden](native/) kopplar det till GTK 3, Cairo, Pango, libsoup och Linux. Processorn ritar fönstret. Den här grenen har ingen separat wgpu-renderare. Sixel och Kitty kan visa bilder som överförs i terminalströmmen. Terminalen läser inga bildfiler på uppmaning av ett program i skalet.
+[Programmet](src/) hanterar terminalemulering med Bloods `vt`, skalen via `pty`, inmatning, layout, bildvisning, inställningar, sökning, agentprotokoll och sekretessregler. [C-koden](native/) kopplar det till GTK 3, Cairo, OpenGL, Pango, libsoup och Linux. Drivrutinen väljer grafikkort. Rust-versionens Vulkan-läge och val av ett specifikt kort ingår inte. Sixel och Kitty kan visa bilder som överförs i terminalströmmen. Terminalen läser inga bildfiler på uppmaning av ett program i skalet.
 
 ### Testa
 
 `make test` kör Blood-testerna. [Testerna med fönster](tests/window.py) använder Xvfb, en egen hemkatalog och en lokal testagent. [Wayland-testet](tests/wayland.py) kör GTK direkt mot Weston med Xvfb som virtuell skärm och inmatning.
 
 ```sh
-sudo apt install python3 python3-websockets xvfb xauth xdotool xclip imagemagick weston dbus-daemon fish zsh \
+sudo apt install python3 python3-websockets xvfb xauth xdotool xclip imagemagick weston libgl1-mesa-dri dbus-daemon fish zsh \
     python3-gi gir1.2-gtk-3.0 gir1.2-atspi-2.0 at-spi2-core
 make integration
 make wayland

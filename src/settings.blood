@@ -13,6 +13,8 @@ pub fn App.settings(mut a: App) needs { Gtk } {
     let next = match c.theme { "dark" => "light", "light" => "system", _ => "dark" }
     let theme = match c.theme { "dark" => a.tr("Dark"), "light" => a.tr("Light"), "system" => a.tr("System"), _ => c.theme.clone() }
     s.add(a.tr("Theme"),"cycle/colors.theme/$next",theme)
+    let backend = if c.gl { "cpu" } else { "gl" }
+    s.add(a.tr("Renderer"),"cycle/gpu.api/$backend",if c.gl { "OpenGL" } else { "CPU" })
     s.add(a.tr("Font"),"edit/font.family",c.family)
     s.add(a.tr("Size of the text"),"edit/font.size","${c.size}")
     s.add(a.tr("Line height"),"edit/font.line_height","${c.line_height}")

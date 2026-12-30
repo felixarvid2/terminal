@@ -1,14 +1,16 @@
 // A retained CPU surface. The Blood renderer supplies only changed terminal rows.
-#include "events.h"
+#include "accel.h"
 #include <gtk/gtk.h>
 #include <math.h>
 
 static cairo_surface_t *surface;
 static cairo_t *cr;
+static gboolean accelerated;
 static PangoLayout *fonts[4];
 static int width, height, scale;
 
 gboolean ait_paint(GtkWidget *w, cairo_t *target, gpointer data) {
+    if (accelerated && accel_present(w, target)) return TRUE;
     if (surface) {
         cairo_set_source_surface(target, surface, 0, 0);
         cairo_paint(target);
@@ -17,6 +19,7 @@ gboolean ait_paint(GtkWidget *w, cairo_t *target, gpointer data) {
 }
 
 void ait_font(GtkWidget *w, BUF(family), double pt, double spacing, int32_t liga, int32_t *cw, int32_t *ch) {
+    accel_clear_font();
     STRING(family);
     g_autoptr(PangoFontDescription) desc = pango_font_description_new();
     pango_font_description_set_family(desc, family_s);
@@ -43,6 +46,12 @@ void ait_font(GtkWidget *w, BUF(family), double pt, double spacing, int32_t liga
 int32_t ait_begin(int32_t w, int32_t h, int32_t s) {
     if (w < 1 || h < 1 || s < 1 || s > 8 || w > 16384 / s || h > 16384 / s ||
         (int64_t)w*h*s*s > 64000000) return -1;
+    int result = accel_begin(w,h,s);
+    accelerated = result >= 0;
+    if (accelerated) {
+        g_clear_pointer(&surface, cairo_surface_destroy);
+        return result;
+    }
     int changed = !surface || width != w || height != h || scale != s;
     if (changed) {
         if (surface) cairo_surface_destroy(surface);
@@ -55,25 +64,30 @@ int32_t ait_begin(int32_t w, int32_t h, int32_t s) {
 }
 
 void ait_finish(GtkWidget *w) {
-    cairo_destroy(cr);
-    cr = NULL;
+    if (accelerated) accel_finish();
+    else {
+        cairo_destroy(cr);
+        cr = NULL;
+    }
     gtk_widget_queue_draw(w);
 }
 
 void ait_clip(int x, int y, int w, int h) {
+    if (accelerated) { accel_clip(x,y,w,h); return; }
     cairo_reset_clip(cr);
     cairo_rectangle(cr, x, y, w, h);
     cairo_clip(cr);
 }
 
-static inline void color(uint32_t rgb, double alpha) {
+static inline void color(cairo_t *cr, uint32_t rgb, double alpha) {
     cairo_set_source_rgba(cr, (rgb >> 16 & 255) / 255., (rgb >> 8 & 255) / 255., (rgb & 255) / 255., alpha);
 }
 
 void ait_rect(int x, int y, int w, int h, uint32_t rgb, double alpha) {
     if (w <= 0 || h <= 0) return;
+    if (accelerated) { accel_rect(x,y,w,h,rgb,alpha); return; }
     cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
-    color(rgb, alpha);
+    color(cr, rgb, alpha);
     cairo_rectangle(cr, x, y, w, h);
     cairo_fill(cr);
     cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
@@ -81,11 +95,16 @@ void ait_rect(int x, int y, int w, int h, uint32_t rgb, double alpha) {
 
 void ait_glyphs(int x, int y, int w, int h, uint32_t rgb, uint16_t attrs, BUF(text)) {
     if (!text_len || text_len > G_MAXINT || w <= 0 || h <= 0) return;
+    if (accelerated) accel_text(x,y,w,h,rgb,attrs,text,text_len);
+    else draw_text(cr,x,y,w,h,rgb,attrs,text,text_len);
+}
+
+void draw_text(cairo_t *cr, int x, int y, int w, int h, uint32_t rgb, uint16_t attrs, BUF(text)) {
     PangoLayout *l = fonts[(attrs & 1) | ((attrs & 4) >> 1)];
     pango_layout_set_text(l, text, (int)text_len);
     int tw, th;
     pango_layout_get_pixel_size(l, &tw, &th);
-    color(rgb, attrs & 2 ? .65 : 1);
+    color(cr, rgb, attrs & 2 ? .65 : 1);
     cairo_save(cr);
     cairo_rectangle(cr, x, y, w, h);
     cairo_clip(cr);
@@ -101,6 +120,10 @@ void ait_bitmap(int x, int y, int w, int h, int cols, int rows, int sx, int sy, 
     if (sx < 0 || sy < 0 || sw < 1 || sh < 1 || sw > cols || sh > rows || sx > cols-sw || sy > rows-sh ||
         cols <= 0 || rows <= 0 || cols > 16384 || rows > 16384 ||
         pixels_len != (size_t)cols * rows * 4 || w <= 0 || h <= 0) return;
+    if (accelerated) {
+        accel_bitmap(x,y,w,h,cols,sw,sh,pixels + 4*(sy*cols+sx));
+        return;
+    }
     GdkPixbuf *pix = gdk_pixbuf_new_from_data((const guchar *)pixels + 4*(sy*cols+sx), GDK_COLORSPACE_RGB, TRUE, 8,
                                                sw, sh, cols*4, NULL, NULL);
     if (!pix) return;

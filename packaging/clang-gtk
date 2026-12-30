@@ -5,7 +5,7 @@ set -euo pipefail
 cc=${CLANG:-clang}
 for arg do
     if [[ $arg == *.c ]]; then
-        flags=$(pkg-config --cflags gtk+-3.0 libsoup-3.0 fontconfig)
+        flags=$(pkg-config --cflags gtk+-3.0 libsoup-3.0 fontconfig epoxy)
         read -r -a cflags <<< "$flags"
         exec "$cc" "${cflags[@]}" "$@"
     fi

@@ -34,7 +34,12 @@ with tempfile.TemporaryDirectory() as home:
             # Deliver input to Weston's X11 seat. GTK has no X11 display
             # here and can only receive the corresponding Wayland events.
             env["SHELL"] = "/bin/bash"
-            with subprocess.Popen([exe, "--working-directory", home], env=env) as app:
+            env["AIT_RENDER_INFO"] = "1"
+            config = Path(home, "ai-terminal-blood/config.toml")
+            config.parent.mkdir(exist_ok=True)
+            config.write_text("[gpu]\napi='gl'\n")
+            renderer = Path(home, "renderer.log")
+            with renderer.open("wb") as out, subprocess.Popen([exe, "--working-directory", home], env=env, stderr=out) as app:
                 try:
                     time.sleep(.8)
                     def x(*args):
@@ -61,6 +66,9 @@ with tempfile.TemporaryDirectory() as home:
                     if app.poll() is None:
                         app.terminate()
             assert not subprocess.check_output([exe, "--list"], env=env, timeout=4)
+            status = renderer.read_text()
+            assert "OpenGL " in status, status
+            print(status.strip())
             print(f"Wayland: {cols}×{rows} on a real PTY, input, split panes and clean exit")
         finally:
             weston.terminate()

@@ -63,6 +63,7 @@ pub extern service Gtk {
     fn over(parent: u64, w: u64) = "gtk_overlay_add_overlay"
     fn select(w: u64, start: i32, end: i32) = "gtk_editable_select_region"
     fn font(w: u64, family: [u8], pt: f64, spacing: f64, liga: i32, mut cw: i32, mut ch: i32) = "ait_font"
+    fn renderer(w: u64, enabled: i32, vertex: [u8], fragment: [u8]) = "ait_renderer"
     fn begin(width: i32, height: i32, scale: i32) -> i32 = "ait_begin"
     fn finish(w: u64) = "ait_finish"
     fn clip(x: i32, y: i32, w: i32, h: i32) = "ait_clip"

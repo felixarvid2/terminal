@@ -197,6 +197,8 @@
 "Regular expression" = "Reguljärt uttryck"
 "Removes programs" = "Tar bort program"
 "Rename the tab" = "Döp om fliken"
+"Renderer" = "Ritning"
+"OpenGL is unavailable. Using the CPU." = "OpenGL är inte tillgängligt. Processorn ritar i stället."
 "Reopen a closed tab" = "Öppna en stängd flik igen"
 "Reopen closed tab" = "Öppna stängd flik"
 "Reopen the last closed tab" = "Öppna den senast stängda fliken igen"

@@ -296,7 +296,7 @@ def test_crash(home):
         assert report.parent.stat().st_mode & 0o777 == 0o700
         lines = report.read_text().splitlines()
         assert lines[0].startswith("ai-terminal-blood ") and lines[1:] == [
-            f"PID {app.pid}", "GTK 3 / Cairo", "SIGABRT"]
+            f"PID {app.pid}", "GTK 3", "SIGABRT"]
         assert "private" not in report.read_text()
     wait(lambda: run(BIN, "--list"))
     log = home / "after-crash.log"
@@ -605,6 +605,68 @@ open("query-done","w").close()
             assert app.wait(timeout=5) == 0
     config.unlink()
     print("OSC 52 write policy and clipboard read refusal: ok")
+
+
+def test_renderer(home):
+    # Use the same grid on both paths. Red and green ANSI backgrounds, a
+    # Kitty image and text at the same coordinates expose flips and clipping.
+    config = home / "config/ai-terminal-blood/config.toml"
+    log = home / "renderer.log"
+    (home / "colors").write_text(r"""#!/bin/bash
+printf '\e[48;2;255;0;0m             \e[0m\n'
+printf '   åäö 終端 glyphs\n'
+printf '\e[48;2;0;255;0m                  \e[0m\n'
+printf '\e_Ga=T,q=2,f=24,i=3,c=10,r=4,s=1,v=1;AAD/\e\\'
+""")
+    colors = (b"\xff\x00\x00", b"\x00\xff\x00", b"\x00\x00\xff")
+
+    def sample():
+        frame = screen_bytes()
+        return [(frame.find(c), pixel_count(frame, c)) for c in colors]
+
+    config.write_text("[gpu]\napi='cpu'\n")
+    with process([BIN, "--working-directory", home], log, env=dict(os.environ, AIT_RENDER_INFO="1")) as app:
+        win = focus()
+        type_text("bash colors")
+        key("Return")
+        time.sleep(.45)
+        cpu = sample()
+        assert all(total > 900 for pos, total in cpu), cpu
+        capture("renderer-cpu")
+        config.write_text("[gpu]\napi='gl'\n")
+        wait(lambda: "OpenGL " in log.read_text())
+        time.sleep(.4)
+        capture("renderer-gl")
+        assert "unavailable" not in log.read_text(), log.read_text()
+        assert sample() == cpu, (sample(), cpu)
+        key("ctrl+shift+d")
+        type_text("echo $$ > gl.pid")
+        key("Return")
+        wait(lambda: (home / "gl.pid").exists())
+        x("windowsize", win, 920, 600)
+        time.sleep(.35)
+        capture("renderer-split")
+        assert all(total > 900 for pos, total in sample()), sample()
+        config.write_text("[gpu]\napi='cpu'\n")
+        wait(lambda: log.read_text().count("CPU / Cairo") == 2)
+        time.sleep(.25)
+        assert all(total > 900 for pos, total in sample())
+        key("ctrl+shift+q")
+        assert app.wait(timeout=5) == 0
+    config.write_text("[gpu]\napi='gpu'\n")
+    with process([BIN, "--working-directory", home], log,
+                 env=dict(os.environ, GDK_GL="disable", AIT_RENDER_INFO="1")) as app:
+        focus()
+        wait(lambda: "Falling back to Cairo" in log.read_text())
+        type_text("bash colors")
+        key("Return")
+        time.sleep(.3)
+        assert all(total > 900 for pos, total in sample())
+        capture("renderer-fallback")
+        key("ctrl+shift+q")
+        assert app.wait(timeout=5) == 0
+    config.unlink()
+    print("OpenGL and CPU grid coordinates, switching, pictures, resize and fallback: ok")
 
 
 def test_images(home):
@@ -944,9 +1006,12 @@ def main():
                           LANG="C.UTF-8", LC_MESSAGES=os.environ.get("TEST_LANGUAGE", "C.UTF-8"),
                           GDK_BACKEND="x11")
         (home / ".bashrc").write_text('PS1="felix@lfs:~\\\\$ "\n')
+        if os.environ.get("TEST_GL"):
+            (home / "config/ai-terminal-blood/config.toml").write_text("[gpu]\napi='gl'\n")
+            os.environ["AIT_RENDER_INFO"] = "1"
         if os.environ.get("TEST_CASE") == "screenshot":
             return screenshot(home)
-        for case in (test_keyboard, test_protocol, test_scroll, test_shells, test_drag, test_clipboard, test_agent, test_reconnect, test_sets, test_reopen, test_close, test_crash, test_pressure, test_settings, test_images, test_hints, test_ssh, test_transfer):
+        for case in (test_keyboard, test_protocol, test_scroll, test_shells, test_drag, test_clipboard, test_agent, test_reconnect, test_sets, test_reopen, test_close, test_crash, test_pressure, test_settings, test_renderer, test_images, test_hints, test_ssh, test_transfer):
             if any(s in case.__name__ for s in os.environ.get("TEST_CASE", "").split(",")):
                 case(home)
 

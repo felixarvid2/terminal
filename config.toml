@@ -55,6 +55,11 @@
 # och utskrifter sparas inte.
 #restore_tabs = false
 
+[gpu]
+# "auto" och "cpu" använder processorn. "gl" eller "gpu" väljer OpenGL 3.2.
+# Om drivrutinen saknar stöd fortsätter terminalen att rita med processorn.
+#api = "auto"
+
 [agent]
 #enabled = true
 # Erbjud en förklaring när ett kommando misslyckas. Inget skickas förrän du ber om det.
