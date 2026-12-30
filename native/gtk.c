@@ -35,7 +35,7 @@ static gboolean key(GtkWindow *win, GdkEventKey *k, gpointer data) {
         }
         return FALSE;
     }
-    if (!intercept && !k->is_modifier && !(m & 14) &&
+    if (!intercept && !k->is_modifier && !(m & 14) && (v < GDK_KEY_KP_Space || v > GDK_KEY_KP_Equal) &&
         (v >= GDK_KEY_dead_grave || v == GDK_KEY_Multi_key || gdk_keyval_to_unicode(v) >= 32) &&
         gtk_im_context_filter_keypress(im, k)) return TRUE;
     if (k->is_modifier) return FALSE;

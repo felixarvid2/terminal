@@ -29,7 +29,27 @@ pub fn chord(ev: Event, name: str) -> str {
     out
 }
 
+// GDK uses the same keypad keysyms on X11 and Wayland. Keep them distinct
+// from the number row and the cursor keys in application keypad mode.
+priv fn keypad(keyval: i32) -> Option<vt.KeypadKey> {
+    let code: vt.KeypadKey = match keyval {
+        0xff8d => .Enter, 0xff95 => .Home, 0xff96 => .Left, 0xff97 => .Up, 0xff98 => .Right,
+        0xff99 => .Down, 0xff9a => .PageUp, 0xff9b => .PageDown, 0xff9c => .End,
+        0xff9d => .Begin, 0xff9e => .Insert, 0xff9f => .Delete, 0xffaa => .Multiply,
+        0xffab => .Add, 0xffac => .Separator, 0xffad => .Subtract, 0xffae => .Decimal,
+        0xffaf => .Divide, 0xffb0 => .Digit0, 0xffb1 => .Digit1, 0xffb2 => .Digit2,
+        0xffb3 => .Digit3, 0xffb4 => .Digit4, 0xffb5 => .Digit5, 0xffb6 => .Digit6,
+        0xffb7 => .Digit7, 0xffb8 => .Digit8, 0xffb9 => .Digit9, 0xffbd => .Equal,
+        _ => { return .None },
+    }
+    .Some(code)
+}
+
 pub fn key_event(ev: Event, name: str) -> Option<vt.KeyEvent> {
+    if keypad(ev.a) is .Some(k) {
+        return .Some(vt.KeyEvent { key: .Keypad(k), mods: vt.KeyMods.from_ui_bits(ev.mods.to_u8()),
+                                  action: if ev.kind == 13 { .Release } else { .Press } })
+    }
     let key: vt.Key = match name {
         "enter" => .Enter, "tab" => .Tab, "backspace" => .Backspace,
         "escape" => .Escape, "insert" => .Insert, "delete" => .Delete,
@@ -161,4 +181,17 @@ test "dropped files are quoted and a newline cannot run a command" {
     assert drop_text("file:///a%20b\nfile://localhost/tmp/test", true)? == "'/a b' '/tmp/test'"
     assert (try drop_text("file:///tmp/bad%0aexample", true)).is_err()
     assert drop_text("https://x.se/a?b&c", false)? == "'https://x.se/a?b&c'"
+}
+
+test "application keypad and Kitty press and release reporting" {
+    let t = vt.Terminal.new(2, 10)
+    let keypad_enter = key_event(Event { a: 0xff8d, kind:12 },"enter") ?? vt.KeyEvent { key:.Tab }
+    assert keypad_enter.key == .Keypad(.Enter)
+    t.feed_str("\x1b=")
+    assert t.encode_key(keypad_enter,.Both).to_str()? == "\x1bOM"
+    t.feed_str("\x1b[>11u")
+    let down = key_event(Event { b:97, c:97, kind:12 },"a") ?? vt.KeyEvent { key:.Tab }
+    let up = key_event(Event { b:97, c:97, kind:13 },"a") ?? vt.KeyEvent { key:.Tab }
+    assert t.encode_key(down,.Both).to_str()? == "\x1b[97u"
+    assert t.encode_key(up,.Both).to_str()? == "\x1b[97;1:3u"
 }

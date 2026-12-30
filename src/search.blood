@@ -130,7 +130,6 @@ pub fn App.enter_copy(mut a: App) needs { Gtk, Events } {
     a.panes[i].marks.offered = false
     a.full = true
     Gtk.focus(a.w.canvas)
-    Gtk.intercept(1)
     a.notify(a.tr("Move with the arrows or as in vi. v: select, V: whole lines, Ctrl+v: a block. Esc: leave."))
 }
 
@@ -148,7 +147,6 @@ pub fn App.copy_key(mut a: App, name: str, mods: i32) needs { Gtk, Events } {
             else { a.panes[i].term.clear_selection() }
             a.panes[i].copy_pos = .None
             a.panes[i].copy_anchor = .None
-            Gtk.intercept(0)
             a.full = true
             a.notify("")
             return

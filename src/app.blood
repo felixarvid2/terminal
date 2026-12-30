@@ -190,7 +190,6 @@ pub fn App.select_tab(mut a: App, idx: u64) needs { Gtk } {
         p.matches.clear()
     }
     a.hints.clear()
-    Gtk.intercept(0)
     a.current = idx
     a.resizing = false
     a.scroll_drag = 0
@@ -360,6 +359,13 @@ pub fn app(opts: Options) -> u8 needs { Gtk, Events, Linux, std.sys.Env, std.sys
     Gtk.show(win)
     Gtk.focus(a.w.canvas)
     while !a.exiting {
+        // IM commits are UTF-8 text. Applications that ask for individual
+        // press/release events must instead get the keys serialized by VT.
+        let active_pane = a.index()
+        let kitty = a.panes[active_pane].term.kitty_flags()
+        let raw_keys = kitty.report_all() || kitty.event_types() ||
+                       a.panes[active_pane].term.modes().modify_other_keys == .All
+        Gtk.intercept(flag(raw_keys || !a.hints.is_empty() || a.panes[active_pane].copy_pos.is_some()))
         let (ev, text) = next_event(a.timeout())
         if ev.kind == 6 && ev.widget == 0 { a.receive() }
         else if ev.kind == 6 { handle_io(mut a,ev) }

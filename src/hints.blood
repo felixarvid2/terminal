@@ -125,7 +125,6 @@ pub fn App.open_hints(mut a: App) needs { Gtk, Events } {
     a.typed = ""
     a.full = true
     Gtk.focus(a.w.canvas)
-    Gtk.intercept(1)
     Gtk.text(a.w.title,a.tr("The letter opens a link and copies the rest. Capital letter: to the command line. Esc: cancel."))
 }
 
@@ -145,7 +144,6 @@ pub fn App.hint_key(mut a: App, name: str, upper: bool) needs { Gtk, Linux, Even
     a.hints.clear()
     a.typed = ""
     a.full = true
-    Gtk.intercept(0)
     Gtk.text(a.w.title,a.tab_title(a.current))
     if text.is_empty() { return }
     if upper { a.paste(text) }

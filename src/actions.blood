@@ -300,7 +300,7 @@ pub fn dispatch(mut a: App, ev: Event, text: str)
             let i = a.index()
             if !a.hints.is_empty() { a.hint_key(std.text.lower(text),text != std.text.lower(text)) }
             else if a.panes[i].copy_pos.is_some() { a.copy_key(std.text.lower(text),0) }
-            else { a.send_input(text) }
+            else { if a.cfg.hide_mouse { a.set_pointer("none") }; a.send_input(text) }
         },
         16 => if ev.widget == a.w.needle && a.search { a.search_start(text) },
         15 => {

@@ -286,6 +286,34 @@ printf '\033_Ga=a,i=1,r=1,z=100,s=3\033\\'
 read -r line; seq 100; read -r line"""
 
 
+def test_protocol(home):
+    # Collect the bytes received by an application, not just what's visible.
+    script = home / "protocol.py"
+    script.write_text(r"""import os, select, tty, time
+from pathlib import Path
+tty.setraw(0)
+os.write(1,b"\033[>11u\033[?2004h")
+Path("listening").touch()
+buf = b""
+end = time.monotonic() + 5
+while time.monotonic() < end and b"\033[201~" not in buf:
+    if select.select([0],[],[],.1)[0]:
+        buf += os.read(0, 4096)
+Path("keys").write_bytes(buf)
+""")
+    with new_window(home, "-e", sys.executable, script) as app:
+        focus()
+        wait(lambda: (home / "listening").exists())
+        key("a")
+        clipboard("åäö")
+        key("ctrl+shift+v")
+        wait(lambda: (home / "keys").exists())
+        raw = (home / "keys").read_bytes()
+        assert raw == "\033[97u\033[97;1:3u\033[200~åäö\033[201~".encode(), raw
+        assert app.wait(timeout=4) == 0
+    print("Kitty keyboard, key release and bracketed UTF-8 paste: ok")
+
+
 def test_scroll(home):
     with new_window(home) as app:
         win = focus()
@@ -780,7 +808,7 @@ def main():
         (home / ".bashrc").write_text('PS1="felix@lfs:~\\\\$ "\n')
         if os.environ.get("TEST_CASE") == "screenshot":
             return screenshot(home)
-        for case in (test_keyboard, test_scroll, test_shells, test_drag, test_clipboard, test_agent, test_reconnect, test_sets, test_close, test_settings, test_images, test_hints, test_ssh, test_transfer):
+        for case in (test_keyboard, test_protocol, test_scroll, test_shells, test_drag, test_clipboard, test_agent, test_reconnect, test_sets, test_close, test_settings, test_images, test_hints, test_ssh, test_transfer):
             if any(s in case.__name__ for s in os.environ.get("TEST_CASE", "").split(",")):
                 case(home)
 
