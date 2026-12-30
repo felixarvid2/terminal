@@ -1,0 +1,194 @@
+namespace ait
+
+pub struct Hint {
+    pub value: str,
+    pub key: str = "",
+    pub row: u64,
+    pub col: u64,
+    pub end: u64,
+    pub hidden: bool = false,
+}
+
+priv const LETTERS: str = "asdfghjklqwertyuiopzxcvbnm"
+priv const ADDRESSES: str = r"(?i)\b(?:https?://|mailto:)[^\s\x22\x60'<>]+"
+priv const OTHER: str = r"|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b(?:sha256:)?[0-9a-f]{7,64}\b|\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?:/[0-9]{1,2}|:[0-9]{1,5})?\b|(?:~|\.{1,2})?/[\w.@%+~-]+(?:/[\w.@%+~-]+)*/?(?::[0-9]+)*|\b[\w.@%+~-]+(?:/[\w.@%+~-]+)+/?(?::[0-9]+)*|\b[\w-]+\.[A-Za-z]\w{0,7}:[0-9]+(?::[0-9]+)?"
+
+priv fn trim_link(text: str) -> str {
+    let n = text.len()
+    while n > 0 {
+        let c = text.byte(n-1)
+        if c < 128 && (".,:;!?".contains(std.text.from_scalar(c.to_u32())) ||
+           (c == 41 && !text.contains("(")) || (c == 93 && !text.contains("[")) || (c == 125 && !text.contains("{"))) {
+            n -= 1
+        } else { break }
+    }
+    text[0..n].clone()
+}
+
+priv fn match_line(mut items: Vec<Hint>, text: str, re: regex.Matcher, row: u64, cols: u64, width: ui.tokens.WidthMethod) {
+    let pos: u64 = 0
+    let at: u64 = 0
+    while pos < text.len() && items.len() < 1500 {
+        let .Some(span) = re.find_bytes_at(text,pos) else { break }
+        if span.lo < pos || span.hi <= span.lo || !text.is_char_boundary(span.lo) || !text.is_char_boundary(span.hi) { break }
+        let value = trim_link(text[span.lo..span.hi].clone())
+        let start = at+ui.tokens.str_width_range_with(text,pos,span.lo,width,8)
+        at = start+ui.tokens.str_width_range_with(text,span.lo,span.hi,width,8)
+        pos = span.hi
+        if value.len() < 3 || value.len() > 8192 || value != clean(value,false) { continue }
+        if value.len() < 20 && (std.num.parse_u64(value) ?? std.u64.MAX) != std.u64.MAX { continue }
+        let c = start%cols
+        let end = c+ui.tokens.str_width_with(value,width)
+        items.push(Hint { value, row: row+start/cols, col: c, end })
+    }
+}
+
+pub fn find_hints(t: vt.Terminal, links_only: bool) -> Vec<Hint> {
+    let pattern = if links_only { ADDRESSES } else { "$ADDRESSES$OTHER" }
+    let re = regex.Matcher.compile(pattern,regex.CompileOptions { budget: .Runtime }) catch {
+        regex.Refused { .. } => { return [] }
+    }
+    let items: Vec<Hint> = []
+    let line = ""
+    let start: u64 = 0
+    for r in 0..t.rows() {
+        line.push(t.row_text(r))
+        if !t.row_wrapped(r) || r+1 == t.rows() || line.len() > 16384 {
+            match_line(mut items,line,re,start,t.cols(),t.width_method())
+            line = ""
+            start = r+1
+        }
+    }
+    items
+}
+
+priv fn Pane.hint_at(p: Pane, point: vt.AbsPoint) -> Option<Hint> {
+    let row = point.abs_row - (p.term.scrollback_len()-p.term.viewport_offset())
+    if p.term.hyperlink_at(row,point.col) is .Some(explicit) {
+        if safe_uri(explicit.uri) { return .Some(Hint { value: explicit.uri, row, col: point.col, end: point.col+1, hidden: true }) }
+        return .None
+    }
+    for hint in find_hints(p.term,true) {
+        if row < hint.row { continue }
+        let x = (row-hint.row)*p.term.cols()+point.col
+        if x >= hint.col && x < hint.end && safe_uri(hint.value) { return .Some(hint.clone()) }
+    }
+    .None
+}
+
+pub fn App.open_link(mut a: App, value: str, hidden: bool) needs { Gtk } {
+    if !safe_uri(value) { return }
+    // OSC 8 can put a different destination under perfectly innocent text.
+    if hidden || value.contains("@") {
+        a.confirm("link","Open link","Check the destination before opening it.",value,"Open link",false)
+    } else { Gtk.open_uri(a.w.win,value) }
+}
+
+pub fn App.ctrl_click(mut a: App, i: u64, ev: Event) -> bool needs { Gtk } {
+    let point = a.panes[i].point(ev.a,ev.b,a.metrics)
+    if a.panes[i].hint_at(point) is .Some(h) {
+        a.open_link(h.value,h.hidden)
+        return true
+    }
+    false
+}
+
+pub fn App.open_hints(mut a: App) needs { Gtk, Events } {
+    let i = a.index()
+    let items = find_hints(a.panes[i].term,false)
+    let rows = a.panes[i].frame.rows
+    for r in 0..rows.len() {
+        for link in rows[r].links {
+            if safe_uri(link.uri) && items.len() < 1500 {
+                items.push(Hint { value: link.uri.clone(), row: r, col: link.start_col, end: link.end_col, hidden: true })
+            }
+        }
+    }
+    if items.is_empty() { a.notify(a.tr("There are no links, paths or hashes here.")); return }
+    let choices: Vec<str> = []
+    for n in 0..items.len() {
+        let j = items.len()-1-n
+        if choices.len() >= 676 { break }
+        if !choices.contains(items[j].value) { choices.push(items[j].value.clone()) }
+    }
+    for item in mut items {
+        for k in 0..choices.len() {
+            if item.value != choices[k] { continue }
+            let first = k/26
+            let last = k%26
+            if choices.len() > 26 { item.key.push(LETTERS[first..first+1]) }
+            item.key.push(LETTERS[last..last+1])
+            break
+        }
+    }
+    a.hints = move items
+    a.typed = ""
+    a.full = true
+    Gtk.focus(a.w.canvas)
+    Gtk.intercept(1)
+    Gtk.text(a.w.title,a.tr("The letter opens a link and copies the rest. Capital letter: to the command line. Esc: cancel."))
+}
+
+pub fn App.hint_key(mut a: App, name: str, upper: bool) needs { Gtk, Linux, Events } {
+    let text = ""
+    let hidden = false
+    if name == "backspace" { a.typed = ""; a.full = true; return }
+    if name.len() == 1 && LETTERS.contains(name) {
+        a.typed.push(name)
+        let more = false
+        for hint in a.hints {
+            if hint.key == a.typed { text = hint.value.clone(); hidden = hint.hidden; break }
+            if hint.key.starts_with(a.typed) { more = true }
+        }
+        if text.is_empty() && more { a.full = true; return }
+    }
+    a.hints.clear()
+    a.typed = ""
+    a.full = true
+    Gtk.intercept(0)
+    Gtk.text(a.w.title,a.tab_title(a.current))
+    if text.is_empty() { return }
+    if upper { a.paste(text) }
+    else if safe_uri(text) { a.open_link(text,hidden) }
+    else { Gtk.copy(text,0) }
+}
+
+pub fn App.draw_hints(a: App, i: u64) needs { Gtk } {
+    let p = a.panes[i]
+    let f = a.metrics
+    for hint in a.hints {
+        if hint.key.is_empty() || !hint.key.starts_with(a.typed) { continue }
+        let x = p.area.x+6+hint.col.to_i32()*f.cw
+        let y = p.area.y+5+hint.row.to_i32()*f.ch
+        let w = hint.key.len().to_i32()*f.cw
+        Gtk.rect(x-2,y,w+4,f.ch,a.cfg.colors.palette[3],1.0)
+        Gtk.glyphs(x,y,w,f.ch,a.cfg.colors.bg,vt.ATTR_BOLD,hint.key)
+    }
+}
+
+test "hints span wrapped lines and skip ordinary numbers" {
+    let t = vt.Terminal.new(8,18)
+    t.feed_str("https://blood-lang.org/docs/test.\r\n12345678 abcde123\r\n~/foo.c:13")
+    let matches = find_hints(t,false)
+    assert matches.len() == 3
+    assert matches[0].value == "https://blood-lang.org/docs/test"
+    assert matches[1].value == "abcde123" && matches[2].value == "~/foo.c:13"
+    assert matches[1].col == 9
+}
+
+pub fn App.pager(mut a: App) needs { Gtk, Linux, Events, std.sys.Env, std.sys.Fs } {
+    let i = a.index()
+    let cwd = a.panes[i].directory()
+    let history = a.panes[i].term.format_plain(a.cfg.scrollback).trim_end()
+    let fd = Linux.history(history)
+    if fd < 0 { a.notify(a.tr("Cannot open the history.")); return }
+    let script = "set -f\nexec < \"$1\" || exit 1\nif [ -n \"$$PAGER\" ]; then exec $$PAGER; fi\ncommand -v less >/dev/null && exec less +G\nexec more"
+    let path = "/proc/${Linux.pid()}/fd/$fd"
+    let tab = a.tabs.len()
+    a.add(["/bin/sh","-c",script,"pager",path],cwd,"new-tab","",0)
+    if a.tabs.len() == tab { Linux.close(fd); return }
+    let dest = a.index()
+    a.panes[dest].history_fd = fd
+    a.panes[dest].argv.clear()
+    a.tabs[tab].name = a.tr("History")
+}

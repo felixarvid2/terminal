@@ -340,6 +340,28 @@ printf '\r\n\ePq#1;2;0;100;0!72~-!72~-!72~-!72~-!72~-!72~\e\\'
     print("Kitty, Sixel, scrolling, deletion and animation: ok")
 
 
+def test_hints(home):
+    pager = home / "my_pager"
+    pager.write_text('#!/bin/sh\ncat > "$HOME/pager-input"\n')
+    pager.chmod(0o700)
+    env = dict(os.environ, PAGER=str(pager))
+    with process([BIN, "--working-directory", home], home / "hints.log", env=env) as app:
+        focus()
+        type_text("echo /tmp/abcd-ef")
+        key("Return", "ctrl+shift+space")
+        capture("hints")
+        key("a")
+        assert run("xclip", "-o", "-selection", "clipboard") == "/tmp/abcd-ef"
+        key("ctrl+shift+h")
+        wait(lambda: (home / "pager-input").exists())
+        text = (home / "pager-input").read_text()
+        assert "echo /tmp/abcd-ef" in text and "\x1b" not in text, text
+        time.sleep(0.2)
+        key("ctrl+shift+q")
+        assert app.wait(timeout=5) == 0
+    print("path hints and pager over an anonymous file descriptor: ok")
+
+
 def test_agent(home):
     log = home / "agent.log"
     state = home / "state.json"
@@ -402,7 +424,7 @@ def main():
                           LANG="C.UTF-8", LC_MESSAGES=os.environ.get("TEST_LANGUAGE", "C.UTF-8"),
                           GDK_BACKEND="x11")
         (home / ".bashrc").write_text('PS1="felix@lfs:~\\\\$ "\n')
-        for case in (test_keyboard, test_agent, test_sets, test_close, test_settings, test_images):
+        for case in (test_keyboard, test_agent, test_sets, test_close, test_settings, test_images, test_hints):
             if os.environ.get("TEST_CASE","") in case.__name__:
                 case(home)
 

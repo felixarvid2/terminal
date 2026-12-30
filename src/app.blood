@@ -28,6 +28,8 @@ pub struct App {
     pub banner: str = "",
     pub notice_until: u64 = 0,
     pub showing_help: bool = false,
+    pub hints: Vec<Hint> = [],
+    pub typed: str = "",
     pub sheet: Sheet = Sheet {},
     pub sheet_rev: u64 = 0,
     pub search: bool = false,
@@ -160,7 +162,9 @@ pub fn App.redraw(mut a: App, now: u64) needs { Gtk, Events, Linux } {
         let i = a.find(node.pane)
         let active_pane = node.pane == active
         if full || a.panes[i].dirty {
+            if !a.hints.is_empty() { a.panes[i].redraw = true }
             draw_pane(mut a.panes[i],a.metrics,a.cfg,focus && active_pane,full,now)
+            if active_pane && !a.hints.is_empty() { a.draw_hints(i) }
             if split && active_pane {
                 let r = node.rect
                 Gtk.rect(r.x,r.y,r.w,2,a.cfg.colors.palette[4],1.0)
@@ -180,6 +184,7 @@ pub fn App.select_tab(mut a: App, idx: u64) needs { Gtk } {
         p.copy_anchor = .None
         p.matches.clear()
     }
+    a.hints.clear()
     Gtk.intercept(0)
     a.current = idx
     a.resizing = false

@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/mman.h>
 #include <sys/un.h>
 #include <termios.h>
 #include <unistd.h>
@@ -165,4 +166,21 @@ int32_t ait_poll(int32_t master, int32_t peer, int32_t server, int32_t flags, in
     return (fds[0].revents & in ? 1 : 0) | (fds[0].revents & POLLOUT ? 2 : 0)
          | (fds[1].revents & in ? 4 : 0) | (fds[1].revents & POLLOUT ? 8 : 0)
          | (fds[2].revents & in ? 16 : 0);
+}
+
+// Keep the pager's input anonymous. In particular no terminal history is
+// written to $HOME or a temporary filename that might survive a crash.
+int32_t ait_history(BUF(data)) {
+    int fd = memfd_create("terminal-history", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    if (fd < 0) return -1;
+    size_t off = 0;
+    while (off < data_len) {
+        ssize_t n = write(fd, data + off, data_len - off);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 1) { close(fd); return -1; }
+        off += n;
+    }
+    if (fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL) ||
+        lseek(fd, 0, SEEK_SET) < 0) { close(fd); return -1; }
+    return fd;
 }

@@ -84,6 +84,7 @@ pub fn App.show_sheet(mut a: App, s: Sheet) needs { Gtk } {
     let i = a.index()
     a.panes[i].copy_pos = .None
     a.panes[i].copy_anchor = .None
+    a.hints.clear()
     Gtk.intercept(0)
     a.resizing = false
     a.sheet_rev += 1

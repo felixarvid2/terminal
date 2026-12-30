@@ -3,6 +3,7 @@ namespace ait
 pub struct Pane {
     pub id: u64,
     pub fd: i32,
+    pub history_fd: i32 = -1,
     pub watch: u32 = 0,
     pub info: Started = Started {},
     pub term: vt.Terminal,
@@ -59,6 +60,7 @@ pub fn Pane.new(id: u64, fd: i32, cfg: Config, cwd: str, first: str) -> Pane nee
 }
 
 pub fn Pane.close(mut p: Pane, detach: bool) needs { Events, Linux } {
+    if p.history_fd >= 0 { Linux.close(p.history_fd); p.history_fd = -1 }
     Events.unwatch(p.watch)
     p.watch = 0
     if p.fd >= 0 {

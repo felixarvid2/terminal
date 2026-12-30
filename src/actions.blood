@@ -5,6 +5,7 @@ pub fn App.set_pointer(mut a: App, name: str) needs { Gtk } {
 }
 
 pub fn App.pointer_event(mut a: App, ev: Event, text: str) needs { Gtk, Linux, Events } {
+    if !a.hints.is_empty() && (ev.kind == 20 || ev.kind == 23) { a.hint_key("escape",false) }
     if a.resizing {
         let n = a.tabs[a.current].at(a.grab)
         if ev.kind == 21 { a.resizing = false }
@@ -41,6 +42,7 @@ pub fn App.pointer_event(mut a: App, ev: Event, text: str) needs { Gtk, Linux, E
         a.paste(s)
         return
     }
+    if ev.kind == 20 && ev.c == 1 && (ev.mods & 4) != 0 && a.ctrl_click(i,ev) { return }
     if ev.kind == 20 && ev.c == 3 && (a.panes[i].term.modes().mouse_tracking == .None || (ev.mods & 1) != 0) {
         a.menu("context")
         return
@@ -159,6 +161,8 @@ pub fn App.command(mut a: App, what: str)
         "buttons" => Gtk.focus(a.w.add),
         "new-conversation" | "explain" | "explain-screen" | "attach" | "show-sent" | "review" | "send" => a.chat_action(what),
         "agent" => a.toggle_panel(!a.panel),
+        "hints" => a.open_hints(),
+        "open-history" => a.pager(),
         "copy-mode" => a.enter_copy(),
         "search" | "close-search" => a.toggle_search(what == "search"),
         "regex" => {
@@ -192,6 +196,10 @@ priv fn key(mut a: App, ev: Event, text: str)
     let pressed = chord(ev,name)
     let i = a.index()
     let cmd = lookup_key(a.cfg.keys,pressed)
+    if !a.hints.is_empty() {
+        if ev.kind == 12 { a.hint_key(name,(ev.mods & 1) != 0) }
+        return
+    }
     if a.panes[i].copy_pos.is_some() && ev.d == 0 {
         if ev.kind == 12 { a.copy_key(name,ev.mods) }
         return
@@ -259,7 +267,8 @@ pub fn dispatch(mut a: App, ev: Event, text: str)
         12 | 13 => key(mut a,ev,text),
         14 => {
             let i = a.index()
-            if a.panes[i].copy_pos.is_some() { a.copy_key(std.text.lower(text),0) }
+            if !a.hints.is_empty() { a.hint_key(std.text.lower(text),text != std.text.lower(text)) }
+            else if a.panes[i].copy_pos.is_some() { a.copy_key(std.text.lower(text),0) }
             else { a.send_input(text) }
         },
         16 => if ev.widget == a.w.needle && a.search { a.search_start(text) },

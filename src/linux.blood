@@ -2,6 +2,7 @@ namespace ait
 
 pub extern service Linux {
     fn pid() -> u64 = "ait_pid"
+    fn history(text: [u8]) -> i32 = "ait_history"
     fn path(pid: i32, mut dst: [u8]) -> u64 = "ait_path"
     fn save(path: [u8], data: [u8]) -> i32 = "ait_save"
     fn run(args: [u8], replace: i32) -> i32 = "ait_run"
