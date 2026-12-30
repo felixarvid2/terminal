@@ -42,6 +42,8 @@ Det här är en separat förhandsversion. Den kan vara installerad samtidigt som
 | Ctrl+komma | Öppna inställningarna |
 | F11 | Växla helskärm |
 
+I markeringsläget går du ordvis med **w**, **b** och **e**. Med Skift räknas en hel sökväg som ett ord. **V** väljer rader och **Ctrl+V** väljer block. **o** byter ände på markeringen och **%** går till motsvarande parentes. **Esc** tar bort markeringen. Tryck igen för att lämna läget.
+
 Skärmläsare kan läsa den synliga terminaltexten och följa markören via AT-SPI. Med Ctrl+Shift+B går du till knapparna. Tab går vidare och Esc går tillbaka till terminalen.
 
 `ai-terminal-blood --keys` visar alla kommandon och dina kortkommandon. Du kan ändra dem i `~/.config/ai-terminal-blood/config.toml`. Se [exempelfilen](config.toml) och [färger och teman](docs/themes.md).

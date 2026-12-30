@@ -1,0 +1,305 @@
+namespace ait
+
+/// Access one grid row without moving the viewport. A live row can be
+/// outside the visible range while the user is looking at scrollback.
+pub fn absolute_text(t: vt.Terminal, row: u64) -> str {
+    if row >= t.total_rows() { return "" }
+    let sb = t.scrollback_len()
+    if row < sb { return t.scrollback_row_text(row) }
+    let top = sb-t.viewport_offset()
+    if row < top+t.rows() { return t.row_text(row-top) }
+    let a = vt.AbsPoint.new(row,0)
+    let b = vt.AbsPoint.new(row,t.cols()-1)
+    vt.selection_extract_text(t.primary,vt.Selection { anchor: a, focus: b, kind: .Char })
+}
+
+@derive(Copy)
+priv struct Segment { priv start: u64, priv last: u64 }
+
+/// Map word boundaries to cell positions rather than UTF-8 bytes. Uppercase
+/// commands treat a path, for example, as one whitespace-delimited word.
+priv fn segments(text: str, width: ui.tokens.WidthMethod, whole: bool) -> Vec<Segment> {
+    let words: Vec<Segment> = []
+    let i: u64 = 0
+    let x: u64 = 0
+    let previous: u8 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        let end = std.text.cluster_bounded(text,i,text.len()).end
+        if end <= i { break }
+        let cells = ui.tokens.cluster_width_with(text,i,end,width)
+        let kind: u8 = if c <= 32 { 0 }
+            else if whole || c >= 128 || c == '_' || std.text.is_ascii_alnum(c) { 1 } else { 2 }
+        if kind != 0 && cells > 0 {
+            if kind == previous && !words.is_empty() {
+                let j = words.len()-1
+                words[j].last = x
+            } else {
+                words.push(Segment { start: x, last: x })
+            }
+        }
+        previous = kind
+        x += cells
+        i = end
+    }
+    words
+}
+
+priv fn word_motion(t: vt.Terminal, point: vt.AbsPoint, key: str, whole: bool) -> vt.AbsPoint {
+    let row = point.abs_row
+    // Keep navigation bounded while scanning a large run of empty lines.
+    for _ in 0..512 {
+        let words = segments(absolute_text(t,row),t.width_method(),whole)
+        if key == "b" {
+            let i = words.len()
+            while i > 0 {
+                i -= 1
+                let col = words[i].start
+                if row != point.abs_row || col < point.col { return vt.AbsPoint.new(row,col) }
+            }
+            if row == 0 { break }
+            row -= 1
+        } else {
+            for word in words {
+                let col = if key == "e" { word.last } else { word.start }
+                if row != point.abs_row || col > point.col { return vt.AbsPoint.new(row,col) }
+            }
+            if row+1 >= t.total_rows() { break }
+            row += 1
+        }
+    }
+    point
+}
+
+priv fn line_start(t: vt.Terminal, row: u64) -> vt.AbsPoint {
+    let words = segments(absolute_text(t,row),t.width_method(),true)
+    vt.AbsPoint.new(row,if words.is_empty() { 0 } else { words[0].start })
+}
+
+priv fn paragraph(t: vt.Terminal, point: vt.AbsPoint, up: bool) -> vt.AbsPoint {
+    let row = point.abs_row
+    let in_text = !absolute_text(t,row).trim().is_empty()
+    for _ in 0..512 {
+        if up { if row == 0 { break }; row -= 1 }
+        else { if row+1 >= t.total_rows() { break }; row += 1 }
+        if absolute_text(t,row).trim().is_empty() {
+            if in_text { break }
+        } else { in_text = true }
+    }
+    vt.AbsPoint.new(row,0)
+}
+
+priv fn bracket(t: vt.Terminal, point: vt.AbsPoint) -> vt.AbsPoint {
+    let line = absolute_text(t,point.abs_row)
+    let offset: u64 = 0
+    let x: u64 = 0
+    while offset < line.len() && x < point.col {
+        let next = std.text.cluster_bounded(line,offset,line.len()).end
+        if next <= offset { return point }
+        x += ui.tokens.cluster_width_with(line,offset,next,t.width_method())
+        offset = next
+    }
+    if offset >= line.len() || x != point.col { return point }
+    let from = line.byte(offset)
+    let other: u8 = match from {
+        '(' => ')', ')' => '(', '[' => ']', ']' => '[', '{' => '}', '}' => '{',
+        '<' => '>', '>' => '<', _ => return point,
+    }
+    let back = from > other
+    let row = point.abs_row
+    let depth: u64 = 0
+    for _ in 0..512 {
+        let s = absolute_text(t,row)
+        let n = if row == point.abs_row { offset } else if back { s.len().saturating_sub(1) } else { 0 }
+        while n < s.len() {
+            if s.byte(n) == from { depth += 1 }
+            else if s.byte(n) == other {
+                depth = depth.saturating_sub(1)
+                if depth == 0 { return vt.AbsPoint.new(row,ui.tokens.str_width_range_with(s,0,n,t.width_method(),8)) }
+            }
+            if back { if n == 0 { break }; n -= 1 }
+            else { n += 1 }
+        }
+        if back { if row == 0 { break }; row -= 1 }
+        else { if row+1 >= t.total_rows() { break }; row += 1 }
+    }
+    point
+}
+
+priv fn move_copy(t: vt.Terminal, point: vt.AbsPoint, name: str, mods: i32) -> vt.AbsPoint {
+    let ctrl = (mods & 4) != 0
+    let shift = (mods & 1) != 0
+    let last = t.total_rows()-1
+    let right = t.cols()-1
+    let height = t.rows()
+    let top = t.scrollback_len()-t.viewport_offset()
+    let pos = vt.AbsPoint.new(std.num.min(point.abs_row,last),std.num.min(point.col,right))
+    let jump = if ctrl {
+        match name {
+            "left" => "prev-word", "right" => "next-word",
+            "b" => "pageup", "f" => "pagedown", "u" => "halfup", "d" => "halfdown",
+            "home" => "first", "end" => "last", _ => name.clone(),
+        }
+    } else if shift {
+        match name { "h" => "high", "m" => "middle", "l" => "low", "g" => "last", _ => name.clone() }
+    } else { name.clone() }
+    match jump {
+        "left" | "h" => pos.col = pos.col.saturating_sub(1),
+        "right" | "l" => pos.col += 1,
+        "up" | "k" => pos.abs_row = pos.abs_row.saturating_sub(1),
+        "down" | "j" => pos.abs_row += 1,
+        "pageup" => pos.abs_row = pos.abs_row.saturating_sub(height),
+        "pagedown" => pos.abs_row += height,
+        "halfup" => pos.abs_row = pos.abs_row.saturating_sub(std.num.max(1,height/2)),
+        "halfdown" => pos.abs_row += std.num.max(1,height/2),
+        "home" | "0" => pos.col = 0,
+        "end" | "$" => pos.col = right,
+        "first" | "g" => pos = vt.AbsPoint.new(0,0),
+        "last" => pos = vt.AbsPoint.new(if t.is_alt_screen() { last } else { t.scrollback_len()+t.cursor().row },0),
+        "high" => pos = line_start(t,top),
+        "middle" => pos = line_start(t,top+(height-1)/2),
+        "low" => pos = line_start(t,top+height-1),
+        "^" => pos = line_start(t,pos.abs_row),
+        "prev-word" => pos = word_motion(t,pos,"b",true),
+        "next-word" => pos = word_motion(t,pos,"w",true),
+        "w" | "e" | "b" => pos = word_motion(t,pos,jump,shift),
+        "{" | "}" => pos = paragraph(t,pos,jump == "{"),
+        "%" => pos = bracket(t,pos),
+        _ => {},
+    }
+    vt.AbsPoint.new(std.num.min(pos.abs_row,last),std.num.min(pos.col,right))
+}
+
+priv fn start_point(t: vt.Terminal) -> vt.AbsPoint {
+    let bottom = t.scrollback_len()-t.viewport_offset()+t.rows()-1
+    let row = std.num.min(bottom,t.scrollback_len()+t.cursor().row)
+    vt.AbsPoint.new(row,std.num.min(t.cols()-1,t.cursor().col))
+}
+
+/// Absolute row indexes are relative to the oldest retained row. Keep both
+/// ends of the selection attached to their text as history is evicted.
+pub fn Pane.track_copy(mut p: Pane, old_cols: u64, old_alt: bool, old_base: u64) {
+    let .Some(pos) = p.copy_pos else { return }
+    if old_alt != p.term.is_alt_screen() || old_cols != p.term.cols() {
+        p.copy_pos = .Some(start_point(p.term))
+        p.copy_anchor = .None
+        p.term.clear_selection()
+        p.redraw = true
+        return
+    }
+    let lost = if old_alt { 0 } else { p.term.primary.evicted_rows.saturating_sub(old_base) }
+    let last = p.term.total_rows()-1
+    let focus = vt.AbsPoint.new(std.num.min(pos.abs_row.saturating_sub(lost),last),pos.col)
+    p.copy_pos = .Some(focus)
+    if p.copy_anchor is .Some(before) {
+        let anchor = vt.AbsPoint.new(std.num.min(before.abs_row.saturating_sub(lost),last),before.col)
+        p.copy_anchor = .Some(anchor)
+        p.term.set_selection(vt.Selection { anchor, focus, kind: p.copy_kind })
+    }
+}
+
+pub fn App.enter_copy(mut a: App) needs { Gtk, Events } {
+    let i = a.index()
+    let pos = start_point(a.panes[i].term)
+    a.panes[i].copy_pos = .Some(pos)
+    a.panes[i].copy_anchor = .None
+    a.panes[i].term.clear_selection()
+    a.panes[i].marks.offered = false
+    a.full = true
+    Gtk.focus(a.w.canvas)
+    a.notify(a.tr("Move with the arrows or as in vi. v: select, V: whole lines, Ctrl+v: a block. Esc: leave."))
+}
+
+pub fn App.copy_key(mut a: App, name: str, mods: i32) needs { Gtk, Events } {
+    let i = a.index()
+    let .Some(point) = a.panes[i].copy_pos else { return }
+    let ctrl = (mods & 4) != 0
+    let selecting = a.panes[i].copy_anchor.is_some()
+    let pos = point
+    if name == "escape" && selecting {
+        a.panes[i].copy_anchor = .None
+        a.panes[i].term.clear_selection()
+    } else if name == "enter" || name == "escape" || (ctrl && name == "c") ||
+              (!ctrl && (name == "y" || name == "q" || name == "i")) {
+        if name == "enter" || name == "y" || (name == "c" && selecting) { a.panes[i].copy_selection(true) }
+        else { a.panes[i].term.clear_selection() }
+        a.panes[i].copy_pos = .None
+        a.panes[i].copy_anchor = .None
+        a.full = true
+        a.notify("")
+        return
+    } else if name == "v" || name == "space" {
+        let kind: vt.SelectionKind = if ctrl { .Block } else if (mods & 1) != 0 { .Line } else { .Char }
+        if selecting && kind == a.panes[i].copy_kind {
+            a.panes[i].copy_anchor = .None
+            a.panes[i].term.clear_selection()
+        } else {
+            if !selecting { a.panes[i].copy_anchor = .Some(pos) }
+            a.panes[i].copy_kind = kind
+        }
+    } else if name == "o" {
+        if a.panes[i].copy_anchor is .Some(anchor) {
+            a.panes[i].copy_anchor = .Some(pos)
+            pos = anchor
+        }
+    } else { pos = move_copy(a.panes[i].term,point,name,mods) }
+    let top = a.panes[i].term.scrollback_len()-a.panes[i].term.viewport_offset()
+    let height = a.panes[i].term.rows()
+    a.panes[i].copy_pos = .Some(pos)
+    if pos.abs_row < top { a.panes[i].show_row(pos.abs_row) }
+    else if pos.abs_row >= top+height { a.panes[i].show_row(pos.abs_row-height+1) }
+    if a.panes[i].copy_anchor is .Some(anchor) {
+        let kind = a.panes[i].copy_kind
+        a.panes[i].term.set_selection(vt.Selection { anchor, focus: pos, kind })
+    }
+    a.full = true
+}
+
+test "copy motions use cell widths and inspect hidden live rows without moving the viewport" {
+    let t = vt.Terminal.new(3,40)
+    t.feed("  åäö 終端 a/b\r\n\r\n  a(b(c)\r\nd) end")
+    t.scroll(.Top)
+    assert absolute_text(t,3) == "d) end"
+    let start = line_start(t,0)
+    assert start == vt.AbsPoint.new(0,2)
+    let next = move_copy(t,start,"w",0)
+    assert next == vt.AbsPoint.new(0,6)
+    assert move_copy(t,next,"e",0).col == 8
+    let path = move_copy(t,next,"right",4)
+    assert path.col == 11
+    assert move_copy(t,path,"e",1).col == 13
+    assert move_copy(t,path,"w",0).col == 12
+    assert move_copy(t,path,"b",0) == next
+    assert move_copy(t,path,"}",1) == vt.AbsPoint.new(1,0)
+    let open = vt.AbsPoint.new(2,3)
+    let close = vt.AbsPoint.new(3,1)
+    assert bracket(t,open) == close && bracket(t,close) == open
+    assert t.viewport_offset() == 1
+}
+
+test "screen-relative copy motions work on a single row" {
+    let t = vt.Terminal.new(1,5)
+    t.feed("  abc")
+    let p = vt.AbsPoint.new(0,0)
+    assert move_copy(t,p,"m",1) == vt.AbsPoint.new(0,2)
+    assert move_copy(t,p,"left",0) == p
+    assert move_copy(t,p,"b",4) == p
+    assert move_copy(t,p,"g",1) == p
+}
+
+test "scrollback eviction moves both ends of a selection and reflow clears it" {
+    let t = vt.Terminal.with_config(vt.Config { scrollback: .Lines(6) })
+    t.resize(4,32)
+    for n in 1..2049u64 { t.feed_str("$n\r\n") }
+    let base = t.primary.evicted_rows
+    assert base > 2
+    let p = Pane { id: 1, fd: -1, term: move t, copy_pos: .Some(vt.AbsPoint.new(5,2)),
+                   copy_anchor: .Some(vt.AbsPoint.new(4,1)) }
+    p.track_copy(32,false,base-2)
+    assert p.copy_pos == .Some(vt.AbsPoint.new(3,2))
+    assert p.copy_anchor == .Some(vt.AbsPoint.new(2,1))
+    assert p.term.selection().is_some()
+    p.term.resize(4,40)
+    p.track_copy(32,false,base)
+    assert p.term.selection().is_none() && p.copy_anchor.is_none()
+}

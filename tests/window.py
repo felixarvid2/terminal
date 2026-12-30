@@ -104,7 +104,17 @@ def test_keyboard(home):
         type_text("printf 'first line\\nmore blood123\\n'")
         key("Return", "ctrl+shift+f")
         type_text("blood")
+        def highlighted():
+            return pixel_count(screen_bytes(), b"\x58\x5b\x70")
+        wait(lambda: highlighted() > 650)
+        literal = highlighted()
         capture("search")
+        key("ctrl+a")
+        type_text("blood[0-9]+")
+        wait(lambda: highlighted() < literal - 450)
+        x("mousemove", 958, 735, "click", 1)
+        wait(lambda: highlighted() > literal + 300)
+        capture("regex")
         key("Escape", "ctrl+shift+p")
         type_text("rename-tab")
         capture("palette")
@@ -128,6 +138,10 @@ def test_keyboard(home):
         key("ctrl+shift+alt+c")
         assert "more blood123" in run("xclip", "-o", "-selection", "clipboard")
         key("ctrl+shift+x", "k", "0", "v", "l", "l", "l", "y")
+        assert run("xclip", "-o", "-selection", "clipboard") == "more"
+        key("ctrl+shift+x", "k", "0", "w", "v", "e", "o", "ctrl+c")
+        assert run("xclip", "-o", "-selection", "clipboard") == "blood123"
+        key("ctrl+shift+x", "k", "0", "w", "v", "Escape", "b", "space", "e", "Return")
         assert run("xclip", "-o", "-selection", "clipboard") == "more"
         clipboard("echo one > pasted\necho two >> pasted\n")
         key("ctrl+shift+v")

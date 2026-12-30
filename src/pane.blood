@@ -120,7 +120,11 @@ pub fn Pane.resize(mut p: Pane, area: Rect, cw: i32, ch: i32) needs { Events, Li
     let rows = std.num.clamp((area.h - 10) / ch, 1, 1000).to_u16()
     let w = std.num.min(area.w, cols.to_i32() * cw).to_u16()
     let h = std.num.min(area.h, rows.to_i32() * ch).to_u16()
+    let old_cols = p.term.cols()
+    let old_alt = p.term.is_alt_screen()
+    let old_base = p.term.primary.evicted_rows
     p.term.resize_with_pixels(vt.GridSize.new(rows.to_u64(), cols.to_u64()), .Some(vt.PixelSize.new(w.to_u32(), h.to_u32())))
+    p.track_copy(old_cols,old_alt,old_base)
     p.marks.remap(p.term)
     p.pending_size = window_size(rows, cols, w, h)
     p.flush()
@@ -181,7 +185,11 @@ priv fn osc_event(mut p: Pane, event: vt.OscExtEvent, clipboard: bool) needs { G
 priv fn Pane.feed(mut p: Pane, bytes: [u8], replay: bool, clipboard: bool) needs { Events, Linux, Gtk } {
     let now = Events.now()
     p.updated = now
+    let old_cols = p.term.cols()
+    let old_alt = p.term.is_alt_screen()
+    let old_base = p.term.primary.evicted_rows
     feed_marked(mut p.term, mut p.marks, bytes, now, p.cwd)
+    p.track_copy(old_cols,old_alt,old_base)
     if p.term.modes().sync_output {
         if p.sync_start == 0 { p.sync_start = now }
     } else { p.sync_start = 0 }
