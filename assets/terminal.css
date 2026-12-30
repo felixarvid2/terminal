@@ -1,4 +1,4 @@
-/* The Blood controller supplies the seven colours from the active theme. */
+/* The Blood controller supplies colours from the active theme. */
 * { font-family: "Ubuntu Sans", sans-serif; font-size: 11pt; }
 window, headerbar, entry, textview, textview text, button, label {
   color: @ink;
@@ -9,6 +9,13 @@ window, headerbar, entry, textview, textview text, button, label {
 }
 window { background-color: @base; }
 decoration { border-radius: 12px; box-shadow: 0 0 0 1px @edge, 0 8px 26px alpha(black, .24); }
+window.solid-csd decoration {
+  background: @base;
+  border: 1px solid @edge;
+  box-shadow: none;
+  border-radius: 0;
+}
+window.solid-csd headerbar { border-radius: 0; }
 headerbar { padding: 5px 9px; min-height: 34px; background: @base; border: 0; border-radius: 12px 12px 0 0; }
 button {
   background: transparent;
