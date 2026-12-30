@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import shutil
 import subprocess as sp
 import sys
 import tempfile
@@ -283,6 +284,89 @@ FILM = r"""film() { printf '\033_Ga=%s,i=1,q=2,f=24,s=1,v=1,%s;%s\033\\' "$@"; }
 film T c=40,r=10 /wAA; film f z=100 AAD/
 printf '\033_Ga=a,i=1,r=1,z=100,s=3\033\\'
 read -r line; seq 100; read -r line"""
+
+
+def test_scroll(home):
+    with new_window(home) as app:
+        win = focus()
+        geom = dict(line.split("=", 1) for line in x("getwindowgeometry", "--shell", win).splitlines())
+        width, height = int(geom["WIDTH"]), int(geom["HEIGHT"])
+        type_text("seq 1 400")
+        key("Return", "shift+Page_Up")
+        time.sleep(.2)
+
+        def pinned():
+            return pixel_count(screen_bytes(), b"\x58\x5b\x70") >= width * 10
+
+        wait(pinned)
+        capture("pinned")
+        x("mousemove", "--window", win, 100, 72, "click", 1)
+        wait(lambda: not pinned())
+        # Drag from the top of the scrollback to roughly the middle.
+        x("mousemove", "--window", win, width-9, 75, "mousedown", 1)
+        x("mousemove", "--window", win, width-9, height//2)
+        x("mouseup", 1)
+        wait(pinned)
+        capture("dragged")
+        x("mousemove", "--window", win, width-9, height-12, "click", 1)
+        wait(lambda: not pinned())
+        key("ctrl+shift+q")
+        assert app.wait(timeout=5) == 0
+    print("pinned command, jump to prompt and scrollbar drag: ok")
+
+
+def test_shells(home):
+    original = os.environ["SHELL"]
+    (home / ".zshrc").write_text('PROMPT="zsh %% "\n')
+    for shell in ("bash", "zsh", "fish"):
+        path = shutil.which(shell)
+        if not path:
+            print("optional shell unavailable:", shell)
+            continue
+        os.environ["SHELL"] = path
+        with new_window(home) as app:
+            focus()
+            time.sleep(.2)
+            clipboard("unmodified")
+            type_text(f"echo output-{shell}")
+            key("Return")
+            time.sleep(.3)
+            key("ctrl+shift+alt+c")
+            capture(shell)
+            out = run("xclip", "-o", "-selection", "clipboard")
+            assert out.strip() == f"output-{shell}", (shell, repr(out))
+            key("ctrl+shift+q")
+            assert app.wait(timeout=5) == 0
+        print(f"{shell} command markers and copy: ok")
+    os.environ["SHELL"] = original
+
+
+def test_clipboard(home):
+    config = home / "config/ai-terminal-blood/config.toml"
+    query = home / "query.py"
+    query.write_text(r"""import os, select, tty
+tty.setraw(0)
+os.write(1,b"\033]52;c;?\007")
+assert not select.select([0],[],[],.35)[0], "clipboard read was answered"
+open("query-done","w").close()
+""")
+    for allow in (True, False):
+        config.write_text(f"[terminal]\nclipboard_write = {str(allow).lower()}\n")
+        with new_window(home) as app:
+            focus()
+            clipboard("unchanged")
+            type_text(r"printf '\033]52;c;SGVqIQ==\007'")
+            key("Return")
+            time.sleep(.2)
+            assert run("xclip", "-o", "-selection", "clipboard") == ("Hej!" if allow else "unchanged")
+            if allow:
+                type_text("python3 query.py")
+                key("Return")
+                wait(lambda: (home / "query-done").exists())
+            key("ctrl+shift+q")
+            assert app.wait(timeout=5) == 0
+    config.unlink()
+    print("OSC 52 write policy and clipboard read refusal: ok")
 
 
 def test_images(home):
@@ -563,8 +647,8 @@ def main():
         (home / ".bashrc").write_text('PS1="felix@lfs:~\\\\$ "\n')
         if os.environ.get("TEST_CASE") == "screenshot":
             return screenshot(home)
-        for case in (test_keyboard, test_agent, test_sets, test_close, test_settings, test_images, test_hints, test_ssh, test_transfer):
-            if os.environ.get("TEST_CASE","") in case.__name__:
+        for case in (test_keyboard, test_scroll, test_shells, test_clipboard, test_agent, test_sets, test_close, test_settings, test_images, test_hints, test_ssh, test_transfer):
+            if any(s in case.__name__ for s in os.environ.get("TEST_CASE", "").split(",")):
                 case(home)
 
 

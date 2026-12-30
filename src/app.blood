@@ -25,6 +25,8 @@ pub struct App {
     pub buffer: Vec<u8>,
     pub grab: str = "",
     pub resizing: bool = false,
+    pub scroll_drag: u64 = 0,
+    pub scroll_grab: i32 = 0,
     pub pointer: str = "",
     pub banner: str = "",
     pub notice_until: u64 = 0,
@@ -189,6 +191,7 @@ pub fn App.select_tab(mut a: App, idx: u64) needs { Gtk } {
     Gtk.intercept(0)
     a.current = idx
     a.resizing = false
+    a.scroll_drag = 0
     a.layout = true
     Gtk.focus(a.w.canvas)
 }

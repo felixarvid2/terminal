@@ -1,5 +1,27 @@
 namespace ait
 
+/// The lifetime row survives scrollback eviction. On a column resize VT
+/// remaps the mark by sequence, so wrapped prompts follow the edited grid.
+@derive(Copy)
+pub struct LineMark {
+    pub row: u64 = 0,
+    pub sequence: u64 = 0,
+}
+
+priv fn here(t: vt.Terminal) -> LineMark {
+    let row = t.scrollback_len() + t.cursor().row
+    let pos = LineMark { row: t.primary.evicted_rows + row }
+    let marks = t.primary.marks
+    let i = marks.len()
+    while i > 0 {
+        i -= 1
+        let .Some(mark) = marks.get(i) else { break }
+        if mark.abs_row < row { break }
+        if mark.abs_row == row { pos.sequence = std.num.max(pos.sequence,marks.sequence_at(i) ?? 0) }
+    }
+    pos
+}
+
 pub struct Finished {
     pub command: str = "",
     pub output: str = "",
@@ -7,7 +29,8 @@ pub struct Finished {
     pub directory: str = "",
     pub server: str = "",
     pub elapsed: u64 = 0,
-    pub row: u64 = 0,
+    pub start: LineMark = LineMark {},
+    pub end: LineMark = LineMark {},
 }
 
 pub fn Finished.failed(f: Finished) -> bool {
@@ -21,7 +44,8 @@ pub struct Marks {
     priv raw: std.bytes.Bytes = std.bytes.Bytes.new(),
     priv dropped: bool = false,
     priv started: u64 = 0,
-    priv row: u64 = 0,
+    priv start: LineMark = LineMark {},
+    priv reflow: u64 = 0,
     priv command: str = "",
     priv hidden: bool = false,
     pub running: bool = false,
@@ -53,7 +77,7 @@ priv fn Marks.capture(mut m: Marks, bytes: [u8]) {
     }
 }
 
-priv fn Marks.finish(mut m: Marks, code: i32, now: u64, cols: u64, cwd: str) {
+priv fn Marks.finish(mut m: Marks, code: i32, now: u64, t: vt.Terminal, cwd: str) {
     if !m.running { return }
     m.running = false
     m.changed = true
@@ -61,12 +85,12 @@ priv fn Marks.finish(mut m: Marks, code: i32, now: u64, cols: u64, cwd: str) {
     if !m.hidden {
         // Parse the bounded capture separately. Never let control sequences,
         // prompts, or replies from this parser reach the real terminal.
-        let view_term = vt.Terminal.new(3, std.num.clamp(cols, 8, 1024))
+        let view_term = vt.Terminal.new(3, std.num.clamp(t.cols(), 8, 1024))
         view_term.feed(m.raw.view_of())
         let output = view_term.format_plain(10000).trim_matches("\n")
         let directory = if m.remote_dir.is_empty() { cwd.clone() } else { m.remote_dir.clone() }
         let done = Finished { command: m.command.clone(), output: short(output, 100000), status: code,
-                              directory, server: m.remote.clone(), elapsed: now - m.started, row: m.row }
+                              directory, server: m.remote.clone(), elapsed: now - m.started, start: m.start, end: here(t) }
         m.offered = done.failed()
         if m.history.len() >= 32 { let _ = try m.history.remove(0) }
         m.history.push(move done)
@@ -74,12 +98,17 @@ priv fn Marks.finish(mut m: Marks, code: i32, now: u64, cols: u64, cwd: str) {
     m.raw.clear()
 }
 
-priv fn Marks.mark(mut m: Marks, msg: str, now: u64, row: u64, cols: u64, cwd: str) {
+priv fn Marks.mark(mut m: Marks, msg: str, now: u64, t: vt.Terminal, cwd: str) {
     let parts = msg.split(";")
     if parts.len() < 2 { return }
     match parts[1] {
-        "A" | "B" => { m.prompt = true; m.running = false },
+        "A" | "B" => {
+            if parts[1] == "A" || !m.prompt { m.start = here(t) }
+            m.prompt = true
+            m.running = false
+        },
         "C" => {
+            if !m.prompt { m.start = here(t) }
             m.running = true
             m.prompt = false
             m.raw.clear()
@@ -87,7 +116,6 @@ priv fn Marks.mark(mut m: Marks, msg: str, now: u64, row: u64, cols: u64, cwd: s
             m.hidden = false
             m.dropped = false
             m.started = now
-            m.row = row
             m.offered = false
             for part in parts {
                 if part.starts_with("cmdline=") { m.command = decoded(part[8..part.len()]) }
@@ -99,7 +127,7 @@ priv fn Marks.mark(mut m: Marks, msg: str, now: u64, row: u64, cols: u64, cwd: s
         },
         "D" => {
             let code = std.num.parse_i64(parts.get_cloned(2) ?? "") ?? -1
-            m.finish(std.num.clamp(code, -1, 65535).to_i32(), now, cols, cwd)
+            m.finish(std.num.clamp(code, -1, 65535).to_i32(), now, t, cwd)
         },
         "ait-server" => {
             if parts.len() > 2 && parts[2].starts_with("server=") { m.remote = single_line(decoded(parts[2][7..parts[2].len()]), 128) }
@@ -135,7 +163,7 @@ pub fn feed_marked(mut vt_term: vt.Terminal, mut m: Marks, bytes: [u8], now: u64
             vt_term.feed(piece)
             m.capture(piece)
             if vt_term.is_alt_screen() { m.hidden = true }
-            m.mark(osc, now, vt_term.scrollback_len() + vt_term.cursor().row, vt_term.cols(), cwd)
+            m.mark(osc, now, vt_term, cwd)
             start = i
         } else if c == 27 { m.state = 3 }
         else if m.state == 3 || c < 32 || m.osc.len() >= 16384 { m.state = 0 }
@@ -203,4 +231,62 @@ test "private commands, empty grep and SIGINT do not offer context" {
 
 pub fn Marks.running_command(m: Marks) -> str {
     if m.running && !m.hidden { m.command.clone() } else { "" }
+}
+
+pub fn Marks.remap(mut m: Marks, t: vt.Terminal) {
+    if m.reflow == t.primary.reflow_gen { return }
+    m.reflow = t.primary.reflow_gen
+    if m.history.is_empty() && m.start.sequence == 0 { return }
+    let rows: Map<u64,u64> = Map.new()
+    let marks = t.primary.marks
+    for i in 0..marks.len() {
+        let .Some(item) = marks.get(i) else { break }
+        rows.insert(marks.sequence_at(i) ?? 0, t.primary.evicted_rows+item.abs_row)
+    }
+    m.start.row = rows.get(m.start.sequence) ?? m.start.row
+    for f in mut m.history {
+        f.start.row = rows.get(f.start.sequence) ?? f.start.row
+        f.end.row = rows.get(f.end.sequence) ?? f.end.row
+    }
+}
+
+pub struct Heading { pub text: str, pub target: u64 }
+
+pub fn Marks.heading(m: Marks, t: vt.Terminal) -> Option<Heading> {
+    if t.is_alt_screen() || t.viewport_offset() == 0 { return .None }
+    let base = t.primary.evicted_rows
+    let top = base + t.scrollback_len() - t.viewport_offset()
+    if m.running && !m.hidden && !m.command.is_empty() && m.start.row < top {
+        return .Some(Heading { text: single_line(m.command, 1024), target: m.start.row.saturating_sub(base) })
+    }
+    let n = m.history.len()
+    while n > 0 {
+        n -= 1
+        let f = m.history[n]
+        if f.start.row < top && top < f.end.row && !f.command.is_empty() {
+            return .Some(Heading { text: single_line(f.command,1024), target: f.start.row.saturating_sub(base) })
+        }
+    }
+    .None
+}
+
+test "pinned command follows a wrapped prompt across resize and history eviction" {
+    let t = vt.Terminal.with_config(vt.Config { scrollback: .Lines(6) })
+    t.resize(4,32)
+    let m = Marks {}
+    feed_marked(mut t,mut m,"\x1b]133;A\x07test$ \x1b]133;B\x07seq 20\r\n\x1b]133;C;cmdline=seq%2020\x07",1,"")
+    for n in 1..2049u64 { feed_marked(mut t,mut m,"$n\r\n",2,"") }
+    feed_marked(mut t,mut m,"\x1b]133;D;0\x07\x1b]133;A\x07$ ",3,"")
+    assert m.heading(t).is_none()
+    t.scroll(.Delta(2))
+    let heading = m.heading(t) ?? Heading { text:"", target:99 }
+    assert heading.text == "seq 20" && heading.target == 0
+    assert m.history[0].start.row < t.primary.evicted_rows
+    let a = vt.Terminal.new(3,40)
+    let b = Marks {}
+    feed_marked(mut a,mut b,"a long string before the prompt\r\n\x1b]133;A\x07shell$ echo\r\n\x1b]133;C;cmdline=echo\x07hi\r\n\x1b]133;D;0\x07",4,"")
+    assert b.history[0].start.row == 1
+    a.resize(3,12)
+    b.remap(a)
+    assert b.history[0].start.row == 3
 }

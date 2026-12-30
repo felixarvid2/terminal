@@ -170,7 +170,7 @@ priv fn draw_row(p: Pane, r: u64, f: Metrics, cfg: Config, focus: bool, fg: u32,
                  1, cfg.colors.palette[4], 1.0)
     }
     for item in p.marks.history {
-        if item.row == abs && item.failed() { Gtk.rect(p.area.x+1, y, 3, f.ch, cfg.colors.palette[1], 1.0) }
+        if !p.term.is_alt_screen() && item.start.row == p.term.primary.evicted_rows+abs && item.failed() { Gtk.rect(p.area.x+1, y, 3, f.ch, cfg.colors.palette[1], 1.0) }
     }
     if p.copy_pos is .Some(pos) {
         if pos.abs_row == abs { Gtk.rect(x + pos.col.to_i32()*f.cw, y+f.ch-3, f.cw, 3, cfg.colors.palette[4], 1.0) }
@@ -186,7 +186,8 @@ pub fn draw_pane(mut p: Pane, f: Metrics, cfg: Config, focus: bool, full: bool, 
     let fg = pack_color(p.term.palette_color(.Foreground))
     let media = p.pictures.visible() || p.term.kitty_placement_count() > 0
     if media { p.pictures.prepare(p.term,a,f,now) }
-    let all = p.redraw || full || p.frame.dirty == .Full || media
+    let all = p.redraw || full || p.frame.dirty == .Full || media || p.pinned.is_some()
+    p.pinned = .None
     Gtk.clip(a.x, a.y, a.w, a.h)
     if all { Gtk.rect(a.x,a.y,a.w,a.h,bg,cfg.opacity) }
     for r in 0..p.frame.rows.len() {
@@ -201,17 +202,26 @@ pub fn draw_pane(mut p: Pane, f: Metrics, cfg: Config, focus: bool, full: bool, 
         }
     }
     p.pictures.present(a,false)
+    if cfg.sticky && p.term.selection().is_none() && p.copy_pos.is_none() && p.matches.is_empty() {
+        if p.marks.heading(p.term) is .Some(heading) {
+            let text = "↑  ${heading.text}"
+            let width = ui.tokens.str_width_with(text,p.term.width_method()).to_i32() * f.cw
+            Gtk.rect(a.x,a.y,a.w,f.ch+5,cfg.colors.selection,1.0)
+            Gtk.rect(a.x,a.y+f.ch+4,a.w,1,cfg.colors.palette[4],1.0)
+            Gtk.glyphs(a.x+6,a.y+2,width,f.ch,fg,vt.ATTR_BOLD,text)
+            p.pinned = .Some(heading.target)
+        }
+    }
     let scroll = p.frame.scroll
     let total = scroll.scrollback_len + scroll.viewport_rows
     let bar = a.x+a.w-6
     Gtk.rect(bar, a.y, 6, a.h, bg, cfg.opacity)
-    if scroll.scrollback_len > 0 && a.h > 20 {
-        let h = std.num.max(18, (a.h.to_u64()*scroll.viewport_rows/total).to_i32())
-        let y = (scroll.viewport_offset*(a.h-h).to_u64()/scroll.scrollback_len).to_i32()
-        Gtk.rect(bar,a.y+a.h-h-y,4,h,cfg.colors.selection,1.0)
+    let thumb = p.thumb()
+    if thumb.h > 0 {
+        Gtk.rect(bar,thumb.y,4,thumb.h,cfg.colors.selection,1.0)
         for item in p.marks.history {
-            if item.failed() && item.row < total {
-                Gtk.rect(bar,a.y+(a.h.to_u64()*item.row/total).to_i32(),5,2,cfg.colors.palette[1],1.0)
+            if item.failed() && item.start.row >= p.term.primary.evicted_rows && item.start.row-p.term.primary.evicted_rows < total {
+                Gtk.rect(bar,a.y+(a.h.to_u64()*(item.start.row-p.term.primary.evicted_rows)/total).to_i32(),5,2,cfg.colors.palette[1],1.0)
             }
         }
     }

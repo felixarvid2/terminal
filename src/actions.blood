@@ -6,6 +6,14 @@ pub fn App.set_pointer(mut a: App, name: str) needs { Gtk } {
 
 pub fn App.pointer_event(mut a: App, ev: Event, text: str) needs { Gtk, Linux, Events } {
     if !a.hints.is_empty() && (ev.kind == 20 || ev.kind == 23) { a.hint_key("escape",false) }
+    if a.scroll_drag > 0 {
+        let i = a.find(a.scroll_drag)
+        if i < a.panes.len() && (ev.kind == 21 || ev.kind == 22) {
+            a.panes[i].drag_scroll(ev.b,a.scroll_grab)
+        }
+        if ev.kind == 21 { a.scroll_drag = 0 }
+        return
+    }
     if a.resizing {
         let n = a.tabs[a.current].at(a.grab)
         if ev.kind == 21 { a.resizing = false }
@@ -36,6 +44,25 @@ pub fn App.pointer_event(mut a: App, ev: Event, text: str) needs { Gtk, Linux, E
     if (ev.kind == 20 || ev.kind == 24) && a.tabs[a.current].active != id {
         a.tabs[a.current].active = id
         a.full = true
+    }
+    if (ev.kind == 20 && ev.c == 1) || (ev.kind == 22 && ev.c == 0) {
+        let thumb = a.panes[i].thumb()
+        if thumb.w > 0 && ev.a >= thumb.x {
+            a.set_pointer("pointer")
+            if ev.kind == 20 {
+                a.scroll_drag = id
+                a.scroll_grab = if thumb.contains(ev.a,ev.b) { ev.b-thumb.y } else { thumb.h/2 }
+                if !thumb.contains(ev.a,ev.b) { a.panes[i].drag_scroll(ev.b,a.scroll_grab) }
+            }
+            return
+        }
+        if a.panes[i].pinned is .Some(target) {
+            if ev.b < a.panes[i].area.y+5+a.metrics.ch {
+                a.set_pointer("pointer")
+                if ev.kind == 20 { a.panes[i].show_row(target) }
+                return
+            }
+        }
     }
     if ev.kind == 24 {
         let s = drop_text(text,ev.c == 1) catch { Problem { message } => { a.notify(a.tr(message)); return } }

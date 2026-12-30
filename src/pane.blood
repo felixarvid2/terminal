@@ -30,6 +30,7 @@ pub struct Pane {
     pub matches: Vec<vt.SearchMatch> = [],
     pub current_match: u64 = 0,
     pub dragged: Option<vt.AbsPoint> = .None,
+    pub pinned: Option<u64> = .None,
     pub copy_pos: Option<vt.AbsPoint> = .None,
     pub copy_kind: vt.SelectionKind = .Char,
     pub copy_anchor: Option<vt.AbsPoint> = .None,
@@ -116,6 +117,7 @@ pub fn Pane.resize(mut p: Pane, area: Rect, cw: i32, ch: i32) needs { Events, Li
     let w = std.num.min(area.w, cols.to_i32() * cw).to_u16()
     let h = std.num.min(area.h, rows.to_i32() * ch).to_u16()
     p.term.resize_with_pixels(vt.GridSize.new(rows.to_u64(), cols.to_u64()), .Some(vt.PixelSize.new(w.to_u32(), h.to_u32())))
+    p.marks.remap(p.term)
     p.pending_size = window_size(rows, cols, w, h)
     p.flush()
 }
@@ -247,4 +249,32 @@ pub fn Pane.step_command(mut p: Pane, older: bool) {
     let pos = p.term.scrollback_len() - p.term.viewport_offset()
     let dest = if older { p.term.prev_prompt_row(pos) } else { p.term.next_prompt_row(pos) }
     p.show_row(dest ?? (if older { 0 } else { p.term.scrollback_len() }))
+}
+
+pub fn Pane.thumb(p: Pane) -> Rect {
+    let a = p.area
+    let sb = p.term.scrollback_len()
+    if sb == 0 || a.h <= 20 || a.w <= 10 { return Rect {} }
+    let h = std.num.max(18, (a.h.to_u64()*p.term.rows()/(p.term.rows()+sb)).to_i32())
+    let y = (p.term.viewport_offset()*(a.h-h).to_u64()/sb).to_i32()
+    Rect { x: a.x+a.w-7, y: a.y+a.h-h-y, h, w: 7 }
+}
+
+pub fn Pane.drag_scroll(mut p: Pane, y: i32, grab: i32) {
+    let travel = p.area.h - p.thumb().h
+    if travel <= 0 { return }
+    let yy = std.num.clamp(y - p.area.y - grab, 0, travel)
+    let target = (yy.to_u64()*p.term.scrollback_len()+travel.to_u64()/2)/travel.to_u64()
+    p.show_row(target)
+}
+
+test "dragging the scrollbar reaches both ends and preserves the grab point" {
+    let p = Pane { id: 1, fd: -1, area: Rect { x:10,y:15,w:320,h:300 }, term: vt.Terminal.new(10,30) }
+    for i in 0..110u64 { p.term.feed_str("$i\r\n") }
+    let thumb = p.thumb()
+    assert thumb.y+thumb.h == 315
+    p.drag_scroll(15+thumb.h/2,thumb.h/2)
+    assert p.term.viewport_offset() == p.term.scrollback_len() && p.thumb().y == 15
+    p.drag_scroll(500,thumb.h/2)
+    assert p.term.viewport_offset() == 0 && p.thumb() == thumb
 }
