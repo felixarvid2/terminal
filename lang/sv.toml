@@ -1,6 +1,6 @@
 # Svenska. Till vänster den engelska texten, som den står i programmet.
 #
-# Ett nytt språk: kopiera filen till ~/.config/ai-terminal/languages/de.toml
+# Ett nytt språk: kopiera filen till ~/.config/ai-terminal-blood/languages/de.toml
 # (de för tyska), översätt det som står till höger och starta om terminalen.
 # {ord} byts mot något annat och ska stå kvar. Det som saknas visas på engelska.
 
@@ -333,7 +333,7 @@
 "{n} h ago" = "för {n} h sedan"
 "{n} min ago" = "för {n} min sedan"
 "… and {n} more lines" = "… och {n} rader till"
-"ai-terminal [--working-directory DIR | --set NAME | --resume NUMBER] [-e COMMAND [ARGUMENTS...]]\n\n  -e, --                   run a command instead of the shell; the rest is its own\n  --working-directory DIR  start there\n  --set NAME               open the tabs that have been saved under this name\n  --list                   what goes on in the background, without a window\n  --resume NUMBER          show it in a window again\n  --end NUMBER             end the programs in it\n  --check [QUESTION]       try the connection to the AI agent, and ask it something\n  --keys                   every command and its keys, for [keys] in the settings\n  --version\n  --help\n\nSettings: ~/.config/ai-terminal/config.toml" = "ai-terminal [--working-directory KATALOG | --set NAMN | --resume NUMMER] [-e KOMMANDO [ARGUMENT...]]\n\n  -e, --                       kör ett kommando i stället för skalet; resten är dess eget\n  --working-directory KATALOG  börja där\n  --set NAMN                   öppna flikarna som har sparats under det här namnet\n  --list                       det som körs i bakgrunden, utan fönster\n  --resume NUMMER              visa det i ett fönster igen\n  --end NUMMER                 avsluta programmen i det\n  --check [FRÅGA]              prova förbindelsen med AI-agenten, och fråga den något\n  --keys                       alla kommandon och deras tangenter, för [keys] i inställningarna\n  --version\n  --help\n\nInställningar: ~/.config/ai-terminal/config.toml"
+"ai-terminal-blood [--working-directory DIR | --set NAME | --resume NUMBER] [-e COMMAND [ARGUMENTS...]]\n\n  -e, --                   run a program instead of the shell\n  --working-directory DIR  start in this directory\n  --set NAME               open a named set of tabs and panes\n  --list                   list detached sessions\n  --resume NUMBER          resume a session\n  --end NUMBER             end a detached session\n  --check [QUESTION]       contact the local AI agent\n  --keys                   list commands and shortcuts\n  --version, -V\n  --help, -h\n\nSettings: ~/.config/ai-terminal-blood/config.toml\n" = "ai-terminal-blood [--working-directory KATALOG | --set NAMN | --resume NUMMER] [-e KOMMANDO [ARGUMENT...]]\n\n  -e, --                       kör ett program i stället för skalet\n  --working-directory KATALOG  börja i den här katalogen\n  --set NAMN                   öppna en uppsättning flikar och rutor\n  --list                       visa sessioner i bakgrunden\n  --resume NUMMER              öppna en session i ett fönster\n  --end NUMMER                 avsluta en session i bakgrunden\n  --check [FRÅGA]              kontakta den lokala AI-agenten\n  --keys                       visa kommandon och kortkommandon\n  --version, -V\n  --help, -h\n\nInställningarna finns i ~/.config/ai-terminal-blood/config.toml\n"
 
 "Ask a question or use Ctrl+Shift+E to explain an error. Review the text with Ctrl+Enter before sending." = "Ställ en fråga eller använd Ctrl+Shift+E för att förklara ett fel. Granska texten med Ctrl+Enter innan du skickar."
 "Edit the text below. Send with Enter. Esc returns to your question." = "Redigera texten nedan. Skicka med Enter. Esc tar dig tillbaka till frågan."
@@ -369,3 +369,5 @@
 "Open this SSH connection manually to retain its extra options." = "Öppna SSH-anslutningen manuellt för att behålla extra alternativ."
 "Could not move the tab." = "Det gick inte att flytta fliken."
 "Selected commands are from another pane. Choose attachments again." = "De valda kommandona hör till en annan ruta. Välj på nytt vad som ska följa med."
+"Previous" = "Föregående"
+"Next" = "Nästa"

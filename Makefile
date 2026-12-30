@@ -26,7 +26,7 @@ test: check
 	$(BLOOD) test --frozen --offline
 
 lint: deps
-	$(BLOOD) lint --frozen --offline
+	$(BLOOD) lint --frozen
 
 integration: build
 	python3 tests/keeper.py "$(BIN)"

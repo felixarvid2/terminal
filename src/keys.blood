@@ -86,14 +86,14 @@ pub fn commands() -> Vec<Command> {
     ]
 }
 
-pub fn key_list(cmds: Vec<Command>) -> str {
+pub fn key_list(cmds: Vec<Command>, words: Map<str,str>) -> str {
     let out = ""
     for cmd in cmds {
         out.push(cmd.name)
         out.push("\t")
         out.push(std.text.join(cmd.keys, ", "))
         out.push("\t")
-        out.push(cmd.label)
+        out.push(clean(translate(words,cmd.label),false))
         out.push("\n")
     }
     out

@@ -12,7 +12,9 @@ pub fn main() -> u8 {
 priv fn run(args: Vec<str>) -> u8 needs { Gtk, std.sys.Random, std.sys.Process, Events, Linux, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let opt = parse_args(args) catch {
         Usage { arg } => {
-            std.sys.Stdio.eprintln("$NAME: $arg?\n\n$HELP")
+            let words = language(data_path(),base_dir("XDG_CONFIG_HOME",".config"))
+            let help = clean(translate(words,HELP),true)
+            std.sys.Stdio.eprintln("$NAME: ${shown(arg)}?\n\n$help")
             return 2
         }
     }
@@ -26,10 +28,11 @@ priv fn run(args: Vec<str>) -> u8 needs { Gtk, std.sys.Random, std.sys.Process, 
     }
     let text = match opt.action {
         .Version => "$NAME $VERSION\n",
-        .Help => HELP,
+        .Help => clean(translate(language(data_path(),base_dir("XDG_CONFIG_HOME",".config")),HELP),true),
         .Keys => {
-            let cfg = load_config(base_dir("XDG_CONFIG_HOME",".config"),true) ?? Config { keys: commands() }
-            key_list(cfg.keys)
+            let dir = base_dir("XDG_CONFIG_HOME",".config")
+            let cfg = load_config(dir,true) ?? Config { keys: commands() }
+            key_list(cfg.keys,language(data_path(),dir))
         },
         .Window | .Resume | .OpenSet => { return app(opt) },
         _ => { return 1 },
