@@ -320,6 +320,8 @@ priv fn App.timeout(a: App) -> i32 needs { Events } {
 }
 
 pub fn app(opts: Options) -> u8 needs { Gtk, Events, Linux, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random } {
+    let reports = "${base_dir("XDG_STATE_HOME",".local/state")}/crash"
+    Linux.report_init(reports,"$NAME $VERSION\nPID ${Linux.pid()}\nGTK 3 / Cairo\n")
     let data = data_path()
     let win = Gtk.window("$data/assets/fonts")
     if win == 0 {
@@ -351,6 +353,11 @@ pub fn app(opts: Options) -> u8 needs { Gtk, Events, Linux, std.sys.Env, std.sys
     }
     if a.exiting { std.sys.Stdio.eprintln(a.banner); return 1 }
     if !problem.is_empty() { a.notify(problem) }
+    else if Linux.report_unread() != 0 {
+        let msg = a.tr("The previous window crashed. See the local report in {path}.").replace("{path}","$reports/last-crash.txt")
+        std.sys.Stdio.eprintln("$NAME: ${single_line(msg,1024)}")
+        a.notify(msg)
+    }
     a.refresh_titles()
     a.door = Door.listen()
     Gtk.show(win)

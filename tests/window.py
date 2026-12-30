@@ -274,6 +274,47 @@ def test_close(home):
     print("close confirmation, leave running and end from CLI: ok")
 
 
+def test_crash(home):
+    import signal
+    import resource
+
+    def no_core():
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+    # Terminate only the disposable GUI, keeping its real PTY helper alive.
+    report = home / "state/ai-terminal-blood/crash/last-crash.txt"
+    before = home / "before-crash.pid"
+    with process([BIN, "--working-directory", home], home / "crash.log",
+                 preexec_fn=no_core, env=dict(os.environ, AI_ACP_SECRET="private-key")) as app:
+        focus()
+        type_text("echo $$ > before-crash.pid; echo private-content")
+        key("Return")
+        wait(lambda: before.exists() and before.stat().st_size)
+        app.send_signal(signal.SIGABRT)
+        assert app.wait(timeout=5) == -signal.SIGABRT
+        assert report.stat().st_mode & 0o777 == 0o600
+        assert report.parent.stat().st_mode & 0o777 == 0o700
+        lines = report.read_text().splitlines()
+        assert lines[0].startswith("ai-terminal-blood ") and lines[1:] == [
+            f"PID {app.pid}", "GTK 3 / Cairo", "SIGABRT"]
+        assert "private" not in report.read_text()
+    wait(lambda: run(BIN, "--list"))
+    log = home / "after-crash.log"
+    with process([BIN], log) as app:
+        focus()
+        wait(lambda: str(report) in log.read_text())
+        capture("after-crash")
+        assert not (report.parent / "unread").exists()
+        type_text("echo $$ > after-crash.pid")
+        key("Return")
+        after = home / "after-crash.pid"
+        wait(lambda: after.exists() and after.read_text() == before.read_text())
+        key("ctrl+shift+q")
+        assert app.wait(timeout=5) == 0
+    assert not run(BIN, "--list")
+    print("local metadata-only crash report, one-time notice and live shell recovery: ok")
+
+
 def test_pressure(home):
     # The first program pauses halfway through reading and must get exactly
     # what was pasted. The second stops reading entirely. End must still work
@@ -905,7 +946,7 @@ def main():
         (home / ".bashrc").write_text('PS1="felix@lfs:~\\\\$ "\n')
         if os.environ.get("TEST_CASE") == "screenshot":
             return screenshot(home)
-        for case in (test_keyboard, test_protocol, test_scroll, test_shells, test_drag, test_clipboard, test_agent, test_reconnect, test_sets, test_reopen, test_close, test_pressure, test_settings, test_images, test_hints, test_ssh, test_transfer):
+        for case in (test_keyboard, test_protocol, test_scroll, test_shells, test_drag, test_clipboard, test_agent, test_reconnect, test_sets, test_reopen, test_close, test_crash, test_pressure, test_settings, test_images, test_hints, test_ssh, test_transfer):
             if any(s in case.__name__ for s in os.environ.get("TEST_CASE", "").split(",")):
                 case(home)
 

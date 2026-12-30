@@ -1,6 +1,8 @@
 namespace ait
 
 pub extern service Linux {
+    fn report_init(path: [u8], description: [u8]) = "ait_report_init"
+    fn report_unread() -> i32 = "ait_report_unread"
     fn pid() -> u64 = "ait_pid"
     fn history(text: [u8]) -> i32 = "ait_history"
     fn path(pid: i32, mut dst: [u8]) -> u64 = "ait_path"

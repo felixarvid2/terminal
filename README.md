@@ -79,6 +79,10 @@ name = "Skal"
 cwd = "~"
 ```
 
+### Om fönstret kraschar
+
+Vid en allvarlig felsignal sparar programmet en lokal rapport i `~/.local/state/ai-terminal-blood/crash/last-crash.txt`. Nästa fönster visar var filen ligger. Den innehåller bara programnamn, version, processnummer, grafikbibliotek och signal. Endast den senaste rapporten sparas. Den skickas aldrig iväg.
+
 ## Bygga från källkod
 
 Använd [Blood 0.0.27](https://github.com/anomalyco/blood/releases/tag/v0.0.27). I Debian 13 behövs följande byggverktyg och bibliotek.
