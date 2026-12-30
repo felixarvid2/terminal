@@ -22,10 +22,9 @@ priv fn live_book(source: Book, live: Vec<Started>, used: Vec<u64>) -> Book {
         for old in source.tabs[t].nodes {
             if old.pane == 0 { continue }
             let place = source.places[old.pane-1]
-            let found = false
-            for s in live {
-                if s.id == place.session && s.child == place.child && !used.contains(s.id) { found = true; break }
-            }
+            let found = for s in live {
+                if s.id == place.session && s.child == place.child && !used.contains(s.id) { break true }
+            } else { false }
             if !found { tab.remove(old.pane) }
         }
         if tab.nodes.is_empty() { continue }
@@ -73,6 +72,12 @@ priv fn has_id(g: Group, id: u64) -> bool {
     false
 }
 
+// A resumed or ended group no longer has matching detached sessions.
+// Failure to remove its metadata must never undo a successful attach.
+priv fn forget_group(path: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => { return } }
+}
+
 pub fn end_group(id: u64) -> bool needs { Linux, std.sys.Env, std.sys.Fs } {
     for g in groups() {
         if !has_id(g,id) { continue }
@@ -86,7 +91,7 @@ pub fn end_group(id: u64) -> bool needs { Linux, std.sys.Env, std.sys.Fs } {
             Linux.close(fd)
             if n == 0 || (n > 0 && reply[0] != FINISHED) { ok = false }
         }
-        if ok && !g.path.is_empty() { let _ = try std.sys.Fs.remove(g.path) }
+        if ok && !g.path.is_empty() { forget_group(g.path) }
         return ok
     }
     false
@@ -97,7 +102,7 @@ pub fn App.attach_group(mut a: App, id: u64) -> bool
     for g in groups() {
         if id > 0 && !has_id(g,id) { continue }
         a.open_book(g.book)?
-        if !g.path.is_empty() { let _ = try std.sys.Fs.remove(g.path) }
+        if !g.path.is_empty() { forget_group(g.path) }
         return true
     }
     if id > 0 { fail Problem { message: "It is not in the background any more." } }

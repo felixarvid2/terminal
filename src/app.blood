@@ -167,7 +167,7 @@ pub fn App.redraw(mut a: App, now: u64) needs { Gtk, Events, Linux } {
         let active_pane = node.pane == active
         if full || a.panes[i].dirty {
             if !a.hints.is_empty() { a.panes[i].redraw = true }
-            draw_pane(mut a.panes[i],a.metrics,a.cfg,focus && active_pane,full,now)
+            draw_pane(mut a.panes[i],a.metrics,a.cfg,Paint { focus: focus && active_pane, full, now })
             if active_pane && !a.hints.is_empty() { a.draw_hints(i) }
             if split && active_pane {
                 let r = node.rect
@@ -221,14 +221,14 @@ pub fn App.remove(mut a: App, id: u64, detach: bool) needs { Gtk, Events, Linux 
     if i == a.panes.len() || tab == a.tabs.len() { return }
     if !a.sheet.kind.is_empty() { a.dismiss() }
     if !detach && a.panes[i].info.shell {
-        if a.closed.len() >= 20 { let _ = try a.closed.remove(0) }
+        if a.closed.len() >= 20 { let _ = a.closed.remove(0) ?? return }
         a.closed.push(a.panes[i].directory())
     }
     a.panes[i].close(detach)
-    let _ = try a.panes.swap_remove(i)
+    let _ = a.panes.swap_remove(i) ?? return
     a.tabs[tab].remove(id)
     if a.tabs[tab].nodes.is_empty() {
-        let _ = try a.tabs.remove(tab)
+        let _ = a.tabs.remove(tab) ?? return
         if a.current > 0 && (a.current > tab || a.current == a.tabs.len()) { a.current -= 1 }
     }
     if a.tabs.is_empty() { a.exiting = true }

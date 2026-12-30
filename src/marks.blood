@@ -92,7 +92,7 @@ priv fn Marks.finish(mut m: Marks, code: i32, now: u64, t: vt.Terminal, cwd: str
         let done = Finished { command: m.command.clone(), output: short(output, 100000), status: code,
                               directory, server: m.remote.clone(), elapsed: now - m.started, start: m.start, end: here(t) }
         m.offered = done.failed()
-        if m.history.len() >= 32 { let _ = try m.history.remove(0) }
+        if m.history.len() >= 32 { let _ = m.history.remove(0) ?? return }
         m.history.push(move done)
     }
     m.raw.clear()

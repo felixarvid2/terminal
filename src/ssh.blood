@@ -50,7 +50,7 @@ pub fn ssh_call(args: Vec<str>) -> Option<SshCall> {
     if c.server.is_empty() || c.server.starts_with("-") || c.server.len() > 1024 || c.server != clean(c.server,false) { return .None }
     if i < args.len() {
         if i+1 == args.len() && args[i].starts_with(OURS) {
-            if !c.options.is_empty() && c.options[0] == "-t" { let _ = try c.options.remove(0) }
+            if !c.options.is_empty() && c.options[0] == "-t" { let _ = c.options.remove(0) ?? return .None }
         } else { c.shell = false }
     }
     .Some(move c)
@@ -98,10 +98,12 @@ priv fn compact(script: str) -> str {
     out
 }
 
+priv struct ShellScripts { priv bash: str, priv zsh: str, priv fish: str }
+
 /// The login shell can be sh, bash, zsh or fish. Encode characters where
 /// their quoting rules differ. The inner shell receives only a fixed script
 /// with quoted data and the integration files shipped with the application.
-pub fn ssh_command(server: str, dir: str, bash: str, zsh: str, fish: str) -> str {
+priv fn ssh_command(server: str, dir: str, scripts: ShellScripts) -> str {
     let script = r#"s=${SHELL:-/bin/sh}
 n=${s##*/}
 export COLORTERM=truecolor
@@ -125,6 +127,7 @@ if [ -r "$__ait_f" ]; then . "$__ait_f"; break; fi
 done
 unset __ait_f
 "#)
+    let bash = scripts.bash
     let cut = bash.find("# PS0 needs") ?? 0
     script.push(compact(bash[cut..bash.len()].clone()))
     script.push(r#"AIT_END
@@ -136,7 +139,7 @@ rmdir "$AIT_DIR"
 unset AIT_DIR
 __ait_away=1
 "#)
-    script.push(compact(zsh))
+    script.push(compact(scripts.zsh))
     script.push(r#"AIT_END
 if [ -n "${ZDOTDIR+x}" ]; then export AIT_ZDOTDIR="$ZDOTDIR"; fi
 export AIT_DIR ZDOTDIR="$AIT_DIR"
@@ -145,7 +148,7 @@ exec "$s" -l
 fi;;
 fish) here
 exec "$s" -l -C "#)
-    let fish_script = "set -g __ait_away 1\n${compact(fish)}"
+    let fish_script = "set -g __ait_away 1\n${compact(scripts.fish)}"
     script.push(quote(fish_script))
     script.push(";;\nesac\nexec \"$$s\" -l\n")
     let safe = ""
@@ -178,7 +181,7 @@ pub fn ssh(args: Vec<str>) -> u8 needs { Linux, std.sys.Env, std.sys.Fs, std.sys
             if !bash.is_empty() && !zsh.is_empty() && !fish.is_empty() {
                 argv.push("-t")
                 for arg in c.words() { argv.push(arg.clone()) }
-                argv.push(ssh_command(c.name(),dir,bash,zsh,fish))
+                argv.push(ssh_command(c.name(),dir,ShellScripts { bash, zsh, fish }))
                 integrate = true
             }
         }
@@ -232,7 +235,7 @@ test "pass through commands, batch jobs and noninteractive SSH options unchanged
     }
     assert !(ssh_call(["-o","ProxyCommand=x","host"]) ?? SshCall {}).reusable
     assert ssh_call(["-p"]).is_none() && ssh_call(["--","-v"]).is_none()
-    let script = ssh_command("a'b\u{1b}c;","/tmp/a'b $(x)","ok","ok","ok")
+    let script = ssh_command("a'b\u{1b}c;","/tmp/a'b $(x)",ShellScripts { bash: "ok", zsh: "ok", fish: "ok" })
     let body = script[OURS.len()..script.len()-1]
     assert !body.contains("'") && !body.contains("!") && !body.contains("`") && !body.contains("\n")
 }

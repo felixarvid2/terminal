@@ -48,7 +48,7 @@ priv fn Pane.current_command(p: Pane) -> str {
 
 pub fn App.snapshot(a: App, purpose: Purpose, ids: Vec<u64>) -> Book
     needs { Linux, std.sys.Env, std.sys.Fs } fails { Problem } {
-    let b = Book { purpose: purpose.clone() }
+    let b = Book { purpose }
     let policy: Option<Privacy> = if purpose == .Set { .Some(privacy(agent_file()?)?) } else { .None }
     for t in 0..a.tabs.len() {
         let tab = a.tabs[t].clone()
@@ -113,8 +113,9 @@ pub fn App.open_book(mut a: App, book: Book) needs { Gtk, Linux, Events, std.sys
             else { fail Problem { message: "Cannot open directory $cwd" } }
         }
         if book.purpose == .Detached {
-            let found = false
-            for item in live { if item.id == place.session && item.child == place.child { found = true; break } }
+            let found = for item in live {
+                if item.id == place.session && item.child == place.child { break true }
+            } else { false }
             if !found { fail Problem { message: "It is not in the background any more." } }
         }
         dirs.push(move cwd)
@@ -165,7 +166,9 @@ pub fn App.save_set(mut a: App, name: str, replace: bool)
     if !valid_name(name) { fail Problem { message: "A set needs a name, without / and not with a dot first." } }
     let path = "${a.dir}/sets/$name.toml"
     if !replace && (std.sys.Fs.exists(path) ?? true) {
-        a.confirm("replace-set","Save the tabs as","Tabs have already been saved under that name. What you have changed in the file yourself goes away.",name,"Replace",true)
+        a.confirm(Confirmation { kind: "replace-set", title: "Save the tabs as",
+            text: "Tabs have already been saved under that name. What you have changed in the file yourself goes away.",
+            value: name.clone(), accept: "Replace" })
         return
     }
     let book = a.snapshot(.Set,a.targets(a.tabs.len()))?

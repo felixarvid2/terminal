@@ -87,7 +87,9 @@ pub fn App.paste(mut a: App, text: str) needs { Gtk, Linux, Events } {
     if text.len() > 4194280 { a.notify(a.tr("That is too much to drop here.")); return }
     let s = paste_text(text)
     if s.contains("\n") || s.contains("\t") {
-        a.confirm("paste","Paste several lines?","The program in the terminal may run each line at once.",s,"Paste",true)
+        a.confirm(Confirmation { kind: "paste", title: "Paste several lines?",
+            text: "The program in the terminal may run each line at once.",
+            value: s.clone(), accept: "Paste" })
     } else { a.paste_approved(s) }
 }
 

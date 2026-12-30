@@ -69,8 +69,8 @@ priv fn Pictures.store(mut pics: Pictures, img: vt.KittyImage, now: u64) -> bool
             if !animating || pics.cache[i].next == 0 { pics.cache[i].next = deadline }
             return true
         }
-        pics.used -= pics.cache[i].pixels.len()
-        let _ = try pics.cache.swap_remove(i)
+        let removed = pics.cache.swap_remove(i) ?? return false
+        pics.used -= removed.pixels.len()
         break
     }
     let size = img.width.to_u64()*img.height.to_u64()
@@ -162,8 +162,8 @@ pub fn Pictures.prepare(mut pics: Pictures, t: vt.Terminal, area: Rect, f: Metri
     let i: u64 = 0
     while i < pics.cache.len() {
         if !pics.cache[i].visible {
-            pics.used -= pics.cache[i].pixels.len()
-            let _ = try pics.cache.swap_remove(i)
+            let removed = pics.cache.swap_remove(i) ?? return
+            pics.used -= removed.pixels.len()
             continue
         }
         let deadline = pics.cache[i].next

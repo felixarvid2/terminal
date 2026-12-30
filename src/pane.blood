@@ -174,7 +174,7 @@ priv fn osc_event(mut p: Pane, event: vt.OscExtEvent, clipboard: bool) needs { G
     }
 }
 
-pub fn Pane.feed(mut p: Pane, bytes: [u8], replay: bool, clipboard: bool) needs { Events, Linux, Gtk } {
+priv fn Pane.feed(mut p: Pane, bytes: [u8], replay: bool, clipboard: bool) needs { Events, Linux, Gtk } {
     let now = Events.now()
     p.updated = now
     feed_marked(mut p.term, mut p.marks, bytes, now, p.cwd)

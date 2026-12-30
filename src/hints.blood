@@ -80,7 +80,9 @@ pub fn App.open_link(mut a: App, value: str, hidden: bool) needs { Gtk } {
     if !safe_uri(value) { return }
     // OSC 8 can put a different destination under perfectly innocent text.
     if hidden || value.contains("@") {
-        a.confirm("link","Open link","Check the destination before opening it.",value,"Open link",false)
+        a.confirm(Confirmation { kind: "link", title: "Open link",
+            text: "Check the destination before opening it.",
+            value: value.clone(), accept: "Open link", warn: false })
     } else { Gtk.open_uri(a.w.win,value) }
 }
 

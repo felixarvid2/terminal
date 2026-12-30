@@ -49,9 +49,9 @@ pub fn App.filter(mut a: App, needle: str) needs { Gtk } {
     s.shown.clear()
     s.rows.clear()
     s.cursor = 0
-    if !s.text.is_empty() { let _ = label(a.w.rows,s.text,"",true,false) }
+    if !s.text.is_empty() { let _ = label(a.w.rows,s.text,"",.Wrap) }
     if s.kind == "paste" || s.kind == "link" || s.kind == "inspect" {
-        let _ = label(a.w.rows,shown(short(s.value,12000)),"code",true,false)
+        let _ = label(a.w.rows,shown(short(s.value,12000)),"code",.Wrap)
     }
     for i in 0..s.choices.len() {
         let item = s.choices[i]
@@ -62,7 +62,7 @@ pub fn App.filter(mut a: App, needle: str) needs { Gtk } {
         s.shown.push(i)
         s.rows.push(w)
     }
-    if s.search && s.rows.is_empty() { let _ = label(a.w.rows,a.tr("No matches"),"dim",true,false) }
+    if s.search && s.rows.is_empty() { let _ = label(a.w.rows,a.tr("No matches"),"dim",.Wrap) }
     Gtk.reveal(a.w.list_scroll,0)
     a.sheet = move s
 }
@@ -162,10 +162,20 @@ pub fn App.edit(mut a: App, kind: str, title: str, value: str) needs { Gtk } {
     a.show_sheet(s)
 }
 
-pub fn App.confirm(mut a: App, kind: str, title: str, text: str, value: str, accept: str, warn: bool) needs { Gtk } {
-    let s = Sheet { kind: kind.clone(), title: a.tr(title), text: a.tr(text), value: value.clone(), targets: [a.tabs[a.current].active] }
+pub struct Confirmation {
+    pub kind: str,
+    pub title: str,
+    pub text: str,
+    pub value: str,
+    pub accept: str,
+    pub warn: bool = true,
+}
+
+pub fn App.confirm(mut a: App, dialog: Confirmation) needs { Gtk } {
+    let s = Sheet { kind: dialog.kind.clone(), title: a.tr(dialog.title), text: a.tr(dialog.text),
+                    value: dialog.value.clone(), targets: [a.tabs[a.current].active] }
     s.option(a.tr("Cancel"),"dismiss","")
-    s.option(a.tr(accept),"accept",if warn { "danger" } else { "primary" })
+    s.option(a.tr(dialog.accept),"accept",if dialog.warn { "danger" } else { "primary" })
     a.show_sheet(s)
 }
 
@@ -243,7 +253,9 @@ pub fn App.accept(mut a: App, action: str)
             let id = std.num.parse_u64(action) ?? 0
             let _ = a.attach_group(id) catch { Problem { message } => { a.notify(a.tr(message)); return } }
         },
-        "end-background" => a.confirm("end-group","End it", "The running programs will be stopped.",action,"End it",true),
+        "end-background" => a.confirm(Confirmation { kind: "end-group", title: "End it",
+            text: "The running programs will be stopped.",
+            value: action.clone(), accept: "End it" }),
         "end-group" => {
             let ok = end_group(std.num.parse_u64(value) ?? 0)
             a.notify(a.tr(if ok { "It has been ended." } else { "It is not in the background any more." }))

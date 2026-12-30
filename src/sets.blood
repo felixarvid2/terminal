@@ -87,7 +87,7 @@ priv fn Book.parse_node(mut b: Book, mut tab: Tab, doc: toml.Value, path: str) f
 }
 
 pub fn parse_book(doc: toml.Value, purpose: Purpose) -> Book fails { Problem } {
-    let b = Book { purpose: purpose.clone() }
+    let b = Book { purpose }
     let .Table(fields) = doc else { fail Problem { message: "Expected a set of tabs." } }
     for field in fields {
         if field.key != "tab" && (field.key != "current" || purpose == .Set) {

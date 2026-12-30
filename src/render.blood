@@ -177,7 +177,10 @@ priv fn draw_row(p: Pane, r: u64, f: Metrics, cfg: Config, focus: bool, fg: u32,
     } else { paint_cursor(p, r, f, cfg, focus, bg) }
 }
 
-pub fn draw_pane(mut p: Pane, f: Metrics, cfg: Config, focus: bool, full: bool, now: u64) needs { Gtk } {
+@derive(Copy)
+pub struct Paint { pub focus: bool, pub full: bool, pub now: u64 }
+
+pub fn draw_pane(mut p: Pane, f: Metrics, cfg: Config, paint: Paint) needs { Gtk } {
     let a = p.area
     if a.w <= 0 || a.h <= 0 { return }
     let old = p.frame.cursor
@@ -185,8 +188,8 @@ pub fn draw_pane(mut p: Pane, f: Metrics, cfg: Config, focus: bool, full: bool, 
     let bg = pack_color(p.term.palette_color(.Background))
     let fg = pack_color(p.term.palette_color(.Foreground))
     let media = p.pictures.visible() || p.term.kitty_placement_count() > 0
-    if media { p.pictures.prepare(p.term,a,f,now) }
-    let all = p.redraw || full || p.frame.dirty == .Full || media || p.pinned.is_some()
+    if media { p.pictures.prepare(p.term,a,f,paint.now) }
+    let all = p.redraw || paint.full || p.frame.dirty == .Full || media || p.pinned.is_some()
     p.pinned = .None
     Gtk.clip(a.x, a.y, a.w, a.h)
     if all { Gtk.rect(a.x,a.y,a.w,a.h,bg,cfg.opacity) }
@@ -198,7 +201,7 @@ pub fn draw_pane(mut p: Pane, f: Metrics, cfg: Config, focus: bool, full: bool, 
     p.pictures.present(a,true)
     for r in 0..p.frame.rows.len() {
         if all || p.frame.rows[r].dirty || row_cursor(old, r) || row_cursor(p.frame.cursor, r) {
-            draw_row(p, r, f, cfg, focus, fg, bg)
+            draw_row(p, r, f, cfg, paint.focus, fg, bg)
         }
     }
     p.pictures.present(a,false)

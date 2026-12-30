@@ -117,7 +117,7 @@ priv fn App.ask(mut a: App, explain: str, review: bool)
     }
     let ep = endpoint(doc)?
     let q = if editing { short(text,600) } else { a.chat.question.clone() }
-    if a.chat.turns.len() >= 16 { let _ = try a.chat.turns.remove(0) }
+    if a.chat.turns.len() >= 16 { let _ = a.chat.turns.remove(0) ?? return }
     a.chat.turns.push(Turn { question: q, target: id })
     a.chat.history.clear()
     a.chat.picked.clear()
@@ -207,16 +207,16 @@ pub fn App.chat_action(mut a: App, action: str)
 priv fn App.render_turn(a: App, t: u64) needs { Gtk } {
     let turn = a.chat.turns[t]
     let body = a.w.conversation
-    let _ = label(body,turn.question,"question",true,false)
-    if !turn.warning.is_empty() { let _ = label(body,a.tr(turn.warning),"warn",true,false) }
+    let _ = label(body,turn.question,"question",.Wrap)
+    if !turn.warning.is_empty() { let _ = label(body,a.tr(turn.warning),"warn",.Wrap) }
     for i in 0..turn.answer.len() {
         let block = turn.answer[i]
-        let w = label(body,block.text,block.style,true,false)
+        let w = label(body,block.text,block.style,.Wrap)
         if block.style != "code" {
             Gtk.markup(w,emphasis(block.text))
             continue
         }
-        if !block.caution.is_empty() { let _ = label(body,"⚠  ${a.tr(block.caution)}","warn",true,false) }
+        if !block.caution.is_empty() { let _ = label(body,"⚠  ${a.tr(block.caution)}","warn",.Wrap) }
         let buttons = row(body,5,false)
         let token = "${a.chat.revision}/$t/$i"
         if block.insert { let _ = button(buttons,a.tr("Insert"),"insert/$token","flat") }
@@ -248,9 +248,9 @@ priv fn App.render_chat(a: App) needs { Gtk } {
     Gtk.tag(a.w.status,"success",flag(status == "Ready"))
     Gtk.tag(a.w.status,"warn",flag(status != "Ready"))
     if approving {
-        let _ = label(body,a.tr("The agent asks for permission:"),"head",true,false)
-        let _ = label(body,ap.title,"title",true,false)
-        if !ap.arguments.is_empty() { let _ = label(body,ap.arguments,"code",true,false) }
+        let _ = label(body,a.tr("The agent asks for permission:"),"head",.Wrap)
+        let _ = label(body,ap.title,"title",.Wrap)
+        if !ap.arguments.is_empty() { let _ = label(body,ap.arguments,"code",.Wrap) }
         let controls = row(body,4,false)
         let _ = button(controls,a.tr("Deny"),"permission/$rev/deny","danger")
         if !ap.once.is_empty() { let _ = button(controls,a.tr("Allow once"),"permission/$rev/once","flat") }
@@ -258,12 +258,12 @@ priv fn App.render_chat(a: App) needs { Gtk } {
         return
     }
     if a.chat.review {
-        let _ = label(body,a.tr("See what will be sent"),"head",true,false)
-        let _ = label(body,a.tr("Edit the text below. Send with Enter. Esc returns to your question."),"dim",true,false)
+        let _ = label(body,a.tr("See what will be sent"),"head",.Wrap)
+        let _ = label(body,a.tr("Edit the text below. Send with Enter. Esc returns to your question."),"dim",.Wrap)
     } else if a.chat.menu {
-        let _ = label(body,a.tr("Include these commands:"),"head",true,false)
+        let _ = label(body,a.tr("Include these commands:"),"head",.Wrap)
         if a.chat.history.is_empty() {
-            let _ = label(body,a.tr("No completed commands in this pane."),"dim",true,false)
+            let _ = label(body,a.tr("No completed commands in this pane."),"dim",.Wrap)
         }
         for j in 0..a.chat.history.len() {
             let i = a.chat.history.len()-1-j
@@ -275,23 +275,23 @@ priv fn App.render_chat(a: App) needs { Gtk } {
         }
         let _ = button(body,a.tr("Done"),"attach","primary")
     } else if a.chat.show_sent {
-        let _ = label(body,a.agent.sent,"code",true,false)
+        let _ = label(body,a.agent.sent,"code",.Wrap)
     } else {
         if a.chat.turns.is_empty() {
-            let _ = label(body,a.tr("Ask the agent"),"head",true,false)
-            let _ = label(body,a.tr("Ask a question or use Ctrl+Shift+E to explain an error. Review the text with Ctrl+Enter before sending."),"dim",true,false)
+            let _ = label(body,a.tr("Ask the agent"),"head",.Wrap)
+            let _ = label(body,a.tr("Ask a question or use Ctrl+Shift+E to explain an error. Review the text with Ctrl+Enter before sending."),"dim",.Wrap)
         }
         for t in 0..a.chat.turns.len() { a.render_turn(t) }
         if busy {
-            if !a.agent.answer.is_empty() { let _ = label(body,shown(short(a.agent.answer,16000)),"",true,false) }
+            if !a.agent.answer.is_empty() { let _ = label(body,shown(short(a.agent.answer,16000)),"",.Wrap) }
             let info = if a.agent.tool.is_empty() { a.tr("The agent is thinking") } else { a.agent.tool.clone() }
-            let _ = label(body,"…  $info","dim",true,false)
+            let _ = label(body,"…  $info","dim",.Wrap)
         }
-        if a.agent.truncated { let _ = label(body,a.tr("The rest of the answer is not shown: it is too long."),"warn",true,false) }
-        if !a.agent.error.is_empty() { let _ = label(body,a.tr(a.agent.error),"error",true,false) }
+        if a.agent.truncated { let _ = label(body,a.tr("The rest of the answer is not shown: it is too long."),"warn",.Wrap) }
+        if !a.agent.error.is_empty() { let _ = label(body,a.tr(a.agent.error),"error",.Wrap) }
         Gtk.bottom(a.w.scroll)
     }
-    if !a.chat.error.is_empty() { let _ = label(body,a.chat.error,"error",true,false) }
+    if !a.chat.error.is_empty() { let _ = label(body,a.chat.error,"error",.Wrap) }
 }
 
 pub fn App.chat_tick(mut a: App, now: u64) needs { Gtk, Events } {

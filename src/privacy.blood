@@ -11,7 +11,7 @@ priv fn add_rule(mut rules: Vec<Rule>, pattern: str, kind: Replacement) fails { 
     let re = regex.Matcher.compile(pattern, regex.CompileOptions { budget: .Runtime }) catch {
         regex.Refused { why, .. } => { fail Problem { message: "Invalid privacy rule $n ($why)" } }
     }
-    rules.push(Rule { re, kind: kind.clone() })
+    rules.push(Rule { re, kind })
 }
 
 priv fn literal_pattern(s: str) -> str {

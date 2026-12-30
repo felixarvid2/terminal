@@ -87,10 +87,13 @@ pub fn column(parent: u64, gap: i32, expand: bool) -> u64 needs { Gtk } {
     pack(parent, Gtk.create_box(1, gap), expand)
 }
 
-pub fn label(parent: u64, text: str, class_name: str, wrap: bool, expand: bool) -> u64 needs { Gtk } {
-    let w = Gtk.label(text, flag(wrap))
+@derive(Copy, Eq)
+pub enum LabelLayout { Caption, Expand, Wrap }
+
+pub fn label(parent: u64, text: str, class_name: str, layout: LabelLayout) -> u64 needs { Gtk } {
+    let w = Gtk.label(text, flag(layout == .Wrap))
     if !class_name.is_empty() { Gtk.tag(w, class_name, 1) }
-    pack(parent, w, expand)
+    pack(parent, w, layout == .Expand)
 }
 
 pub fn button(parent: u64, text: str, action: str, class_name: str) -> u64 needs { Gtk } {

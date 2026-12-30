@@ -176,10 +176,10 @@ priv fn drive(mut link: Link, mut child: pty.Pty) needs { Linux, pty.PtySys, std
                         let rows = std.bytes.load_u16_le(payload, 0)
                         let cols = std.bytes.load_u16_le(payload, 2)
                         if rows > 0 && cols > 0 {
+                            let size = pty.WinSize { rows, cols, xpixel: std.bytes.load_u16_le(payload, 4), ypixel: std.bytes.load_u16_le(payload, 6) }
+                            child.resize(size) catch { std.sys.IoError { .. } => { continue } }
                             link.info.rows = rows
                             link.info.cols = cols
-                            let size = pty.WinSize { rows, cols, xpixel: std.bytes.load_u16_le(payload, 4), ypixel: std.bytes.load_u16_le(payload, 6) }
-                            let _ = try child.resize(size)
                         }
                     },
                     _ => {},
