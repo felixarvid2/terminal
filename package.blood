@@ -7,6 +7,7 @@ Package {
     deps: [
         Dep { name: "vt", source: .Blood }
         Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "image", source: .Blood }
         Dep { name: "pty", source: .Blood, allow_ffi: true }
         Dep { name: "toml", source: .Blood }
         Dep { name: "regex", source: .Blood }

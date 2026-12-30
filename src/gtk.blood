@@ -67,7 +67,7 @@ pub extern service Gtk {
     fn clip(x: i32, y: i32, w: i32, h: i32) = "ait_clip"
     fn rect(x: i32, y: i32, w: i32, h: i32, rgb: u32, alpha: f64) = "ait_rect"
     fn glyphs(x: i32, y: i32, w: i32, h: i32, rgb: u32, attrs: u16, text: [u8]) = "ait_glyphs"
-    fn bitmap(x: i32, y: i32, w: i32, h: i32, cols: i32, rows: i32, pixels: [u8]) = "ait_bitmap"
+    fn bitmap(x: i32, y: i32, w: i32, h: i32, cols: i32, rows: i32, sx: i32, sy: i32, sw: i32, sh: i32, pixels: [u8]) = "ait_bitmap"
 }
 
 pub fn flag(b: bool) -> i32 { if b { 1 } else { 0 } }

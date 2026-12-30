@@ -7,6 +7,7 @@ pub struct Pane {
     pub info: Started = Started {},
     pub term: vt.Terminal,
     pub frame: vt.Snapshot = vt.Snapshot.empty(),
+    pub pictures: Pictures = Pictures {},
     pub marks: Marks = Marks {},
     pub area: Rect = Rect {},
     pub cwd: str = "",

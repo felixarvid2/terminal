@@ -97,16 +97,18 @@ void ait_glyphs(int x, int y, int w, int h, uint32_t rgb, uint16_t attrs, BUF(te
     cairo_restore(cr);
 }
 
-void ait_bitmap(int x, int y, int w, int h, int cols, int rows, BUF(pixels)) {
-    if (cols <= 0 || rows <= 0 || cols > 16384 || rows > 16384 ||
+void ait_bitmap(int x, int y, int w, int h, int cols, int rows, int sx, int sy, int sw, int sh, BUF(pixels)) {
+    if (sx < 0 || sy < 0 || sw < 1 || sh < 1 || sw > cols || sh > rows || sx > cols-sw || sy > rows-sh ||
+        cols <= 0 || rows <= 0 || cols > 16384 || rows > 16384 ||
         pixels_len != (size_t)cols * rows * 4 || w <= 0 || h <= 0) return;
-    GdkPixbuf *pix = gdk_pixbuf_new_from_data((const guchar *)pixels, GDK_COLORSPACE_RGB, TRUE, 8,
-                                               cols, rows, cols*4, NULL, NULL);
+    GdkPixbuf *pix = gdk_pixbuf_new_from_data((const guchar *)pixels + 4*(sy*cols+sx), GDK_COLORSPACE_RGB, TRUE, 8,
+                                               sw, sh, cols*4, NULL, NULL);
     if (!pix) return;
     cairo_save(cr);
     cairo_translate(cr, x, y);
-    cairo_scale(cr, (double)w / cols, (double)h / rows);
+    cairo_scale(cr, (double)w / sw, (double)h / sh);
     gdk_cairo_set_source_pixbuf(cr, pix, 0, 0);
+    cairo_pattern_set_extend(cairo_get_source(cr), CAIRO_EXTEND_PAD);
     cairo_paint(cr);
     cairo_restore(cr);
     g_object_unref(pix);

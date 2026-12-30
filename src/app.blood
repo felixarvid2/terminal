@@ -134,7 +134,9 @@ pub fn App.redraw(mut a: App, now: u64) needs { Gtk, Events, Linux } {
     let draw = a.full
     for node in a.tabs[a.current].nodes {
         if node.pane == 0 || node.rect.w == 0 { continue }
-        let p = a.panes[a.find(node.pane)]
+        let i = a.find(node.pane)
+        a.panes[i].animate(now)
+        let p = a.panes[i]
         if p.dirty && (p.sync_start == 0 || now - p.sync_start >= 1000) { draw = true }
     }
     if !draw { return }
@@ -158,7 +160,7 @@ pub fn App.redraw(mut a: App, now: u64) needs { Gtk, Events, Linux } {
         let i = a.find(node.pane)
         let active_pane = node.pane == active
         if full || a.panes[i].dirty {
-            draw_pane(mut a.panes[i],a.metrics,a.cfg,focus && active_pane,full)
+            draw_pane(mut a.panes[i],a.metrics,a.cfg,focus && active_pane,full,now)
             if split && active_pane {
                 let r = node.rect
                 Gtk.rect(r.x,r.y,r.w,2,a.cfg.colors.palette[4],1.0)
@@ -297,6 +299,18 @@ priv fn periodic(mut a: App, now: u64) needs { Gtk, Linux, Events, std.sys.Fs } 
     Gtk.description(a.w.canvas,short(a.panes[i].screen(),16000))
 }
 
+priv fn App.timeout(a: App) -> i32 needs { Events } {
+    if a.full || a.layout || a.job.is_some() { return 0 }
+    let now = Events.now()
+    let wait: u64 = 100
+    for node in a.tabs[a.current].nodes {
+        if node.pane == 0 || node.rect.w == 0 { continue }
+        let deadline = a.panes[a.find(node.pane)].pictures.next
+        if deadline > 0 { wait = std.num.min(wait,deadline.saturating_sub(now)) }
+    }
+    wait.to_i32()
+}
+
 pub fn app(opts: Options) -> u8 needs { Gtk, Events, Linux, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random } {
     let data = data_path()
     let win = Gtk.window("$data/assets/fonts")
@@ -333,7 +347,7 @@ pub fn app(opts: Options) -> u8 needs { Gtk, Events, Linux, std.sys.Env, std.sys
     Gtk.show(win)
     Gtk.focus(a.w.canvas)
     while !a.exiting {
-        let (ev, text) = next_event(if a.full || a.layout || a.job.is_some() { 0 } else { 100 })
+        let (ev, text) = next_event(a.timeout())
         if ev.kind == 6 { handle_io(mut a,ev) }
         else if ev.kind != 0 { dispatch(mut a,ev,text) }
         if a.exiting { break }

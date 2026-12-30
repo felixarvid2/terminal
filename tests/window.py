@@ -264,6 +264,82 @@ def test_settings(home):
     print("live settings, shortcut override, comments, automatic restore without commands: ok")
 
 
+def pixel_count(data, rgb):
+    # Compare complete pixels. Matching across a boundary would also find
+    # red inside a run of pure green or blue pixels.
+    n, offset = 0, 0
+    while (i := data.find(rgb, offset)) >= 0:
+        n += int(i % 3 == 0)
+        offset = i + 3
+    return n
+
+
+def screen_bytes():
+    return sp.check_output(["import", "-window", "root", "-depth", "8", "rgb:-"], timeout=4)
+
+
+# Red and blue, a tenth of a second each. A line: it goes out of sight.
+FILM = r"""film() { printf '\033_Ga=%s,i=1,q=2,f=24,s=1,v=1,%s;%s\033\\' "$@"; }
+film T c=40,r=10 /wAA; film f z=100 AAD/
+printf '\033_Ga=a,i=1,r=1,z=100,s=3\033\\'
+read -r line; seq 100; read -r line"""
+
+
+def test_images(home):
+    # A red Kitty cell image and 36 rows of green Sixel graphics.
+    emit = home / "graphics"
+    emit.write_text(r"""#!/bin/bash
+printf '\e_Ga=T,q=2,f=24,i=3,c=10,r=4,s=1,v=1;/wAA\e\\'
+printf '\r\n\ePq#1;2;0;100;0!72~-!72~-!72~-!72~-!72~-!72~\e\\'
+""")
+    with new_window(home) as app:
+        focus()
+        type_text("bash graphics")
+        key("Return")
+        time.sleep(0.35)
+        capture("images")
+        rgb = screen_bytes()
+        assert pixel_count(rgb, b"\xff\x00\x00") > 200, "missing Kitty RGB"
+        assert pixel_count(rgb, b"\x00\xff\x00") > 300, "missing Sixel"
+        type_text("seq 1 100")
+        key("Return")
+        time.sleep(0.2)
+        assert pixel_count(screen_bytes(), b"\xff\x00\x00") < 50
+        key("shift+Home")
+        time.sleep(0.1)
+        assert pixel_count(screen_bytes(), b"\xff\x00\x00") > 200
+        key("shift+End")
+        type_text(r"printf '\e_Ga=d,d=I,i=3,q=2\e\\'")
+        key("Return")
+        time.sleep(0.35)
+        capture("after_delete")
+        key("shift+Home")
+        time.sleep(0.25)
+        capture("deleted")
+        assert pixel_count(screen_bytes(), b"\xff\x00\x00") < 50
+        key("ctrl+shift+q")
+        assert app.wait(timeout=5) == 0
+    with new_window(home, "-e", "bash", "-c", FILM) as app:
+        focus()
+        observed = set()
+
+        def frames():
+            frame = screen_bytes()
+            for color in (b"\xff\x00\x00", b"\x00\x00\xff"):
+                if pixel_count(frame, color) > 4000:
+                    observed.add(color)
+            return len(observed) == 2
+
+        wait(frames)
+        key("Return")
+        time.sleep(0.35)
+        observed.clear()
+        assert not frames() and not observed
+        key("Return")
+        assert app.wait(timeout=5) == 0
+    print("Kitty, Sixel, scrolling, deletion and animation: ok")
+
+
 def test_agent(home):
     log = home / "agent.log"
     state = home / "state.json"
@@ -326,7 +402,7 @@ def main():
                           LANG="C.UTF-8", LC_MESSAGES=os.environ.get("TEST_LANGUAGE", "C.UTF-8"),
                           GDK_BACKEND="x11")
         (home / ".bashrc").write_text('PS1="felix@lfs:~\\\\$ "\n')
-        for case in (test_keyboard, test_agent, test_sets, test_close, test_settings):
+        for case in (test_keyboard, test_agent, test_sets, test_close, test_settings, test_images):
             if os.environ.get("TEST_CASE","") in case.__name__:
                 case(home)
 

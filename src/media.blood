@@ -1,0 +1,232 @@
+namespace ait
+
+/// VT handles Sixel, Kitty framing, animation composition and eviction. Only
+/// already received bytes enter this decoder. File and shared-memory requests
+/// are never fulfilled. Keep at most one decoded frame per visible image.
+priv const PIXELS: u64 = 16777216
+
+priv struct Photo {
+    priv id: u32,
+    priv key: u64,
+    priv width: u32,
+    priv height: u32,
+    priv pixels: Vec<u8>,
+    priv next: u64,
+    priv visible: bool = true,
+}
+
+priv struct Piece {
+    priv id: u32,
+    priv behind: bool,
+    priv rect: Rect,
+    priv source: Rect,
+    priv clip: Rect,
+}
+
+pub struct Pictures {
+    priv cache: Vec<Photo> = [],
+    priv pieces: Vec<Piece> = [],
+    pub next: u64 = 0,
+    priv used: u64 = 0,
+}
+
+priv fn decode_pixels(data: vt.KittyImageData, w: u32, h: u32) -> Option<Vec<u8>> {
+    let count = w.to_u64() * h.to_u64()
+    if count == 0 || count > PIXELS || w > 16384 || h > 16384 { return .None }
+    match data {
+        .Rgb(raw) => {
+            if raw.len() != 3*count { return .None }
+            let dest: Vec<u8> = Vec.filled(4*count,255)
+            image.expand_rgb(raw.view_of(),mut dest,0,false)
+            .Some(move dest)
+        },
+        .Rgba(raw) => {
+            if raw.len() != 4*count { return .None }
+            .Some(raw.view_of().to_vec())
+        },
+        .Png { bytes, .. } => {
+            let caps = image.Caps { max_pixels: PIXELS }
+            let .Some(img) = (try image.png_decode(bytes.view_of(),caps,.Libpng)).ok() else { return .None }
+            if img.w != w || img.h != h || img.pixels.len() != 4*count { return .None }
+            .Some(move img.pixels)
+        },
+    }
+}
+
+priv fn Pictures.store(mut pics: Pictures, img: vt.KittyImage, now: u64) -> bool {
+    let frame = img.current_frame
+    let extra = frame >= 2 && frame.to_u64()-2 < img.frames.len()
+    let j = if extra { frame.to_u64()-2 } else { 0 }
+    let key = if extra { img.frames[j].data_gen } else { img.root_gen }
+    let duration = if extra { img.frames[j].gap_ms } else { img.root_gap_ms }
+    let animating = img.anim_state != .Stopped && !img.frames.is_empty()
+    let deadline = if animating { now+std.num.clamp(duration,16,60000).to_u64() } else { 0 }
+    for i in 0..pics.cache.len() {
+        if pics.cache[i].id != img.id { continue }
+        if pics.cache[i].key == key {
+            pics.cache[i].visible = true
+            if !animating || pics.cache[i].next == 0 { pics.cache[i].next = deadline }
+            return true
+        }
+        pics.used -= pics.cache[i].pixels.len()
+        let _ = try pics.cache.swap_remove(i)
+        break
+    }
+    let size = img.width.to_u64()*img.height.to_u64()
+    if size > PIXELS || pics.used + size * 4 > PIXELS * 4 || pics.cache.len() >= 256 { return false }
+    let decoded = if extra { decode_pixels(img.frames[j].data,img.width,img.height) }
+        else { decode_pixels(img.root,img.width,img.height) }
+    let .Some(pixels) = move decoded else { return false }
+    pics.used += pixels.len()
+    pics.cache.push(Photo { id: img.id, key, width: img.width, height: img.height, pixels, next: deadline })
+    true
+}
+
+priv fn intersection(a: Rect, b: Rect) -> Rect {
+    let x = std.num.max(a.x,b.x)
+    let y = std.num.max(a.y,b.y)
+    let w = std.num.max(0,std.num.min(a.x+a.w,b.x+b.w)-x)
+    let h = std.num.max(0,std.num.min(a.y+a.h,b.y+b.h)-y)
+    Rect { x,y,w,h }
+}
+
+priv fn origin(places: Vec<vt.KittyPlacement>, item: vt.KittyPlacement, top: u64, depth: u64) -> Option<(i64,i64)> {
+    if depth > 16 { return .None }
+    match item.anchor {
+        .Absolute { abs_row, col, .. } => .Some((col.to_i64(),abs_row.to_i64()-top.to_i64())),
+        .Relative { parent_image_id, parent_placement_id, offset_col, offset_row } => {
+            for other in places {
+                if other.image_id == parent_image_id && other.placement_id == parent_placement_id {
+                    let .Some((x,y)) = origin(places,other,top,depth+1) else { return .None }
+                    return .Some((x+offset_col.to_i64(),y+offset_row.to_i64()))
+                }
+            }
+            .None
+        },
+        .Virtual => .None,
+    }
+}
+
+priv fn Pictures.place(mut pics: Pictures, t: vt.Terminal, item: vt.KittyPlacement, x: i64, y: i64,
+                       area: Rect, clip: Rect, f: Metrics, now: u64) {
+    if x < -1000000 || x > 1000000 || y < -1000000 || y > 1000000 { return }
+    if item.cell_x_off > 1000000 || item.cell_y_off > 1000000 ||
+        item.cols > 1000000 || item.rows > 1000000 || item.src_w == 0 || item.src_h == 0 { return }
+    let sx = area.x+6+x.to_i32()*f.cw+item.cell_x_off.to_i32()
+    let sy = area.y+5+y.to_i32()*f.ch+item.cell_y_off.to_i32()
+    let w = item.cols.to_i32()*f.cw
+    let h = item.rows.to_i32()*f.ch
+    let src = Rect { x: item.src_x.to_i32(), y: item.src_y.to_i32(), w: item.src_w.to_i32(), h: item.src_h.to_i32() }
+    if item.req_cols == 0 && item.req_rows == 0 {
+        w = src.w
+        h = src.h
+    } else if item.req_cols == 0 {
+        w = std.num.min(10000000,h.to_i64()*src.w.to_i64()/src.h.to_i64()).to_i32()
+    } else if item.req_rows == 0 {
+        h = std.num.min(10000000,w.to_i64()*src.h.to_i64()/src.w.to_i64()).to_i32()
+    }
+    let rect = Rect { x: sx, y: sy, w,h }
+    let visible = intersection(clip,rect)
+    if visible.w == 0 || visible.h == 0 { return }
+    let .Some(idx) = t.sink.kitty.get_image(item.image_id) else { return }
+    if !pics.store(t.sink.kitty.images[idx],now) { return }
+    pics.pieces.push(Piece { id: item.image_id, behind: item.z_index < 0, rect, source: src, clip: visible })
+}
+
+pub fn Pictures.prepare(mut pics: Pictures, t: vt.Terminal, area: Rect, f: Metrics, now: u64) {
+    pics.pieces.clear()
+    pics.next = 0
+    for p in mut pics.cache { p.visible = false }
+    let top = if t.is_alt_screen() { 0 } else { t.primary.evicted_rows+t.scrollback_len()-t.viewport_offset() }
+    let places = t.kitty_placements_sorted(t.is_alt_screen())
+    let runs: Vec<vt.KittyVirtualRun> = []
+    let scanned = false
+    for item in places {
+        if pics.pieces.len() >= 1024 { break }
+        if item.anchor is .Virtual {
+            if !scanned { runs = t.kitty_viewport_placeholders(); scanned = true }
+            for run in runs {
+                if item.image_id != run.image_id || (run.placement_id != 0 && run.placement_id != item.placement_id) { continue }
+                if pics.pieces.len() >= 1024 { break }
+                let x = run.col.to_i64() - run.src_col.to_i64()
+                let y = run.row.to_i64() - run.src_row.to_i64()
+                let crop = Rect { x: area.x+6+run.col.to_i32()*f.cw, y: area.y+5+run.row.to_i32()*f.ch,
+                                  w: run.width_cols.to_i32()*f.cw, h: run.height_rows.to_i32()*f.ch }
+                pics.place(t,item,x,y,area,intersection(crop,area),f,now)
+            }
+        } else if origin(places,item,top,0) is .Some((x,y)) {
+            pics.place(t,item,x,y,area,area,f,now)
+        }
+    }
+    let i: u64 = 0
+    while i < pics.cache.len() {
+        if !pics.cache[i].visible {
+            pics.used -= pics.cache[i].pixels.len()
+            let _ = try pics.cache.swap_remove(i)
+            continue
+        }
+        let deadline = pics.cache[i].next
+        if deadline > 0 && (pics.next == 0 || deadline < pics.next) { pics.next = deadline }
+        i += 1
+    }
+}
+
+pub fn Pictures.present(pics: Pictures, area: Rect, behind: bool) needs { Gtk } {
+    if pics.pieces.is_empty() { return }
+    for piece in pics.pieces {
+        if piece.behind != behind { continue }
+        for photo in pics.cache {
+            if photo.id != piece.id { continue }
+            let c = piece.clip
+            let d = piece.rect
+            let s = piece.source
+            Gtk.clip(c.x,c.y,c.w,c.h)
+            Gtk.bitmap(d.x,d.y,d.w,d.h,photo.width.to_i32(),photo.height.to_i32(),s.x,s.y,s.w,s.h,photo.pixels.view_of())
+            break
+        }
+    }
+    Gtk.clip(area.x,area.y,area.w,area.h)
+}
+
+pub fn Pane.animate(mut p: Pane, now: u64) {
+    if p.pictures.next == 0 || now < p.pictures.next { return }
+    for item in mut p.pictures.cache {
+        if item.next > 0 && now >= item.next {
+            let _ = p.term.kitty_advance_frame(item.id)
+            item.next = 0
+        }
+    }
+    p.redraw = true
+    p.dirty = true
+    p.pictures.next = 0
+}
+
+pub fn Pictures.visible(pics: Pictures) -> bool { !pics.pieces.is_empty() }
+
+test "Sixel and Kitty RGB are decoded in memory and disappear on deletion" {
+    let t = vt.Terminal.new(10,40)
+    let pic = Pictures {}
+    let f = Metrics { cw: 8, ch: 18 }
+    let area = Rect { w: 340,h: 210 }
+    t.feed_str("\x1b_Ga=T,f=24,s=1,v=1,i=9,c=4,r=2;/wAA\x1b\\")
+    pic.prepare(t,area,f,0)
+    assert pic.visible()
+    assert pic.cache[0].pixels == [255,0,0,255]
+    assert pic.pieces[0].rect.w == 32 && pic.pieces[0].rect.h == 36
+    t.feed_str("\x1b_Ga=d,d=A\x1b\\")
+    pic.prepare(t,area,f,0)
+    assert !pic.visible() && pic.used == 0
+    t.feed_str("\x1bPq#1;2;0;100;0!8~\x1b\\")
+    pic.prepare(t,area,f,0)
+    assert pic.visible() && pic.cache[0].pixels[1] == 255
+}
+
+test "Kitty PNG pixels and malformed dimensions" {
+    let bytes = image.png_encode(image.Image { w: 1, h: 1, pixels: [2,3,4,255] })?
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(bytes.view_of())
+    let data = vt.KittyImageData.Png { width: 1, height: 1, bytes: b }
+    let decoded = decode_pixels(data,1,1) ?? []
+    assert decoded == [2,3,4,255]
+    assert decode_pixels(data,65536,65536).is_none()
+}
