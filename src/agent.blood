@@ -1,0 +1,323 @@
+namespace ait
+
+pub const MAX_ANSWER: u64 = 400000
+pub const MAX_PROMPT: u64 = 64000
+
+pub struct Endpoint {
+    pub url: str,
+    pub secret: str,
+}
+
+pub fn agent_file() -> toml.Value needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let path = std.sys.Env.var("AI_AGENT_CONFIG") ?? "/etc/ai/agent.toml"
+    read_toml(path, std.sys.Env.var("AI_AGENT_CONFIG").is_none())?
+}
+
+pub fn address(doc: toml.Value) -> str fails { Problem } {
+    let goose = section(doc, "goose")
+    if (doc.get("goose").is_some() && doc.get_table("goose").is_none()) ||
+        (goose.get("port").is_some() && goose.get_int("port").is_none()) ||
+        (goose.get("host").is_some() && goose.get_str("host").is_none()) {
+        fail Problem { message: "Invalid [goose] configuration" }
+    }
+    let port = goose.get_int("port") ?? 3284
+    if port < 1 || port > 65535 { fail Problem { message: "Invalid [goose] port" } }
+    // X-Secret-Key is sent over plain WebSocket. Keep it on this machine.
+    let host = match goose.get_str("host") ?? "127.0.0.1" {
+        "localhost" | "127.0.0.1" => "127.0.0.1",
+        "::1" | "[::1]" => "[::1]",
+        _ => { fail Problem { message: "Goose must listen on localhost, 127.0.0.1 or ::1" } },
+    }
+    "ws://$host:$port/acp"
+}
+
+pub fn endpoint(doc: toml.Value) -> Endpoint needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let url = address(doc)?
+    let secret = (std.sys.Env.var("AI_ACP_SECRET") ?? "").trim()
+    if secret.is_empty() {
+        secret = (std.sys.Fs.read_text("/etc/ai/client/goose-secret") ?? "").trim()
+    }
+    if secret.is_empty() || secret.len() > 8192 || clean(secret, false) != secret {
+        fail Problem { message: "Cannot read a valid /etc/ai/client/goose-secret or AI_ACP_SECRET" }
+    }
+    Endpoint { url, secret }
+}
+
+@derive(Eq, Show)
+pub enum Stage { Idle, Connecting, Init, Loading, Creating, Ready, Asking, Canceling, Failed }
+
+pub struct Approval {
+    pub request: str = "",
+    pub title: str = "",
+    pub arguments: str = "",
+    pub once: str = "",
+    pub always: str = "",
+    pub deny: str = "",
+}
+
+pub struct Agent {
+    pub stage: Stage = .Idle,
+    pub generation: u64 = 0,
+    pub session: str = "",
+    pub url: str = "",
+    pub serial: u64 = 0,
+    pub deadline: u64 = 0,
+    pub prompt: str = "",
+    pub sent: str = "",
+    pub answer: str = "",
+    pub tool: str = "",
+    pub approval: Approval = Approval {},
+    pub error: str = "",
+    pub restarted: bool = false,
+    pub truncated: bool = false,
+}
+
+pub fn Agent.busy(a: Agent) -> bool {
+    a.stage != .Idle && a.stage != .Failed && a.stage != .Ready
+}
+
+pub fn Agent.stop(mut a: Agent, why: str) needs { Events } {
+    Events.ws_close()
+    a.generation = 0
+    a.error = why.clone()
+    a.stage = .Failed
+    a.prompt = ""
+    a.deadline = 0
+    a.approval = Approval {}
+    a.tool = ""
+}
+
+priv fn transmit(mut a: Agent, msg: str) needs { Events } {
+    if Events.ws_send(msg) == 0 { a.stop("Could not send to goose") }
+}
+
+priv fn request(mut a: Agent, method: str, params: str, stage: Stage) needs { Events } {
+    a.stage = stage.clone()
+    a.serial += 1
+    a.deadline = Events.now() + (if a.stage == .Asking { 300000 } else { 20000 })
+    let msg = "{\"jsonrpc\":\"2.0\",\"id\":${a.serial},\"method\":\"$method\",\"params\":$params}"
+    transmit(mut a, msg)
+}
+
+priv fn ready(mut a: Agent) needs { Events } {
+    a.stage = .Ready
+    a.deadline = 0
+    if a.prompt.is_empty() { return }
+    a.sent = std.mem.take(mut a.prompt)
+    let id = std.json.encode(a.session)
+    let text = std.json.encode(a.sent)
+    let p = "{\"sessionId\":$id,\"prompt\":[{\"type\":\"text\",\"text\":$text}]}"
+    request(mut a, "session/prompt", p, .Asking)
+}
+
+pub fn Agent.begin(mut a: Agent, ep: Endpoint, text: str) needs { Events } {
+    if a.busy() { return }
+    if text.len() > MAX_PROMPT { a.stop("Question too long"); return }
+    a.error = ""
+    a.sent = ""
+    a.answer = ""
+    a.tool = ""
+    a.truncated = false
+    a.restarted = false
+    a.prompt = text.clone()
+    if a.url != ep.url { a.session = ""; a.stage = .Idle }
+    if a.stage == .Ready { ready(mut a); return }
+    a.url = ep.url.clone()
+    a.generation = Events.ws_open(ep.url, ep.secret)
+    if a.generation == 0 { a.stop("Invalid WebSocket address"); return }
+    a.stage = .Connecting
+    a.deadline = Events.now() + 15000
+}
+
+priv fn field(v: std.json.Value, key: str) -> std.json.Value {
+    v.get(key) ?? .Null
+}
+
+priv fn string_field(v: std.json.Value, key: str) -> str {
+    field(v, key).as_str() ?? ""
+}
+
+priv fn permission(id: str, params: std.json.Value, last: str) -> Approval {
+    let call = field(params, "toolCall")
+    let title = string_field(call, "title")
+    let input = field(call, "rawInput")
+    let args = if input.is_null() { "" } else { input.encode() }
+    let ap = Approval { request: id.clone(), title: short(shown(if title.is_empty() { last } else { title }), 240),
+                        arguments: short(shown(args), 10000) }
+    let options = field(params, "options")
+    for i in 0..std.num.min(options.len(), 32) {
+        let o = options.at(i) ?? .Null
+        let key = string_field(o, "optionId")
+        match string_field(o, "kind") {
+            "allow_once" => ap.once = key,
+            "allow_always" => ap.always = key,
+            "reject_once" => ap.deny = key,
+            _ => {},
+        }
+    }
+    // Never approve arguments the user could not inspect in full.
+    if shown(args).len() > 10000 { ap.once = ""; ap.always = "" }
+    ap
+}
+
+priv fn decision(id: str, choice: str) -> str {
+    let outcome = if choice.is_empty() { "{\"outcome\":\"cancelled\"}" }
+    else { "{\"outcome\":\"selected\",\"optionId\":${std.json.encode(choice)}}" }
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"outcome\":$outcome}}"
+}
+
+pub fn Agent.decide(mut a: Agent, kind: str) needs { Events } {
+    if a.approval.request.is_empty() { return }
+    let choice = match kind {
+        "once" => a.approval.once.clone(),
+        "always" => a.approval.always.clone(),
+        "deny" => a.approval.deny.clone(),
+        _ => "",
+    }
+    let msg = decision(a.approval.request, choice)
+    a.approval = Approval {}
+    a.deadline = Events.now() + 300000
+    transmit(mut a, msg)
+}
+
+pub fn Agent.cancel(mut a: Agent) needs { Events } {
+    if a.stage != .Asking { if a.busy() { a.stop("Cancelled") }; return }
+    a.decide("cancel")
+    let sid = std.json.encode(a.session)
+    a.stage = .Canceling
+    a.deadline = Events.now() + 5000
+    transmit(mut a, "{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":$sid}}")
+}
+
+priv fn update(mut a: Agent, u: std.json.Value) {
+    match string_field(u, "sessionUpdate") {
+        "agent_message_chunk" => {
+            let content = field(u, "content")
+            if string_field(content, "type") == "text" && !a.truncated {
+                let text = string_field(content, "text")
+                let room = MAX_ANSWER - a.answer.len()
+                if text.len() > room {
+                    a.answer.push(text[0..text.floor_char_boundary(room)])
+                    a.truncated = true
+                } else { a.answer.push(text) }
+            }
+        },
+        "tool_call" => a.tool = short(shown(string_field(u, "title")), 256),
+        "tool_call_update" => {
+            if string_field(u, "status") == "failed" { a.tool.push(" (failed)") }
+        },
+        _ => {},
+    }
+}
+
+priv fn create_session(mut a: Agent) needs { Events } {
+    a.restarted = !a.session.is_empty()
+    a.session = ""
+    request(mut a, "session/new", "{\"cwd\":\"/var/lib/ai\",\"mcpServers\":[]}", .Creating)
+}
+
+priv fn receive(mut a: Agent, msg: std.json.Value) needs { Events } {
+    let method = string_field(msg, "method")
+    let id = field(msg, "id")
+    if !method.is_empty() {
+        let p = field(msg, "params")
+        let current = a.stage == .Asking && string_field(p, "sessionId") == a.session
+        if id.is_null() {
+            if current && method == "session/update" { update(mut a, field(p, "update")) }
+        } else if method == "session/request_permission" {
+            if current && a.approval.request.is_empty() && (id.is_str() || id.is_number()) {
+                a.approval = permission(id.encode(), p, a.tool)
+            } else { transmit(mut a, decision(id.encode(), "")) }
+        } else {
+            transmit(mut a, "{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}")
+        }
+        return
+    }
+    if (id.as_u64() ?? 0) != a.serial || a.serial == 0 { return }
+    let error = field(msg, "error")
+    let result = field(msg, "result")
+    if !error.is_null() {
+        if a.stage == .Loading { create_session(mut a); return }
+        let description = single_line(string_field(error, "message"), 512)
+        a.stop("Goose: $description")
+        return
+    }
+    if msg.get_view("result").is_none() { a.stop("Invalid ACP reply"); return }
+    match a.stage {
+        .Init => {
+            if (field(result, "protocolVersion").as_u64() ?? 0) != 1 { a.stop("Unsupported ACP version"); return }
+            if !a.session.is_empty() && (field(field(result, "agentCapabilities"), "loadSession").as_bool() ?? false) {
+                let sid = std.json.encode(a.session)
+                request(mut a, "session/load", "{\"sessionId\":$sid,\"cwd\":\"/var/lib/ai\",\"mcpServers\":[]}", .Loading)
+            } else { create_session(mut a) }
+        },
+        .Creating => {
+            a.session = string_field(result, "sessionId")
+            if a.session.is_empty() || a.session.len() > 1024 { a.stop("No valid session ID"); return }
+            ready(mut a)
+        },
+        .Loading => ready(mut a),
+        .Asking | .Canceling => {
+            a.tool = ""
+            a.approval = Approval {}
+            a.stage = .Ready
+            a.deadline = 0
+        },
+        _ => {},
+    }
+}
+
+pub fn Agent.event(mut a: Agent, ev: Event, text: str) needs { Events } {
+    if ev.widget != a.generation || a.generation == 0 { return }
+    match ev.kind {
+        1 => {
+            let params = "{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false},\"clientInfo\":{\"name\":\"$NAME\",\"version\":\"$VERSION\"}}"
+            request(mut a, "initialize", params, .Init)
+        },
+        2 => {
+            let m = std.json.Value.parse(text) catch { std.json.Bad { .. } => { a.stop("Invalid ACP message"); return } }
+            receive(mut a, m)
+        },
+        3 => a.stop(text),
+        _ => {},
+    }
+}
+
+pub fn Agent.tick(mut a: Agent) needs { Events } {
+    if a.deadline > 0 && Events.now() >= a.deadline { a.stop("Goose timed out") }
+}
+
+pub fn check_agent(question: str) needs { Events, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Problem } {
+    let doc = agent_file()?
+    let ep = endpoint(doc)?
+    let text = if question.is_empty() { "" } else { privacy(doc)?.redact(question) }
+    let a = Agent {}
+    a.begin(ep, text)
+    defer Events.ws_close()
+    while a.busy() {
+        let (ev, data) = next_event(250)
+        a.event(ev, data)
+        // No interactive approval surface in --check.
+        if !a.approval.request.is_empty() { a.decide("deny") }
+        a.tick()
+    }
+    if a.stage == .Failed { fail Problem { message: a.error } }
+    let out = if text.is_empty() { "connected: session open\n" } else { "${shown(a.answer)}\n" }
+    std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => { fail Problem { message: "stdout closed" } } }
+}
+
+test "accept valid loopback endpoints and reject redirects in the configuration" {
+    assert address(empty_table())? == "ws://127.0.0.1:3284/acp"
+    assert address(toml.parse("[goose]\nhost='::1'\nport=3299")?)? == "ws://[::1]:3299/acp"
+    assert (try address(toml.parse("[goose]\nport=70000")?)).is_err()
+    assert (try address(toml.parse("[goose]\nhost='127.0.0.1@example.org'")?)).is_err()
+}
+
+test "ACP permission replies echo the server ID and never guess a choice" {
+    let response = std.json.Value.parse(decision("\"x1\"", ""))?
+    assert string_field(response, "id") == "x1"
+    assert string_field(field(field(response, "result"), "outcome"), "outcome") == "cancelled"
+    let o = std.json.Value.parse("{\"toolCall\":{\"title\":\"restart\"},\"options\":[{\"optionId\":\"a\",\"kind\":\"allow_once\"}]}")?
+    let ap = permission("42", o, "")
+    assert ap.once == "a" && ap.always == "" && ap.deny == ""
+}

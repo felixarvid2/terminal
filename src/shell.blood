@@ -1,0 +1,70 @@
+namespace ait
+
+@derive(std.Json)
+pub struct Launch {
+    pub argv: Vec<str> = [],
+    pub cwd: str = "",
+    pub shell: bool = false,
+    pub env: Vec<str> = [],
+    pub rows: u16 = 24,
+    pub cols: u16 = 80,
+    pub persist: bool = false,
+}
+
+pub fn basename(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+pub fn untilde(path: str) -> str needs { std.sys.Env } {
+    if path == "~" || path.starts_with("~/") {
+        let home = std.sys.Env.var("HOME") ?? "~"
+        return "$home${path[1..path.len()]}"
+    }
+    path.clone()
+}
+
+pub fn launch(cfg: Config, argv: Vec<str>, cwd: str, data: str) -> Launch needs { std.sys.Env, std.sys.Fs, Linux } {
+    let l = Launch { cwd: untilde(cwd), shell: argv.is_empty(), persist: cfg.keep != "never" }
+    if !argv.is_empty() { l.argv = argv.clone(); return l }
+    l.argv = cfg.shell.clone()
+    if l.argv.is_empty() {
+        let shell = std.sys.Env.var("SHELL") ?? ""
+        l.argv.push(if shell.is_empty() { "/bin/sh" } else { shell })
+    }
+    if !cfg.integrate || !(std.sys.Fs.exists("$data/shell/bash.sh") ?? false) { return l }
+    match basename(l.argv[0]) {
+        "bash" => if l.argv.len() == 1 { l.argv.push("--rcfile"); l.argv.push("$data/shell/bash.sh") },
+        "zsh" => {
+            if std.sys.Env.var("ZDOTDIR") is .Some(dir) { l.env.push("AIT_ZDOTDIR=$dir") }
+            l.env.push("ZDOTDIR=$data/shell/zsh")
+        },
+        "fish" => {
+            let file = quote("$data/shell/fish.fish")
+            l.argv.push("--init-command")
+            l.argv.push("source $file")
+        },
+        _ => {},
+    }
+    if cfg.ssh { l.env.push("AIT_SSH=${proc_path(0)}") }
+    l
+}
+
+pub fn child_env(l: Launch) -> pty.EnvPolicy {
+    let vars: Vec<(str,str)> = [
+        ("TERM","xterm-256color"), ("COLORTERM","truecolor"),
+        ("TERM_PROGRAM",NAME), ("TERM_PROGRAM_VERSION",VERSION),
+    ]
+    for item in l.env {
+        let at = item.find("=") ?? 0
+        if at > 0 { vars.push((item[0..at].clone(), item[at + 1..item.len()].clone())) }
+    }
+    // A program in the terminal does not need the ACP client's key.
+    .Overlay { set: vars, unset: ["AI_ACP_SECRET", "COLUMNS", "LINES", "AIT_SSH"] }
+}
+
+test "shell paths and command names" {
+    assert basename("/usr/bin/bash") == "bash"
+    assert basename("fish") == "fish"
+    assert quote("a'b\\c") == "'a'\\''b'\\\\'c'"
+}

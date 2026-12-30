@@ -1,0 +1,246 @@
+/// Each PTY has one owner for its entire life. A window only exchanges
+/// packets with that owner. No terminal output is written to the filesystem.
+namespace ait
+
+pub const DATA: u8 = 1
+pub const REPLAY: u8 = 2
+pub const STARTED: u8 = 3
+pub const FINISHED: u8 = 4
+pub const ERROR: u8 = 5
+pub const INPUT: u8 = 10
+pub const RESIZE: u8 = 11
+pub const END: u8 = 12
+pub const DETACH: u8 = 13
+pub const ATTACH: u8 = 14
+pub const INFO: u8 = 15
+pub const START: u8 = 16
+pub const PACKET: u64 = 65536
+priv const HISTORY: u64 = 8 * 1024 * 1024
+
+@derive(std.Json)
+pub struct Started {
+    pub id: u64 = 0,
+    pub child: i32 = 0,
+    pub shell: bool = false,
+    pub program: str = "",
+    pub rows: u16 = 24,
+    pub cols: u16 = 80,
+    pub persistent: bool = false,
+}
+
+pub fn start(l: Launch) -> i32 needs { Linux } {
+    let data = std.json.encode(l)
+    if data.len() > PACKET || l.argv.is_empty() { return -1 }
+    let fd = Linux.start()
+    if fd >= 0 && Linux.send(fd, START, data) != 1 { Linux.close(fd); return -1 }
+    fd
+}
+
+pub fn resume(id: u64, action: u8) -> i32 needs { Linux, std.sys.Env } {
+    let dir = runtime_dir()
+    if id == 0 || dir.is_empty() { return -1 }
+    let fd = Linux.socket("$dir/$id.sock", 0)
+    if fd >= 0 && Linux.send(fd, action, "") != 1 { Linux.close(fd); return -1 }
+    fd
+}
+
+pub fn sessions() -> Vec<Started> needs { Linux, std.sys.Env, std.sys.Fs } {
+    let dir = runtime_dir()
+    let found: Vec<Started> = []
+    if dir.is_empty() { return found }
+    let entries = std.sys.Fs.list(dir) ?? []
+    let buf: Vec<u8> = Vec.filled(4096, 0)
+    for entry in entries {
+        let name = entry.name
+        if !name.ends_with(".sock") { continue }
+        let id = std.num.parse_u64(name[0..name.len() - 5]) ?? 0
+        let fd = resume(id, INFO)
+        if fd < 0 { continue }
+        let _ = Linux.poll(-1, fd, -1, 4, 200)
+        let n = Linux.recv(fd, mut buf)
+        Linux.close(fd)
+        if n <= 1 || buf[0] != STARTED { continue }
+        let info = std.json.decode_bytes<Started>(buf.view_of()[1..n.to_u64()]) ?? Started {}
+        if info.id == id { found.push(info.clone()) }
+    }
+    found
+}
+
+pub fn list_sessions() -> u8 needs { Linux, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    for s in sessions() {
+        let text = "${s.id}\t${single_line(s.program, 100)}\t${single_line(proc_path(s.child), 200)}\n"
+        std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => { return 1 } }
+    }
+    0
+}
+
+pub fn end_session(id: u64) -> u8 needs { Linux, std.sys.Env, std.sys.Stdio } {
+    let fd = resume(id, END)
+    if fd < 0 { std.sys.Stdio.eprintln("No detached session $id"); return 1 }
+    let _ = Linux.poll(-1, fd, -1, 4, 4000)
+    let reply: Vec<u8> = Vec.filled(32, 0)
+    let n = Linux.recv(fd, mut reply)
+    Linux.close(fd)
+    if n > 0 && reply[0] == FINISHED { 0 } else { 1 }
+}
+
+pub fn window_size(rows: u16, cols: u16, x: u16, y: u16) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_u16_le(rows)
+    b.push_u16_le(cols)
+    b.push_u16_le(x)
+    b.push_u16_le(y)
+    b
+}
+
+priv struct Link {
+    priv peer: i32 = 3,
+    priv server: i32 = -1,
+    priv file: str = "",
+    priv history: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv offset: u64 = 0,
+    priv input: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv output: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv info: Started,
+}
+
+priv fn Link.disconnect(mut link: Link) -> bool needs { Linux } {
+    Linux.close(link.peer)
+    link.peer = -1
+    link.input.clear()
+    link.output.clear()
+    if !link.info.persistent { return false }
+    link.server = Linux.socket(link.file, 1)
+    link.server >= 0
+}
+
+priv fn Link.accept(mut link: Link, mut buf: Vec<u8>) -> bool needs { Linux } {
+    let peer = Linux.accept(link.server)
+    if peer < 0 { return true }
+    let _ = Linux.poll(-1, peer, -1, 4, 500)
+    let n = Linux.recv(peer, mut buf)
+    if n == 1 && (buf[0] == END || buf[0] == ATTACH) {
+        Linux.unbind(link.server, link.file)
+        link.server = -1
+        link.peer = peer
+        if buf[0] == END { return false }
+        link.offset = 0
+        return Linux.send(peer, STARTED, std.json.encode(link.info)) == 1
+    }
+    if n == 1 && buf[0] == INFO {
+        let _ = Linux.send(peer, STARTED, std.json.encode(link.info))
+    }
+    Linux.close(peer)
+    true
+}
+
+priv fn Link.record(mut link: Link) {
+    if !link.info.persistent { return }
+    link.history.push_bytes(link.output.view_of())
+    if link.history.len() > HISTORY {
+        // Discard whole lines when possible. Never play terminal replies back
+        // into the child while restoring the retained output.
+        let skip = HISTORY / 4
+        let bytes = link.history.view_of()
+        while skip < HISTORY / 2 && bytes[skip - 1] != 10 { skip += 1 }
+        link.history.consume(skip)
+    }
+    link.offset = link.history.len()
+}
+
+priv fn drive(mut link: Link, mut child: pty.Pty) needs { Linux, pty.PtySys, std.os.Libc } {
+    let master = child.wait_handle().as_raw_fd() ?? -1
+    if master < 0 || Linux.nonblock(master) == 0 { return }
+    if Linux.send(link.peer, STARTED, std.json.encode(link.info)) != 1 { return }
+    let buf: Vec<u8> = Vec.filled(PACKET + 1, 0)
+    while true {
+        let replay = link.peer >= 0 && link.offset < link.history.len()
+        let sending = replay || link.output.len() > 0
+        let flags: i32 = if sending { 8 } else { 1 }
+        if link.input.len() > 0 { flags |= 2 }
+        if link.input.len() < 262144 { flags |= 4 }
+        let bits = Linux.poll(master, link.peer, link.server, flags, -1)
+        if bits < 0 { return }
+        if (bits & 16) != 0 {
+            if !link.accept(mut buf) { return }
+            continue
+        }
+        if (bits & 4) != 0 {
+            let n = Linux.recv(link.peer, mut buf)
+            if n < 0 || (n > 0 && buf[0] == DETACH) {
+                if !link.disconnect() { return }
+                continue
+            }
+            if n > 0 {
+                let payload = buf.view_of()[1..n.to_u64()]
+                match buf[0] {
+                    END => { return },
+                    INPUT => link.input.push_bytes(payload),
+                    RESIZE => if n == 9 {
+                        let rows = std.bytes.load_u16_le(payload, 0)
+                        let cols = std.bytes.load_u16_le(payload, 2)
+                        if rows > 0 && cols > 0 {
+                            link.info.rows = rows
+                            link.info.cols = cols
+                            let size = pty.WinSize { rows, cols, xpixel: std.bytes.load_u16_le(payload, 4), ypixel: std.bytes.load_u16_le(payload, 6) }
+                            let _ = try child.resize(size)
+                        }
+                    },
+                    _ => {},
+                }
+            }
+        }
+        if (bits & 2) != 0 {
+            let n = child.write_some(link.input.view_of()) catch {
+                std.sys.IoError { kind, .. } => { if kind is .WouldBlock { 0 } else { return } }
+            }
+            link.input.consume(n)
+        }
+        if (bits & 8) != 0 {
+            let status: i32 = 0
+            if replay {
+                let hi = std.num.min(link.history.len(), link.offset + PACKET)
+                status = Linux.send(link.peer, REPLAY, link.history.view_of()[link.offset..hi])
+                if status > 0 { link.offset = hi }
+            } else {
+                status = Linux.send(link.peer, DATA, link.output.view_of())
+                if status > 0 { link.output.clear() }
+            }
+            if status < 0 && !link.disconnect() { return }
+        }
+        if (bits & 1) != 0 && !sending {
+            let n = child.read_some(mut link.output) catch {
+                std.sys.IoError { kind, .. } => { if kind is .WouldBlock { continue }; return }
+            }
+            if n == 0 { return }
+            link.record()
+            if link.peer < 0 { link.output.clear() }
+        }
+    }
+}
+
+pub fn keeper() -> u8 needs { Linux, pty.PtySys, std.os.Libc, std.sys.Env } {
+    if Linux.inherited() != 1 || Linux.poll(-1, 3, -1, 4, 5000) <= 0 { return 1 }
+    let buf: Vec<u8> = Vec.filled(PACKET + 1, 0)
+    let n = Linux.recv(3, mut buf)
+    if n < 2 || buf[0] != START { return 1 }
+    let l = std.json.decode_bytes<Launch>(buf.view_of()[1..n.to_u64()]) ?? Launch {}
+    if l.argv.is_empty() { return 1 }
+    let dir = if l.persist { runtime_dir() } else { "" }
+    let opts = pty.SpawnOptions { cwd: l.cwd.clone(), env: child_env(l), size: pty.WinSize.new(l.rows, l.cols) }
+    let child = pty.Pty.spawn(l.argv[0], l.argv.view_of()[1..l.argv.len()], opts) catch {
+        std.sys.IoError { .. } => {
+            let _ = Linux.send(3, ERROR, "Cannot start ${single_line(l.argv[0], 256)}. Check the program and working directory.")
+            return 1
+        }
+    }
+    let id = Linux.pid()
+    let info = Started { id, child: child.process_id().raw().to_i32(), shell: l.shell, program: basename(l.argv[0]),
+                         rows: l.rows, cols: l.cols, persistent: !dir.is_empty() }
+    let link = Link { info, file: "$dir/$id.sock" }
+    drive(mut link, mut child)
+    Linux.unbind(link.server, link.file)
+    let status = pty.Pty.close(move child)
+    if link.peer >= 0 { let _ = Linux.send(link.peer, FINISHED, "${status.code() ?? 1}") }
+    0
+}

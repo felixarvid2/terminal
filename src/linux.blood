@@ -1,0 +1,51 @@
+namespace ait
+
+pub extern service Linux {
+    fn pid() -> u64 = "ait_pid"
+    fn path(pid: i32, mut dst: [u8]) -> u64 = "ait_path"
+    fn save(path: [u8], data: [u8]) -> i32 = "ait_save"
+    fn run(args: [u8], replace: i32) -> i32 = "ait_run"
+    fn tty() -> i32 = "ait_is_terminal"
+    fn runtime(path: [u8]) -> i32 = "ait_runtime"
+    fn start() -> i32 = "ait_start"
+    fn inherited() -> i32 = "ait_inherited"
+    fn nonblock(fd: i32) -> i32 = "ait_nonblock"
+    fn fg(fd: i32) -> i32 = "ait_fg"
+    fn socket(path: [u8], server: i32) -> i32 = "ait_socket"
+    fn accept(fd: i32) -> i32 = "ait_accept"
+    fn unbind(fd: i32, path: [u8]) = "ait_unbind"
+    fn close(fd: i32) = "ait_close"
+    fn send(fd: i32, tag: u8, data: [u8]) -> i32 = "ait_send"
+    fn recv(fd: i32, mut data: [u8]) -> i32 = "ait_recv"
+    fn poll(master: i32, peer: i32, listener: i32, flags: i32, timeout: i32) -> i32 = "ait_poll"
+}
+
+pub fn proc_path(pid: i32) -> str needs { Linux } {
+    let dst: Vec<u8> = Vec.filled(4096, 0)
+    let n = Linux.path(pid, mut dst)
+    std.text.from_utf8_slice(dst.view_of()[0..n]) ?? ""
+}
+
+pub fn data_path() -> str needs { Linux, std.sys.Fs } {
+    let bin = std.path.parent(proc_path(0)) ?? ""
+    let base = std.path.parent(bin) ?? ""
+    if bin.ends_with("/build") && (std.sys.Fs.exists("$base/package.blood") ?? false) { return base }
+    "$base/share/$NAME"
+}
+
+pub fn runtime_dir() -> str needs { Linux, std.sys.Env } {
+    let base = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if !base.starts_with("/") { return "" }
+    let dir = "$base/$NAME"
+    if Linux.runtime(dir) == 1 { dir } else { "" }
+}
+
+pub fn execute(args: Vec<str>, replace: bool) -> bool needs { Linux } {
+    let data = std.bytes.Bytes.new()
+    for arg in args {
+        if arg.contains("\x00") { return false }
+        data.push_str(arg)
+        data.push_byte(0)
+    }
+    Linux.run(data.view_of(), if replace { 1 } else { 0 }) == 1
+}

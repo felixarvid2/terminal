@@ -1,0 +1,128 @@
+namespace ait
+
+pub struct Command {
+    pub name: str,
+    pub label: str,
+    pub keys: Vec<str>,
+}
+
+pub fn commands() -> Vec<Command> {
+    [
+        Command { name: "new-tab", label: "New tab", keys: ["ctrl+shift+t"] },
+        Command { name: "new-window", label: "New window", keys: ["ctrl+shift+n"] },
+        Command { name: "split-right", label: "Split: new pane to the right", keys: ["ctrl+shift+d"] },
+        Command { name: "split-down", label: "Split: new pane below", keys: ["ctrl+shift+alt+d"] },
+        Command { name: "close", label: "Close the pane or the tab", keys: ["ctrl+shift+w"] },
+        Command { name: "close-window", label: "Close the window", keys: ["ctrl+shift+q"] },
+        Command { name: "leave-window", label: "Close the window, and let the programs go on", keys: [] },
+        Command { name: "leave-tab", label: "Close the tab, and let the programs go on", keys: [] },
+        Command { name: "background", label: "Show what goes on in the background", keys: [] },
+        Command { name: "end-background", label: "End something that goes on in the background", keys: [] },
+        Command { name: "tab-to-new-window", label: "Move the tab to a new window", keys: [] },
+        Command { name: "tab-to-window", label: "Move the tab to another window", keys: [] },
+        Command { name: "restart", label: "Start the window anew, and let the programs go on", keys: [] },
+        Command { name: "reopen-tab", label: "Reopen the last closed tab", keys: ["ctrl+shift+alt+t"] },
+        Command { name: "rename-tab", label: "Rename the tab", keys: [] },
+        Command { name: "save-set", label: "Save the tabs, panes and commands under a name", keys: [] },
+        Command { name: "open-set", label: "Open saved tabs", keys: [] },
+        Command { name: "previous-tab", label: "Previous tab", keys: ["ctrl+pageup"] },
+        Command { name: "next-tab", label: "Next tab", keys: ["ctrl+pagedown"] },
+        Command { name: "move-tab-left", label: "Move the tab to the left", keys: ["ctrl+shift+pageup"] },
+        Command { name: "move-tab-right", label: "Move the tab to the right", keys: ["ctrl+shift+pagedown"] },
+        Command { name: "tab-1", label: "Tab 1", keys: ["alt+1"] },
+        Command { name: "tab-2", label: "Tab 2", keys: ["alt+2"] },
+        Command { name: "tab-3", label: "Tab 3", keys: ["alt+3"] },
+        Command { name: "tab-4", label: "Tab 4", keys: ["alt+4"] },
+        Command { name: "tab-5", label: "Tab 5", keys: ["alt+5"] },
+        Command { name: "tab-6", label: "Tab 6", keys: ["alt+6"] },
+        Command { name: "tab-7", label: "Tab 7", keys: ["alt+7"] },
+        Command { name: "tab-8", label: "Tab 8", keys: ["alt+8"] },
+        Command { name: "last-tab", label: "The last tab", keys: ["alt+9"] },
+        Command { name: "overview", label: "Overview of the tabs", keys: ["ctrl+shift+o"] },
+        Command { name: "pane-left", label: "Go to the pane to the left", keys: ["ctrl+shift+left"] },
+        Command { name: "pane-right", label: "Go to the pane to the right", keys: ["ctrl+shift+right"] },
+        Command { name: "pane-up", label: "Go to the pane above", keys: ["ctrl+shift+up"] },
+        Command { name: "pane-down", label: "Go to the pane below", keys: ["ctrl+shift+down"] },
+        Command { name: "grow-left", label: "Move the pane's edge to the left", keys: ["ctrl+shift+alt+left"] },
+        Command { name: "grow-right", label: "Move the pane's edge to the right", keys: ["ctrl+shift+alt+right"] },
+        Command { name: "grow-up", label: "Move the pane's edge up", keys: ["ctrl+shift+alt+up"] },
+        Command { name: "grow-down", label: "Move the pane's edge down", keys: ["ctrl+shift+alt+down"] },
+        Command { name: "zoom-pane", label: "Show only this pane, or all again", keys: ["ctrl+shift+z"] },
+        Command { name: "even-panes", label: "Make the panes the same size", keys: [] },
+        Command { name: "broadcast", label: "Type in all the tab's panes at once", keys: [] },
+        Command { name: "server-tab", label: "Same server: new tab", keys: [] },
+        Command { name: "server-right", label: "Same server: new pane to the right", keys: [] },
+        Command { name: "server-down", label: "Same server: new pane below", keys: [] },
+        Command { name: "copy", label: "Copy", keys: ["ctrl+shift+c", "ctrl+insert"] },
+        Command { name: "paste", label: "Paste", keys: ["ctrl+shift+v"] },
+        Command { name: "paste-selection", label: "Paste the selection", keys: ["shift+insert"] },
+        Command { name: "select-all", label: "Select all", keys: [] },
+        Command { name: "search", label: "Search", keys: ["ctrl+shift+f"] },
+        Command { name: "hints", label: "Pick a link, path or hash with the keys", keys: ["ctrl+shift+space"] },
+        Command { name: "copy-mode", label: "Select text with the keys", keys: ["ctrl+shift+x"] },
+        Command { name: "previous-command", label: "Go to the previous command", keys: ["alt+pageup"] },
+        Command { name: "next-command", label: "Go to the next command", keys: ["alt+pagedown"] },
+        Command { name: "copy-output", label: "Copy what the last command printed", keys: ["ctrl+shift+alt+c"] },
+        Command { name: "open-history", label: "Show everything in a pager", keys: ["ctrl+shift+h"] },
+        Command { name: "clear", label: "Clear the screen and the history", keys: ["ctrl+shift+k"] },
+        Command { name: "page-up", label: "Scroll back a page", keys: ["shift+pageup"] },
+        Command { name: "page-down", label: "Scroll forward a page", keys: ["shift+pagedown"] },
+        Command { name: "top", label: "Go to the beginning of the history", keys: ["shift+home"] },
+        Command { name: "bottom", label: "Go to the end", keys: ["shift+end"] },
+        Command { name: "larger-text", label: "Larger text", keys: ["ctrl++", "ctrl+="] },
+        Command { name: "smaller-text", label: "Smaller text", keys: ["ctrl+-"] },
+        Command { name: "normal-text", label: "Normal text size", keys: ["ctrl+0"] },
+        Command { name: "explain", label: "Explain the selection or the last error", keys: ["ctrl+shift+e"] },
+        Command { name: "explain-screen", label: "Explain what is on the screen", keys: [] },
+        Command { name: "agent", label: "The agent", keys: ["ctrl+shift+a"] },
+        Command { name: "new-conversation", label: "New conversation with the agent", keys: [] },
+        Command { name: "commands", label: "All commands", keys: ["ctrl+shift+p"] },
+        Command { name: "full-screen", label: "Full screen", keys: ["f11"] },
+        Command { name: "settings", label: "Settings", keys: ["ctrl+,"] },
+        Command { name: "settings-file", label: "Open config.toml", keys: [] },
+        Command { name: "buttons", label: "Go among the buttons with the keys", keys: ["ctrl+shift+b"] },
+        Command { name: "menu", label: "The main menu", keys: [] },
+        Command { name: "help", label: "Keyboard shortcuts", keys: [] },
+    ]
+}
+
+pub fn key_list(cmds: Vec<Command>) -> str {
+    let out = ""
+    for cmd in cmds {
+        out.push(cmd.name)
+        out.push("\t")
+        out.push(std.text.join(cmd.keys, ", "))
+        out.push("\t")
+        out.push(cmd.label)
+        out.push("\n")
+    }
+    out
+}
+
+pub fn lookup_key(cmds: Vec<Command>, key: str) -> str {
+    for cmd in cmds {
+        if cmd.keys.contains(key) { return cmd.name.clone() }
+    }
+    ""
+}
+
+pub fn bindings(table: toml.Value) -> Vec<Command> fails { Problem } {
+    let cmds = commands()
+    if table is .Table(entries) {
+        for entry in entries {
+            let key = std.text.lower(entry.key).replace(" ", "")
+            let .Str(name) = entry.value else { fail Problem { message: "Invalid shortcut for $key" } }
+            let function = key.starts_with("f") && (std.num.parse_u64(key[1..key.len()]) ?? 0) > 0
+            if !function && !key.contains("+") { fail Problem { message: "Missing modifier for $key" } }
+            let found = name == "none"
+            for i in 0..cmds.len() {
+                let keys: Vec<str> = []
+                for old in cmds[i].keys { if old != key { keys.push(old.clone()) } }
+                if cmds[i].name == name { keys.push(key.clone()); found = true }
+                cmds[i].keys = move keys
+            }
+            if !found { fail Problem { message: "Unknown command: $name" } }
+        }
+    }
+    cmds
+}

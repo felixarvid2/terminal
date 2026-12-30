@@ -1,0 +1,87 @@
+namespace ait
+
+pub const HELP: str = "ai-terminal-blood [--working-directory DIR | --set NAME | --resume NUMBER] [-e COMMAND [ARGUMENTS...]]\n\n  -e, --                   run a program instead of the shell\n  --working-directory DIR  start in this directory\n  --set NAME               open a named set of tabs and panes\n  --list                   list detached sessions\n  --resume NUMBER          resume a session\n  --end NUMBER             end a detached session\n  --check [QUESTION]       contact the local AI agent\n  --keys                   list commands and shortcuts\n  --version, -V\n  --help, -h\n\nSettings: ~/.config/ai-terminal-blood/config.toml\n"
+
+@derive(Eq, Show)
+pub enum Action {
+    Window, Help, Version, Keys, List, Keeper, Ssh, Check, OpenSet, Resume, End,
+}
+
+pub struct Options {
+    pub action: Action = .Window,
+    pub value: str = "",
+    pub cwd: str = "",
+    pub argv: Vec<str> = [],
+}
+
+pub struct Usage { pub arg: str }
+
+pub fn parse_args(args: Vec<str>) -> Options fails { Usage } {
+    let opt = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if opt.action != .Window { fail Usage { arg } }
+        match arg {
+            "-h" | "--help" => opt.action = .Help,
+            "-V" | "--version" => opt.action = .Version,
+            "--keys" => opt.action = .Keys,
+            "--list" => opt.action = .List,
+            "--keeper" => opt.action = .Keeper,
+            "--ssh" | "-e" | "--" => {
+                if arg == "--ssh" { opt.action = .Ssh }
+                if i == args.len() && opt.action == .Window { fail Usage { arg } }
+                opt.argv = args.slice(i, args.len())
+                return opt
+            },
+            "--check" => {
+                opt.action = .Check
+                if i < args.len() { opt.value = args[i].clone(); i += 1 }
+            },
+            "--working-directory" | "--set" | "--resume" | "--end" => {
+                if i == args.len() || args[i].is_empty() { fail Usage { arg } }
+                let value = args[i].clone()
+                i += 1
+                if arg == "--working-directory" {
+                    opt.cwd = value
+                } else {
+                    if arg == "--set" {
+                        opt.action = .OpenSet
+                        if !valid_name(value) { fail Usage { arg: value } }
+                    } else {
+                        opt.action = if arg == "--resume" { .Resume } else { .End }
+                        let n = std.num.parse_u64(value) ?? 0
+                        if n == 0 || "$n" != value { fail Usage { arg: value } }
+                    }
+                    opt.value = value
+                }
+            },
+            _ => {
+                if !arg.starts_with("--working-directory=") || arg.len() <= 20 { fail Usage { arg } }
+                opt.cwd = arg[20..arg.len()].clone()
+            },
+        }
+    }
+    opt
+}
+
+pub fn valid_name(name: str) -> bool {
+    if name.trim().is_empty() || name.len() > 100 || name.starts_with(".") || name.contains("/") { return false }
+    for c in name.chars() { if control(c) || invisible(c) { return false } }
+    true
+}
+
+test "pass -e verbatim to the PTY, even --help and an empty argument" {
+    let o = parse_args(["--working-directory=/a b", "-e", "printf", "%s", "", "--help", "a; b"])?
+    assert o.action == .Window && o.cwd == "/a b"
+    assert o.argv == ["printf", "%s", "", "--help", "a; b"]
+}
+
+test "reject ambiguous launches and traversal" {
+    assert (try parse_args(["--set", "../server"])).is_err()
+    assert (try parse_args(["-e"])).is_err()
+    assert (try parse_args(["--end", "-1"])).is_err()
+    assert (try parse_args(["--resume", "1", "-e", "x"])).is_err()
+    assert (try parse_args(["--nope"])).is_err()
+}

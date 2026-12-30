@@ -1,0 +1,156 @@
+namespace ait
+
+/// Compile the whole policy before connecting. A bad rule cancels the request.
+pub struct Privacy { priv rules: Vec<Rule> }
+priv struct Rule { priv re: regex.Matcher, priv kind: Replacement }
+priv enum Replacement { All, Prefix, Url, Xml, Value, PrivateKey }
+
+priv fn add_rule(mut rules: Vec<Rule>, pattern: str, kind: Replacement) fails { Problem } {
+    let n = rules.len() + 1
+    let re = regex.Matcher.compile(pattern, regex.CompileOptions { budget: .Runtime }) catch {
+        regex.Refused { why, .. } => { fail Problem { message: "Invalid privacy rule $n ($why)" } }
+    }
+    rules.push(Rule { re, kind: kind.clone() })
+}
+
+priv fn literal_pattern(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        let v = std.text.from_scalar(c)
+        if r"\.^$|?*+()[]{}".contains(v) { out.push("\\") }
+        out.push(v)
+    }
+    out
+}
+
+pub fn privacy(doc: toml.Value) -> Privacy fails { Problem } {
+    if doc.get("privacy").is_some() && doc.get_table("privacy").is_none() {
+        fail Problem { message: "Invalid [privacy] section" }
+    }
+    let p = section(doc, "privacy")
+    let keys = strings(p, "redact_keys")?
+    let patterns = strings(p, "redact_patterns")?
+    let rules: Vec<Rule> = []
+    // Keep the filtering policy in sync with ai-terminal and /etc/ai/agent.toml.
+    let endings = r"password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key"
+    add_rule(mut rules, r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|\z)", .PrivateKey)?
+    add_rule(mut rules, r"(?i)\b(authorization(?:\\*['\x22])?\s*:\s*(?:\\*['\x22])?(?:bearer|basic|token)\s+)[^\s'\x22\\]+", .Prefix)?
+    add_rule(mut rules, r"(?i)([a-z][a-z0-9+.-]*://[^/\s:@]+:)[^@\s/]+@", .Url)?
+    let tokens: Vec<str> = [
+        r"sk-ant-[A-Za-z0-9_-]{10,}", r"sk-[A-Za-z0-9_-]{20,}", r"gh[pousr]_[A-Za-z0-9]{20,}",
+        r"github_pat_[A-Za-z0-9_]{20,}", r"xox[abprs]-[A-Za-z0-9-]{10,}", r"xapp-[A-Za-z0-9-]{10,}",
+        r"A[KS]IA[0-9A-Z]{16}", r"glpat-[A-Za-z0-9_-]{20,}", r"AIza[A-Za-z0-9_-]{35}",
+        r"ya29\.[A-Za-z0-9_-]{20,}", r"GOCSPX-[A-Za-z0-9_-]{20,}", r"[srp]k_(?:live|test)_[A-Za-z0-9]{16,}",
+        r"npm_[A-Za-z0-9]{36}", r"pypi-[A-Za-z0-9_-]{16,}", r"hf_[A-Za-z0-9]{30,}",
+        r"do[opr]_v1_[a-f0-9]{64}", r"SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}",
+        r"shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}", r"hv[sbr]\.[A-Za-z0-9_-]{20,}",
+        r"AGE-SECRET-KEY-1[A-Z0-9]{50,}", r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
+    ]
+    add_rule(mut rules, "\\b(?:${std.text.join(tokens, "|")})", .All)?
+    add_rule(mut rules, r"[0-9]{8,10}:AA[A-Za-z0-9_-]{33}", .All)?
+    add_rule(mut rules, r"(https://(?:hooks\.slack\.com/(?:services|workflows)|(?:\w+\.)?discord(?:app)?\.com/api/webhooks)/)[^\s'\x22]+", .Prefix)?
+    add_rule(mut rules, r"\$(?:[156]|2[abxy]?|y|gy|7|argon2id?|apr1)\$[^\s:'\x22]{12,}", .All)?
+    add_rule(mut rules, r"(?im)^((?:[<>*] ?)?(?:set-)?cookie\s*:\s*).+$", .Prefix)?
+    add_rule(mut rules, r"(?im)^((?:[<>*] ?)?(?:proxy-)?authorization\s*:\s*(?:digest|negotiate|aws4-hmac-sha256)\s).+$", .Prefix)?
+    add_rule(mut rules, r"(?i)(\blogin\s+\S+\s+password\s+)\S+", .Prefix)?
+    add_rule(mut rules, r"(\x22(?:auth|identitytoken)\x22\s*:\s*\x22)[^\x22]+", .Prefix)?
+    add_rule(mut rules, r"(\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)\b[^\n|;]*?\s-p)[^\s'\x22]+", .Prefix)?
+    add_rule(mut rules, r"(\bsshpass\s+-p\s*)(?:'[^'\n]*'|\x22[^\x22\n]*\x22|\S+)", .Prefix)?
+    add_rule(mut rules, r"(\s-pass(?:in|out)?\s+pass:)\S+", .Prefix)?
+    add_rule(mut rules, r"(?i)(<(?:[a-z0-9]+[:_.-])*(?:ENDINGS)(?:\s[^<>]*)?>)[^<]+(</)".replace("ENDINGS", endings), .Xml)?
+    add_rule(mut rules, r"(?i)((?:ENDINGS)%3D)(?:[^%&\s'\x22]|%(?:[013-9a-f][0-9a-f]|2[0-57-9a-f]))+".replace("ENDINGS", endings), .Prefix)?
+    add_rule(mut rules, r"(?m)^([\w.*/-]+:(?:[0-9]{2,5}|\*):(?:[\w-]*[A-Za-z_][\w-]*|\*):[^:\s]+:)[^:\s]\S*$", .Prefix)?
+    add_rule(mut rules, r"(?i)(\b(?:password|passphrase|lösenord|lösenordet)\s+(?:is|är)\s*:?\s+)[^\s0-9]*[0-9]\S*", .Prefix)?
+    add_rule(mut rules, r"(?i)(\s--?(?:password|passwd|passphrase|secret|token|api-?key|client-secret)\s+)(?:'[^'\n]*'|\x22[^\x22\n]*\x22|[^\s'\x22-][^\s]*)", .Prefix)?
+    add_rule(mut rules, r"(\bcurl\b[^\n|;]*?\s(?:-u|--user)[\s=]*['\x22]?[^\s:'\x22]+:)[^\s'\x22]+", .Prefix)?
+    for pattern in patterns { add_rule(mut rules, pattern, .All)? }
+    let names = "password|passwd|pwd|psk|passphrase|secret|token|api_key|apikey|api-key|auth_key|client_secret|access_key|private_key|wep-key[0-3]|lösenord|lösenordet|lösenfras|privatekey|presharedkey|accountkey|sharedaccesskey|client-key-data|x-amz-signature|sig"
+    for key in keys {
+        if key.is_empty() { fail Problem { message: "Empty key in [privacy]" } }
+        names.push("|")
+        names.push(literal_pattern(key))
+    }
+    let value = r"(\\\x22(?:[^\x22\\\n]|\\\\(?:\\.|[^\\\n])|\\[^\x22\\\n])*\\\x22|\\+\x22[^\x22\n]*\x22|\x22(?:[^\x22\\\n]|\\.)*\x22|\x22[^\x22\n]*\x22|'[^'\n]*'|[^\s,;}\]]+)"
+    let named = r"(?i)([\x22']?\b(?:KEYS)\b(?:\\*[\x22'])?\s*[=:]\s*)".replace("KEYS", names)
+    let suffix = r"(?i)([\x22']?\b[a-z0-9]+(?:[_.-][a-z0-9]+)*[_.-](?:ENDINGS)(?:\\*[\x22'])?\s*[=:]\s*)".replace("ENDINGS", endings)
+    let env = r"(\b[A-Z0-9_]*(?:PASSWORD|PASSWD|PASSPHRASE|SECRET|TOKEN|API_?KEY|ACCESS_KEY|PRIVATE_KEY)=)"
+    for prefix in [named, suffix, env] { add_rule(mut rules, "$prefix$value", .Value)? }
+    Privacy { rules }
+}
+
+priv fn replacement(rule: Rule, caps: regex.Captures, hay: str) -> str {
+    let prefix = caps.text(hay, 1) ?? ""
+    match rule.kind {
+        .All => "[REDACTED]",
+        .PrivateKey => "[REDACTED PRIVATE KEY]",
+        .Url => "${prefix}[REDACTED]@",
+        .Xml => "${prefix}[REDACTED]</",
+        .Prefix => "${prefix}[REDACTED]",
+        .Value => {
+            let value = caps.text(hay, 2) ?? ""
+            let n: u64 = 0
+            while n < value.len() && value.byte(n) == 92 { n += 1 }
+            if n < value.len() && (value.byte(n) == 34 || value.byte(n) == 39) { n += 1 }
+            if value[n..value.len()].starts_with("[REDACTED") { return caps.text(hay, 0) ?? "[REDACTED]" }
+            let q = value[0..n]
+            "$prefix${q}[REDACTED]$q"
+        },
+    }
+}
+
+pub fn Privacy.redact(policy: Privacy, text: str) -> str {
+    let hay = clean(text, true)
+    for rule in policy.rules {
+        let out = ""
+        let start: u64 = 0
+        while start < hay.len() {
+            let .Some(caps) = rule.re.captures_at(hay, start) else { break }
+            let .Some(span) = caps.get(0) else { return "[REDACTED]" }
+            // A byte-oriented custom regex can end in the middle of a character.
+            if span.lo < start || span.hi <= span.lo || !hay.is_char_boundary(span.lo) ||
+                !hay.is_char_boundary(span.hi) { return "[REDACTED]" }
+            out.push(hay[start..span.lo])
+            out.push(replacement(rule, caps, hay))
+            start = span.hi
+        }
+        if start > 0 {
+            out.push(hay[start..hay.len()])
+            hay = move out
+        }
+    }
+    hay
+}
+
+test "secrets in configuration, commands, headers, keys and hidden characters" {
+    let doc = toml.parse("[privacy]\nredact_keys=['pin']\nredact_patterns=['\\b\\d{6}-\\d{4}\\b']")?
+    let p = privacy(doc)?
+    for pair in [
+        ("password=hunter2", "password=[REDACTED]"),
+        ("pin=1234", "pin=[REDACTED]"),
+        ("personnummer 900101-1234", "personnummer [REDACTED]"),
+        ("psk: 'abc def'", "psk: '[REDACTED]'"),
+        ("https://alice:s3cret@example.com/x", "https://alice:[REDACTED]@example.com/x"),
+        ("GITHUB_TOKEN=abc", "GITHUB_TOKEN=[REDACTED]"),
+        ("Authorization: Bearer abcdef", "Authorization: Bearer [REDACTED]"),
+        ("pass\u{200b}word=hunter2", "password=[REDACTED]"),
+        ("Lösenord: hunter2", "Lösenord: [REDACTED]"),
+        ("{\"api_key\":\"abc\"}", "{\"api_key\":\"[REDACTED]\"}"),
+        ("-----BEGIN PRIVATE KEY-----\nabc", "[REDACTED PRIVATE KEY]"),
+        ("db.x.se:5432:shop:bob:hunter2", "db.x.se:5432:shop:bob:[REDACTED]"),
+        ("curl -u bob:hunter2 http://host", "curl -u bob:[REDACTED] http://host"),
+        ("Failed password for bob", "Failed password for bob"),
+        ("AKIAABCDEFGHIJKLMNOP", "[REDACTED]"),
+        ("<password>hunter2</password>", "<password>[REDACTED]</password>"),
+    ] {
+        let (before, after) = pair
+        let actual = p.redact(before)
+        assert actual == after
+        assert p.redact(actual) == actual
+    }
+}
+
+test "broken privacy rules stop the request" {
+    let bad = toml.parse("[privacy]\nredact_patterns=['(']")?
+    assert (try privacy(bad)).is_err()
+    assert (try privacy(toml.parse("privacy=1")?)).is_err()
+}

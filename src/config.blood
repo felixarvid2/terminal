@@ -1,0 +1,206 @@
+namespace ait
+
+pub struct Config {
+    pub family: str = "Ubuntu Sans Mono",
+    pub size: f64 = 11.0,
+    pub line_height: f64 = 1.0,
+    pub ligatures: bool = false,
+    pub shell: Vec<str> = [],
+    pub integrate: bool = true,
+    pub ssh: bool = false,
+    pub scrollback: u64 = 10000,
+    pub cursor: str = "block",
+    pub blink: bool = false,
+    pub copy: bool = true,
+    pub clipboard: bool = true,
+    pub confirm: bool = true,
+    pub keep: str = "ask",
+    pub notify_after: u64 = 10,
+    pub sticky: bool = true,
+    pub contrast: f64 = 1.0,
+    pub width: i32 = 1100,
+    pub height: i32 = 700,
+    pub opacity: f64 = 1.0,
+    pub hide_mouse: bool = true,
+    pub restore: bool = false,
+    pub agent: bool = true,
+    pub offer: bool = true,
+    pub review: bool = false,
+    pub panel_width: i32 = 400,
+    pub colors: Colors = Colors {},
+    pub theme: str = "dark",
+    pub keys: Vec<Command> = [],
+}
+
+pub struct Colors {
+    pub bg: u32 = 0x1e1e2e,
+    pub fg: u32 = 0xcdd6f4,
+    pub cursor: u32 = 0xf5e0dc,
+    pub selection: u32 = 0x585b70,
+    pub palette: Vec<u32> = [0x45475a,0xf38ba8,0xa6e3a1,0xf9e2af,0x89b4fa,0xf5c2e7,0x94e2d5,0xbac2de,
+                             0x585b70,0xf38ba8,0xa6e3a1,0xf9e2af,0x89b4fa,0xf5c2e7,0x94e2d5,0xa6adc8],
+    pub light: bool = false,
+}
+
+priv fn light_colors() -> Colors {
+    Colors { light: true, bg: 0xeff1f5, fg: 0x4c4f69, cursor: 0xdc8a78, selection: 0xbcc0cc,
+        palette: [0x5c5f77,0xd20f39,0x40a02b,0xdf8e1d,0x1e66f5,0xea76cb,0x179299,0xacb0be,
+                  0x6c6f85,0xd20f39,0x40a02b,0xdf8e1d,0x1e66f5,0xea76cb,0x179299,0x8c8fa1] }
+}
+
+pub struct Problem { pub message: str }
+
+pub fn empty_table() -> toml.Value { .Table([]) }
+
+pub fn section(doc: toml.Value, key: str) -> toml.Value {
+    doc.get_table(key) ?? empty_table()
+}
+
+pub fn strings(doc: toml.Value, key: str) -> Vec<str> fails { Problem } {
+    let bad = "Expected a list of strings for $key"
+    if doc.get(key).is_none() { return [] }
+    let .Some(list) = doc.get_array(key) else { fail Problem { message: bad } }
+    let out: Vec<str> = []
+    for item in list {
+        let .Str(value) = item else { fail Problem { message: bad } }
+        if value.contains("\x00") { fail Problem { message: bad } }
+        out.push(value.clone())
+    }
+    out
+}
+
+priv fn number(doc: toml.Value, key: str, fallback: f64, lo: f64, hi: f64) -> f64 {
+    let x = doc.get_float(key) ?? (doc.get_int(key) ?? fallback.to_i64()).to_f64()
+    if doc.get(key).is_none() || !std.f64.is_finite(x) { return fallback }
+    std.num.clamp(x, lo, hi)
+}
+
+pub fn rgb(hex: str, fallback: u32) -> u32 {
+    if !hex.starts_with("#") || hex.len() != 7 { return fallback }
+    let bytes = std.enc.hex_decode_vec(hex[1..7]) ?? []
+    if bytes.len() != 3 { return fallback }
+    (bytes[0].to_u32() << 16) | (bytes[1].to_u32() << 8) | bytes[2].to_u32()
+}
+
+pub fn css_color(x: u32) -> str { "#${std.text.fmt_hex_u64(x.to_u64(), 6)}" }
+
+priv fn override_colors(mut c: Colors, doc: toml.Value) fails { Problem } {
+    c.bg = rgb(doc.get_str("background") ?? "", c.bg)
+    c.fg = rgb(doc.get_str("foreground") ?? "", c.fg)
+    c.cursor = rgb(doc.get_str("cursor") ?? "", c.cursor)
+    c.selection = rgb(doc.get_str("selection") ?? "", c.selection)
+    let p = strings(doc, "palette")?
+    if !p.is_empty() && p.len() != 16 { fail Problem { message: "Expected 16 palette colours" } }
+    for i in 0..p.len() { c.palette[i] = rgb(p[i], c.palette[i]) }
+}
+
+pub fn read_toml(path: str, optional: bool) -> toml.Value needs { std.sys.Fs } fails { Problem } {
+    let exists = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => { fail Problem { message: "Cannot access $path" } } }
+    if optional && !exists { return empty_table() }
+    let source = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => { fail Problem { message: "Cannot read $path" } },
+        std.Malformed { .. } => { fail Problem { message: "Not UTF-8: $path" } },
+    }
+    toml.parse(source) catch {
+        toml.Error { line, col, .. } => { fail Problem { message: "$path ($line, $col): invalid TOML" } }
+    }
+}
+
+pub fn load_config(dir: str, dark: bool) -> Config needs { std.sys.Fs } fails { Problem } {
+    let doc = read_toml("$dir/config.toml", true)?
+    parse_config(doc, dir, dark)?
+}
+
+pub fn parse_config(doc: toml.Value, dir: str, dark: bool) -> Config needs { std.sys.Fs } fails { Problem } {
+    let f = section(doc, "font")
+    let t = section(doc, "terminal")
+    let w = section(doc, "window")
+    let a = section(doc, "agent")
+    let c = section(doc, "colors")
+    let theme = c.get_str("theme") ?? "dark"
+    let current = if theme == "system" {
+        if dark { c.get_str("when_dark") ?? "dark" } else { c.get_str("when_light") ?? "light" }
+    } else { theme.clone() }
+    let colors = if current == "light" { light_colors() } else { Colors {} }
+    if current != "dark" && current != "light" {
+        if !valid_name(current) { fail Problem { message: "Invalid theme name" } }
+        let custom = read_toml("$dir/themes/$current.toml", false)?
+        let theme_colors = custom.get_table("colors") ?? custom.clone()
+        override_colors(mut colors, theme_colors)?
+    }
+    override_colors(mut colors, c)?
+    let keep = t.get_str("keep") ?? "ask"
+    if keep != "ask" && keep != "always" && keep != "never" {
+        fail Problem { message: "Expected keep = \"ask\", \"always\" or \"never\"" }
+    }
+    let keys = bindings(section(doc, "keys"))?
+    Config {
+        family: f.get_str("family") ?? "Ubuntu Sans Mono",
+        size: number(f, "size", 11.0, 5.0, 96.0),
+        line_height: number(f, "line_height", 1.0, 0.8, 3.0),
+        ligatures: f.get_bool("ligatures") ?? false,
+        shell: strings(t, "shell")?,
+        integrate: t.get_bool("shell_integration") ?? true,
+        ssh: t.get_bool("ssh_integration") ?? false,
+        scrollback: std.num.clamp(t.get_int("scrollback") ?? 10000, 0, 1000000).to_u64(),
+        cursor: t.get_str("cursor") ?? "block",
+        blink: t.get_bool("cursor_blink") ?? false,
+        copy: t.get_bool("copy_on_select") ?? true,
+        clipboard: t.get_bool("clipboard_write") ?? true,
+        confirm: t.get_bool("confirm_close") ?? true,
+        keep,
+        notify_after: std.num.clamp(t.get_int("notify_after") ?? 10, 0, 86400).to_u64(),
+        sticky: t.get_bool("command_on_top") ?? true,
+        contrast: number(t, "minimum_contrast", 1.0, 1.0, 21.0),
+        width: number(w, "width", 1100.0, 360.0, 16384.0).to_i32(),
+        height: number(w, "height", 700.0, 200.0, 16384.0).to_i32(),
+        opacity: number(w, "opacity", 1.0, 0.1, 1.0),
+        hide_mouse: w.get_bool("hide_mouse") ?? true,
+        restore: w.get_bool("restore_tabs") ?? false,
+        agent: a.get_bool("enabled") ?? true,
+        offer: a.get_bool("offer_help") ?? true,
+        review: a.get_bool("review") ?? false,
+        panel_width: number(a, "panel_width", 400.0, 260.0, 1000.0).to_i32(),
+        colors, theme, keys,
+    }
+}
+
+pub fn base_dir(var: str, fallback: str) -> str needs { std.sys.Env } {
+    let path = std.sys.Env.var(var) ?? ""
+    if path.starts_with("/") { return "$path/$NAME" }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if !home.starts_with("/") { return "/nonexistent/$NAME" }
+    "$home/$fallback/$NAME"
+}
+
+pub fn translate(words: Map<str, str>, key: str) -> str {
+    words.get(key) ?? key.clone()
+}
+
+pub fn language(data: str, config: str) -> Map<str, str> needs { std.sys.Env, std.sys.Fs } {
+    let words: Map<str, str> = Map.new()
+    let locale = std.sys.Env.var("LC_ALL") ?? std.sys.Env.var("LC_MESSAGES") ?? std.sys.Env.var("LANG") ?? "en"
+    let lang = std.text.lower(locale.split("_")[0].split(".")[0])
+    if !valid_name(lang) { return words }
+    for path in ["$data/lang/$lang.toml", "$config/languages/$lang.toml"] {
+        let doc = read_toml(path, true) ?? empty_table()
+        if doc is .Table(entries) {
+            for pair in entries {
+                if pair.value is .Str(value) { words.insert(pair.key.clone(), value.clone()) }
+            }
+        }
+    }
+    words
+}
+
+test "read the terminal's settings and bound unreasonable sizes" {
+    let d = toml.parse("[terminal]\nshell=['bash','-l']\nscrollback=-1\nkeep='never'\n[font]\nsize=13.5\n[colors]\ntheme='system'\ncursor='#fedcba'\n[keys]\n'f5'='select-all'\n'ctrl+shift+t'='none'")?
+    provide { std.sys.MemFs } {
+        let c = parse_config(d, "/x", false)?
+        assert c.shell == ["bash","-l"] && c.size == 13.5
+        assert c.scrollback == 0 && c.keep == "never"
+        assert c.colors.light && c.colors.cursor == 0xfedcba
+        assert lookup_key(c.keys, "ctrl+shift+t") == ""
+        assert lookup_key(c.keys, "f5") == "select-all"
+    }
+}

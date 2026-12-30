@@ -24,7 +24,7 @@ if status is-interactive; and set -q __ait_away
     end
 end
 
-# With ssh_integration = true: see src/ssh.rs. Your own ssh goes before.
+# With ssh_integration = true: see src/ssh.blood. Your own ssh goes before.
 if status is-interactive; and set -q AIT_SSH; and test -x "$AIT_SSH"; and not functions -q ssh
     function ssh --wraps ssh
         if isatty stdin; and isatty stdout; and test -x "$AIT_SSH"

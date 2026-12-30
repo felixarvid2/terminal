@@ -1,7 +1,7 @@
 # Shell integration for bash, loaded by ai-terminal with --rcfile: your own
 # ~/.bashrc first, then marks that tell the terminal where each command starts
 # and ends and what its exit status was (OSC 133). Turn it off with
-# shell_integration = false in ~/.config/ai-terminal/config.toml.
+# shell_integration = false in ~/.config/ai-terminal-blood/config.toml.
 
 if [[ -r ~/.bashrc ]]; then
     . ~/.bashrc
@@ -57,7 +57,7 @@ if [[ $- == *i* && -z ${__ait_loaded-} ]] && ((BASH_VERSINFO[0] * 100 + BASH_VER
 $PROMPT_COMMAND}
 __ait_mark_prompt"
     fi
-    # With ssh_integration = true: see src/ssh.rs. Your own ssh goes before.
+    # With ssh_integration = true: see src/ssh.blood. Your own ssh goes before.
     if [[ -x ${AIT_SSH-} && $(type -t ssh) == file ]]; then
         function ssh {
             if [[ -t 0 && -t 1 && -x $AIT_SSH ]]; then

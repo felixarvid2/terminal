@@ -1,0 +1,76 @@
+namespace ait
+
+pub fn control(c: u32) -> bool { c < 32 || (c >= 127 && c <= 159) }
+
+/// Formatting and direction controls can hide part of a path or a command.
+pub fn invisible(c: u32) -> bool {
+    c == 0xad || c == 0x34f || c == 0x61c || c == 0x115f || c == 0x1160 ||
+    c == 0x17b4 || c == 0x17b5 || (c >= 0x180b && c <= 0x180f) ||
+    (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) ||
+    (c >= 0x2060 && c <= 0x206f) || c == 0x3164 || (c >= 0xfe00 && c <= 0xfe0f) ||
+    c == 0xfeff || c == 0xffa0 || (c >= 0xfff0 && c <= 0xfffb) ||
+    (c >= 0x1bca0 && c <= 0x1bca3) || (c >= 0x1d173 && c <= 0x1d17a) ||
+    (c >= 0xe0000 && c <= 0xe0fff)
+}
+
+pub fn clean(text: str, multiline: bool) -> str {
+    let out = ""
+    for c in text.chars() {
+        if (!control(c) && !invisible(c)) || (multiline && (c == 10 || c == 9)) { out.push_char(c) }
+    }
+    out
+}
+
+pub fn shown(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        if invisible(c) || (control(c) && c != 10 && c != 9) {
+            let code: u32 = c
+            out.push("<U+")
+            out.push_hex_u64_upper(code.to_u64(), 4)
+            out.push(">")
+        } else { out.push_char(c) }
+    }
+    out
+}
+
+pub fn short(text: str, limit: u64) -> str {
+    if text.len() <= limit { return text.clone() }
+    let end = text.floor_char_boundary(limit)
+    "${text[0..end]}…"
+}
+
+pub fn single_line(text: str, limit: u64) -> str {
+    clean(short(text, limit), false).trim()
+}
+
+pub fn quote(word: str) -> str {
+    // Backslashes outside single quotes work the same way in bash, zsh and fish.
+    let out = "'"
+    for c in word.chars() {
+        if c == 39 { out.push("'\\''") }
+        else if c == 92 { out.push("'\\\\'") }
+        else { out.push_char(c) }
+    }
+    out.push("'")
+    out
+}
+
+pub fn paste_text(text: str) -> str {
+    clean(text.replace("\r\n", "\n").replace("\r", "\n"), true)
+}
+
+pub fn safe_uri(s: str) -> bool {
+    if s.len() > 8192 || s != clean(s, false) || s.contains(" ") { return false }
+    let lower = std.text.ascii_lower_str(s)
+    lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:")
+}
+
+test "sanitize pasted text and make hidden controls visible for review" {
+    assert paste_text("a\r\nb\r\x1b[201~\x03") == "a\nb\n[201~"
+    assert clean("ls\n\u{202e} -l", false) == "ls -l"
+    assert shown("a\u{202e}\x00") == "a<U+202E><U+0000>"
+    assert short("åäö", 3) == "å…"
+    assert quote("a'b") == "'a'\\''b'"
+    assert !safe_uri("file:///etc/hosts") && safe_uri("https://blood-lang.org")
+}
