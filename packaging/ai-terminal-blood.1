@@ -1,0 +1,76 @@
+.TH AI-TERMINAL-BLOOD 1 "2026-12-30" "AI Terminal · Blood 0.1.0"
+.SH NAME
+ai-terminal-blood \- terminal emulator with tabs, split panes and an optional ACP client
+.SH SYNOPSIS
+.B ai-terminal-blood
+.RB [ \-\-working\-directory " \fIdirectory\fR]"
+.RB [ \-e " \fIprogram\fR [\fIargument\fR ...]]"
+.br
+.B ai-terminal-blood
+.RB [ \-\-set " \fIname\fR | " \-\-resume " \fInumber\fR]"
+.br
+.B ai-terminal-blood
+.RB [ \-\-list " | " \-\-end " \fInumber\fR | " \-\-check " [\fIquestion\fR]]"
+.SH DESCRIPTION
+Starts an interactive shell on a pseudo-terminal under Wayland or X11.
+With no arguments, a detached session takes precedence over a saved layout.
+Use Ctrl+Shift+P to search for commands and Ctrl+, for preferences.
+.SH OPTIONS
+.TP
+.BI "\-\-working\-directory " directory
+Open the first pane in this directory.
+.TP
+.BI "\-e " "program [arguments ...]"
+Run a program in place of the shell. Everything after this option is passed
+as arguments. A double dash works the same way.
+.TP
+.BI "\-\-set " name
+Open a named set. Any commands in that file run when it is opened.
+.TP
+.B \-\-list
+Print detached sessions with their numbers.
+.TP
+.BI "\-\-resume " number
+Attach to the session and its running processes.
+.TP
+.BI "\-\-end " number
+End the detached session, including its associated panes.
+.TP
+.B \-\-check \fR[\fIquestion\fR]
+Send a question to the local Goose agent and print the reply.
+.TP
+.B \-\-keys
+List commands and key bindings, including local overrides.
+.TP
+.BR \-V ", " \-\-version
+Print the version.
+.TP
+.BR \-h ", " \-\-help
+Print usage information.
+.SH FILES
+.TP
+.I ~/.config/ai-terminal-blood/config.toml
+User settings. See /usr/share/ai-terminal-blood/config.toml for examples.
+.TP
+.I ~/.config/ai-terminal-blood/sets/
+Named sets of tabs and panes. Only open sets that you trust.
+.TP
+.I ~/.local/state/ai-terminal-blood/tabs.toml
+Optional last layout, without commands or terminal output.
+.TP
+.I $XDG_RUNTIME_DIR/ai-terminal-blood/
+Private sockets and layout information for running sessions.
+.TP
+.I /etc/ai/agent.toml
+Local ACP endpoint and additional redaction rules. Override with AI_AGENT_CONFIG.
+.TP
+.I /etc/ai/client/goose-secret
+Secret for the local agent. AI_ACP_SECRET takes precedence.
+.SH PRIVACY
+Use Ctrl+Enter in the agent panel to review the request before sending it.
+Automatic redaction cannot detect every secret.
+.SH SEE ALSO
+.BR bash (1),
+.BR zsh (1),
+.BR fish (1),
+.BR ssh (1)

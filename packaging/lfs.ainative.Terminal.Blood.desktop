@@ -1,0 +1,23 @@
+[Desktop Entry]
+Name=AI Terminal · Blood
+GenericName=Terminal
+Comment=Terminal with a local AI agent, built with Blood
+Comment[sv]=Terminal med en lokal AI-agent, byggd med Blood
+Type=Application
+Exec=ai-terminal-blood
+TryExec=ai-terminal-blood
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=Shell;Prompt;Command;Commandline;Console;AI;Agent;Blood;
+Keywords[sv]=Skal;Prompt;Kommando;Kommandorad;Konsol;AI;Agent;Blood;
+Icon=lfs.ainative.Terminal.Blood
+StartupNotify=true
+StartupWMClass=lfs.ainative.Terminal.Blood
+X-TerminalArgExec=-e
+X-TerminalArgDir=--working-directory=
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New Window
+Name[sv]=Nytt fönster
+Exec=ai-terminal-blood

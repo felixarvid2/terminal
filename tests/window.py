@@ -453,6 +453,52 @@ def test_transfer(home):
     print("new window, tab transfer back, restart with the same PTY: ok")
 
 
+def screenshot(home):
+    """Use the same PTY and local ACP test service as the integration suite."""
+    project = home / "projekt"
+    project.mkdir()
+    for folder in ("data", "skript"):
+        (project / folder).mkdir()
+    (project / "data/december.csv").write_text(
+        "Datum,Temperatur,Nederbörd\n2026-12-01,2.1,0.2\n2026-12-02,1.3,1.8\n"
+        "2026-12-03,0.4,2.0\n2026-12-04,-0.5,0.0\n2026-12-05,-1.7,0.8\n"
+    )
+    (project / "README.md").write_text("Väderstationen i Lund\n")
+    (project / "skript/medel.py").write_text(
+        "import csv, statistics\nwith open('data/december.csv') as file:\n"
+        "    rows = list(csv.DictReader(file))\n"
+        "    print(f'{len(rows)} mätningar')\n"
+        "    print(f'Medeltemperatur   {statistics.mean(float(r[\"Temperatur\"]) for r in rows):.1f} °C')\n"
+        "    print(f'Nederbörd totalt  {sum(float(r[\"Nederbörd\"]) for r in rows):.1f} mm')\n"
+    )
+    (home / ".bashrc").write_text(
+        r"""PS1='\[\e[1;32m\]felix@lfs\[\e[m\]:\[\e[1;34m\]\w\[\e[m\]\$ '
+alias ls='ls --color=auto'
+""")
+    (home / "config/ai-terminal-blood/config.toml").write_text(
+        "[font]\nsize = 12\nline_height = 1.08\n[window]\nwidth = 1100\nheight = 640\n")
+    state, ready = home / "state.json", home / "port"
+    cmd = [sys.executable, HERE / "fake_goose.py", "--port", "0", "--ready", ready,
+           "--state", state, "--log", home / "agent.log"]
+    with process(cmd, home / "server.log"):
+        wait(lambda: ready.exists() and ready.read_text())
+        config = home / "agent.toml"
+        config.write_text(f"[goose]\nport={ready.read_text()}\n")
+        os.environ.update(AI_AGENT_CONFIG=str(config), AI_ACP_SECRET="test")
+        with process([BIN, "--working-directory", project], home / "window.log") as app:
+            win = focus()
+            for command in ("ls", "cat data/december.csv", "python3 skript/medel.py", "ls rapporter"):
+                type_text(command)
+                key("Return")
+                time.sleep(.18)
+            key("ctrl+shift+e")
+            wait(lambda: state.exists() and "Temperatur" not in state.read_text() and "felkod 2" in state.read_text())
+            time.sleep(1.6)
+            run("import", "-window", win, "-depth", "8", str(Path(CAPTURES) / "terminal.png"))
+            key("ctrl+shift+q")
+            assert app.wait(timeout=5) == 0
+
+
 def test_agent(home):
     log = home / "agent.log"
     state = home / "state.json"
@@ -515,6 +561,8 @@ def main():
                           LANG="C.UTF-8", LC_MESSAGES=os.environ.get("TEST_LANGUAGE", "C.UTF-8"),
                           GDK_BACKEND="x11")
         (home / ".bashrc").write_text('PS1="felix@lfs:~\\\\$ "\n')
+        if os.environ.get("TEST_CASE") == "screenshot":
+            return screenshot(home)
         for case in (test_keyboard, test_agent, test_sets, test_close, test_settings, test_images, test_hints, test_ssh, test_transfer):
             if os.environ.get("TEST_CASE","") in case.__name__:
                 case(home)

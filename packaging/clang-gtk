@@ -1,0 +1,13 @@
+#!/bin/bash
+# Blood clears CPATH before compiling FFI objects. Obtain the GTK include
+# paths from the system on each C invocation, including dependency scans.
+set -euo pipefail
+cc=${CLANG:-clang}
+for arg do
+    if [[ $arg == *.c ]]; then
+        flags=$(pkg-config --cflags gtk+-3.0 libsoup-3.0 fontconfig)
+        read -r -a cflags <<< "$flags"
+        exec "$cc" "${cflags[@]}" "$@"
+    fi
+done
+exec "$cc" "$@"

@@ -3,7 +3,7 @@
 
     pip install websockets
     python3 tests/fake_goose.py [--log FILE]
-    AI_ACP_SECRET=test ai-terminal
+    AI_ACP_SECRET=test ai-terminal-blood
 
 It answers with a fixed text, and asks for approval when the question
 contains "starta om" or "restart". What it was sent is printed (or logged).
@@ -39,6 +39,23 @@ ls -la ~/finns
 
 ```sh
 rm -rf ~/finns
+```
+"""
+
+REPORT = """Katalogen `rapporter` finns inte i din nuvarande katalog. Därför avslutades `ls` med **felkod 2**.
+
+## Prova så här
+
+Kontrollera först vilka kataloger som finns i projektet.
+
+```sh
+ls -d */
+```
+
+Om du vill lägga rapporterna i en ny katalog kan du skapa den med
+
+```sh
+mkdir -p rapporter
 ```
 """
 
@@ -95,7 +112,7 @@ class Session:
             done = await self.approve(sid)
             await self.say(sid, "Tjänsten är omstartad." if done else "Då låter jag tjänsten vara.")
         else:
-            await self.say(sid, ANSWER)
+            await self.say(sid, REPORT if "Command: ls rapporter" in text else ANSWER)
         reason = "cancelled" if self.cancelled.is_set() else "end_turn"
         await self.send(id=rid, result={"stopReason": reason})
 
@@ -140,6 +157,7 @@ async def main():
     args.add_argument("--secret", default="test")
     args.add_argument("--log")
     args.add_argument("--state", type=pathlib.Path)
+    args.add_argument("--ready", type=pathlib.Path)
     args = args.parse_args()
     log = open(args.log, "a", encoding="utf-8") if args.log else sys.stdout
 
@@ -148,7 +166,9 @@ async def main():
             return connection.respond(401, "Unauthorized\n")
         return None
 
-    async with websockets.serve(lambda ws: Session(ws, log, args.state).run(), "127.0.0.1", args.port, process_request=check):
+    async with websockets.serve(lambda ws: Session(ws, log, args.state).run(), "127.0.0.1", args.port, process_request=check) as server:
+        if args.ready:
+            args.ready.write_text(str(server.sockets[0].getsockname()[1]))
         await asyncio.Future()
 
 
