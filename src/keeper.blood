@@ -67,21 +67,17 @@ pub fn sessions() -> Vec<Started> needs { Linux, std.sys.Env, std.sys.Fs } {
 }
 
 pub fn list_sessions() -> u8 needs { Linux, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    for s in sessions() {
-        let text = "${s.id}\t${single_line(s.program, 100)}\t${single_line(proc_path(s.child), 200)}\n"
+    for s in groups() {
+        let text = "${s.id}\t${s.label}\t${single_line(s.directory, 200)}\n"
         std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => { return 1 } }
     }
     0
 }
 
-pub fn end_session(id: u64) -> u8 needs { Linux, std.sys.Env, std.sys.Stdio } {
-    let fd = resume(id, END)
-    if fd < 0 { std.sys.Stdio.eprintln("No detached session $id"); return 1 }
-    let _ = Linux.poll(-1, fd, -1, 4, 4000)
-    let reply: Vec<u8> = Vec.filled(32, 0)
-    let n = Linux.recv(fd, mut reply)
-    Linux.close(fd)
-    if n > 0 && reply[0] == FINISHED { 0 } else { 1 }
+pub fn end_session(id: u64) -> u8 needs { Linux, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if end_group(id) { return 0 }
+    std.sys.Stdio.eprintln("No detached session $id")
+    1
 }
 
 pub fn window_size(rows: u16, cols: u16, x: u16, y: u16) -> std.bytes.Bytes {

@@ -1,0 +1,193 @@
+namespace ait
+
+pub struct Group {
+    pub id: u64,
+    pub path: str = "",
+    pub book: Book,
+    pub label: str,
+    pub directory: str,
+}
+
+priv fn single(s: Started) -> Group needs { Linux } {
+    let b = Book { purpose: .Detached, places: [Place { session: s.id, child: s.child }], tabs: [Tab.new(1)] }
+    Group { id: s.id, book: b, label: single_line(s.program,100), directory: proc_path(s.child) }
+}
+
+/// A program may have exited while detached. Prune that leaf and promote its
+/// sibling, keeping the rest of the user's layout and its active pane intact.
+priv fn live_book(source: Book, live: Vec<Started>, used: Vec<u64>) -> Book {
+    let result = Book { purpose: .Detached }
+    for t in 0..source.tabs.len() {
+        let tab = source.tabs[t].clone()
+        for old in source.tabs[t].nodes {
+            if old.pane == 0 { continue }
+            let place = source.places[old.pane-1]
+            let found = false
+            for s in live {
+                if s.id == place.session && s.child == place.child && !used.contains(s.id) { found = true; break }
+            }
+            if !found { tab.remove(old.pane) }
+        }
+        if tab.nodes.is_empty() { continue }
+        let active = tab.active
+        for n in mut tab.nodes {
+            if n.pane == 0 { continue }
+            result.places.push(source.places[n.pane-1].clone())
+            if active == n.pane { tab.active = result.places.len() }
+            n.pane = result.places.len()
+        }
+        if t <= source.current { result.current = result.tabs.len() }
+        result.tabs.push(move tab)
+    }
+    result
+}
+
+pub fn groups() -> Vec<Group> needs { Linux, std.sys.Env, std.sys.Fs } {
+    let live = sessions()
+    let found: Vec<Group> = []
+    let used: Vec<u64> = []
+    let dir = runtime_dir()
+    if dir.is_empty() { return found }
+    for entry in std.sys.Fs.list(dir) ?? [] {
+        let name = entry.name
+        if !name.starts_with("group-") || !name.ends_with(".toml") { continue }
+        let path = "$dir/$name"
+        let saved = read_book(path,.Detached) catch { Problem { .. } => { continue } }
+        let book = live_book(saved,live,used)
+        if book.places.is_empty() { continue }
+        for place in book.places { used.push(place.session) }
+        let first = book.places[0]
+        let label = book.tabs[0].name.clone()
+        if label == "" { for s in live { if s.id == first.session { label = single_line(s.program,100) } } }
+        if book.places.len() > 1 { label.push(" × ${book.places.len()}") }
+        let id = first.session
+        let directory = proc_path(first.child)
+        found.push(Group { id, path, book, label, directory })
+    }
+    for s in live { if !used.contains(s.id) { found.push(single(s)) } }
+    found
+}
+
+priv fn has_id(g: Group, id: u64) -> bool {
+    for p in g.book.places { if p.session == id { return true } }
+    false
+}
+
+pub fn end_group(id: u64) -> bool needs { Linux, std.sys.Env, std.sys.Fs } {
+    for g in groups() {
+        if !has_id(g,id) { continue }
+        let ok = true
+        for pane in g.book.places {
+            let fd = resume(pane.session,END)
+            if fd < 0 { ok = false; continue }
+            let _ = Linux.poll(-1,fd,-1,4,4000)
+            let reply: Vec<u8> = Vec.filled(32,0)
+            let n = Linux.recv(fd,mut reply)
+            Linux.close(fd)
+            if n == 0 || (n > 0 && reply[0] != FINISHED) { ok = false }
+        }
+        if ok && !g.path.is_empty() { let _ = try std.sys.Fs.remove(g.path) }
+        return ok
+    }
+    false
+}
+
+pub fn App.attach_group(mut a: App, id: u64) -> bool
+    needs { Gtk, Linux, Events, std.sys.Env, std.sys.Fs } fails { Problem } {
+    for g in groups() {
+        if id > 0 && !has_id(g,id) { continue }
+        a.open_book(g.book)?
+        if !g.path.is_empty() { let _ = try std.sys.Fs.remove(g.path) }
+        return true
+    }
+    if id > 0 { fail Problem { message: "It is not in the background any more." } }
+    false
+}
+
+pub fn App.background(mut a: App, ending: bool) needs { Gtk, Events, Linux, std.sys.Env, std.sys.Fs } {
+    let s = Sheet { kind: if ending { "end-background" } else { "background" }, search: true,
+                    title: a.tr(if ending { "End something that goes on in the background" } else { "Show what goes on in the background" }) }
+    for item in groups() {
+        s.add("${item.id}   ${item.label}","${item.id}",single_line(item.directory,40))
+    }
+    if s.choices.is_empty() { a.notify(a.tr("Nothing goes on in the background.")); return }
+    a.show_sheet(s)
+}
+
+pub fn App.close_ids(mut a: App, ids: Vec<u64>, detach: bool) -> u64
+    needs { Gtk, Events, Linux, std.sys.Env, std.sys.Fs } {
+    if ids.is_empty() { return 0 }
+    let id: u64 = 0
+    if detach {
+        let book = a.snapshot(.Detached,ids) catch { Problem { message } => { a.notify(a.tr(message)); return 0 } }
+        if book.places.is_empty() { return 0 }
+        id = book.places[0].session
+        let dir = runtime_dir()
+        if dir.is_empty() || Linux.save("$dir/group-$id.toml",book.written()) == 0 {
+            a.notify(a.tr("Cannot save the layout of the session."))
+            return 0
+        }
+    } else if ids.len() == a.panes.len() { a.remember() }
+    for item in ids { a.remove(item,detach) }
+    id
+}
+
+pub fn App.request_close(mut a: App, ids: Vec<u64>, title: str)
+    needs { Gtk, Linux, Events, std.sys.Env, std.sys.Fs } {
+    let busy: Vec<str> = []
+    let can = a.cfg.keep != "never"
+    for id in ids {
+        let i = a.find(id)
+        if i >= a.panes.len() { return }
+        let job = a.panes[i].busy()
+        if !job.is_empty() { busy.push(job) }
+        if !a.panes[i].info.persistent { can = false }
+    }
+    let agent = a.agent.busy() && ids.len() == a.panes.len()
+    if !busy.is_empty() && can && a.cfg.keep == "always" && !agent {
+        let _ = a.close_ids(ids,true)
+        return
+    }
+    if agent { busy.push(a.tr("the agent is still answering")) }
+    if busy.is_empty() || !a.cfg.confirm {
+        let _ = a.close_ids(ids,false)
+        return
+    }
+    let names = std.text.join(busy,", ")
+    let key = if can { "Running programs can continue in the background." } else { "The running programs will be stopped." }
+    let text = "${a.tr(key)}\n\n${short(names,500)}"
+    let s = Sheet { kind: "close", title: a.tr(title), text, targets: ids.clone() }
+    s.option(a.tr("Cancel"),"dismiss","")
+    s.option(a.tr("End it"),"end","danger")
+    if can { s.option(a.tr("Let it go on"),"detach","primary") }
+    a.show_sheet(s)
+}
+
+pub fn App.initial(mut a: App, opts: Options) needs { Gtk, Linux, Events, std.sys.Env, std.sys.Fs } fails { Problem } {
+    if opts.action == .Resume {
+        let id = std.num.parse_u64(opts.value) ?? 0
+        let _ = a.attach_group(id)?
+        return
+    }
+    if opts.action == .OpenSet { a.open_set(opts.value)?; return }
+    if opts.cwd.is_empty() && opts.argv.is_empty() {
+        if a.cfg.keep != "never" && a.attach_group(0)? { return }
+        if a.cfg.restore {
+            let path = a.restore_path()
+            if (std.sys.Fs.exists(path) ?? false) {
+                let b = (try read_book(path,.Restore)).ok()
+                if b is .Some(layout) { a.open_book(layout)?; return }
+            }
+        }
+    }
+    a.add(opts.argv,opts.cwd,"new-tab","",0)
+}
+
+test "a closed background pane cannot take its sibling with it, even after PID reuse" {
+    let doc = toml.parse("[[tab]]\nactive=1\nbeside=[{session=11,child=12},{session=13,child=14}]")?
+    let b = parse_book(doc,.Detached)?
+    let live = live_book(b,[Started { id: 11, child: 555 }, Started { id: 13, child: 14 }],[])
+    assert live.places.len() == 1 && live.places[0].session == 13
+    assert live.tabs[0].nodes.len() == 1 && live.tabs[0].active == 1
+    assert live.tabs[0].nodes[0].path == ""
+}

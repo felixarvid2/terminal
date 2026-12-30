@@ -1,0 +1,194 @@
+namespace ait
+
+/// The same tree parser serves explicit sets, saved geometry and detached
+/// sessions. Only an explicitly opened set may contain runnable commands.
+@derive(Eq, Show)
+pub enum Purpose { Set, Restore, Detached }
+
+pub struct Place {
+    pub cwd: str = "",
+    pub command: str = "",
+    pub session: u64 = 0,
+    pub child: i32 = 0,
+}
+
+pub struct Book {
+    pub purpose: Purpose,
+    pub tabs: Vec<Tab> = [],
+    pub current: u64 = 0,
+    pub places: Vec<Place> = [],
+    pub omitted: bool = false,
+}
+
+priv fn checked_string(doc: toml.Value, key: str) -> str fails { Problem } {
+    if doc.get(key).is_none() { return "" }
+    let .Some(s) = doc.get_str(key) else { fail Problem { message: "Expected a string for $key" } }
+    if s.len() > 16384 || clean(s,false) != s { fail Problem { message: "Invalid $key" } }
+    s
+}
+
+priv fn positive(doc: toml.Value, key: str) -> u64 fails { Problem } {
+    let n = doc.get_int(key) ?? 0
+    if n < 1 || n > 2147483647 { fail Problem { message: "Invalid $key" } }
+    n.to_u64()
+}
+
+priv fn Book.parse_node(mut b: Book, mut tab: Tab, doc: toml.Value, path: str) fails { Problem } {
+    let .Table(fields) = doc else { fail Problem { message: "Expected a table for a pane." } }
+    if path.len() > 99 || b.places.len() >= 100 { fail Problem { message: "There are too many panes in it." } }
+    for field in fields {
+        match field.key {
+            "name" => if !path.is_empty() { fail Problem { message: "Only tabs have names." } },
+            "cwd" | "beside" | "below" | "part" => {},
+            "command" => if b.purpose != .Set { fail Problem { message: "Commands require a named set." } },
+            "session" | "child" => if b.purpose != .Detached { fail Problem { message: "Unexpected session ID" } },
+            "active" | "zoomed" => if !path.is_empty() || b.purpose == .Set { fail Problem { message: "Invalid tab field" } },
+            _ => { fail Problem { message: "Unknown field: ${field.key}" } },
+        }
+    }
+    let side = doc.get("beside").is_some()
+    let down = doc.get("below").is_some()
+    let ratio = doc.get("part").is_some()
+    if !side && !down && !ratio {
+        let cwd = checked_string(doc,"cwd")?
+        let command = checked_string(doc,"command")?
+        let place = Place { cwd, command }
+        if b.purpose == .Detached {
+            place.session = positive(doc,"session")?
+            place.child = positive(doc,"child")?.to_i32()
+            for old in b.places {
+                if old.session == place.session { fail Problem { message: "Duplicate session ID" } }
+            }
+        }
+        b.places.push(move place)
+        let id = b.places.len()
+        tab.nodes.push(Node { path: path.clone(), pane: id })
+        if tab.active == 0 { tab.active = id }
+        return
+    }
+    if side == down { fail Problem { message: "Panes are either beside each other or below each other." } }
+    for field in ["cwd","command","session","child"] {
+        if doc.get(field).is_some() { fail Problem { message: "cwd and command belong to one pane, not to several." } }
+    }
+    let key = if side { "beside" } else { "below" }
+    let .Some(children) = doc.get_array(key) else { fail Problem { message: "Expected an array for $key" } }
+    let n = children.len()
+    if n < 2 || n > 100 || (ratio && n != 2) { fail Problem { message: "There are to be two panes or more, and part is for two." } }
+    let part = doc.get_float("part") ?? (doc.get_int("part") ?? 0).to_f64()
+    if ratio && (!std.f64.is_finite(part) || part <= 0.0 || part >= 1.0) { fail Problem { message: "Invalid split ratio" } }
+    let here = path.clone()
+    for i in 0..n-1 {
+        let amount = if ratio { part } else { 1.0/(n-i).to_f64() }
+        tab.nodes.push(Node { path: here.clone(), beside: side, part: amount })
+        b.parse_node(mut tab,children[i],"${here}0")?
+        here.push("1")
+    }
+    b.parse_node(mut tab,children[n-1],here)?
+}
+
+pub fn parse_book(doc: toml.Value, purpose: Purpose) -> Book fails { Problem } {
+    let b = Book { purpose: purpose.clone() }
+    let .Table(fields) = doc else { fail Problem { message: "Expected a set of tabs." } }
+    for field in fields {
+        if field.key != "tab" && (field.key != "current" || purpose == .Set) {
+            fail Problem { message: "Unknown field: ${field.key}" }
+        }
+    }
+    let tabs = doc.get_array("tab") ?? []
+    if tabs.is_empty() { fail Problem { message: "There are no tabs in it." } }
+    if tabs.len() > 100 { fail Problem { message: "There are too many panes in it." } }
+    for item in tabs {
+        let start = b.places.len()
+        let tab = Tab { name: single_line(checked_string(item,"name")?,90), active: 0, nodes: [] }
+        b.parse_node(mut tab,item,"")?
+        if purpose != .Set {
+            let active = item.get_int("active") ?? 0
+            if active >= 0 && active.to_u64() < b.places.len()-start { tab.active = start+1+active.to_u64() }
+            tab.zoomed = item.get_bool("zoomed") ?? false
+        }
+        b.tabs.push(move tab)
+    }
+    let idx = doc.get_int("current") ?? 0
+    if idx >= 0 && idx.to_u64() < tabs.len() { b.current = idx.to_u64() }
+    b
+}
+
+priv fn Book.fields(b: Book, tab: Tab, path: str) -> Vec<str> {
+    let i = tab.at(path)
+    let node = tab.nodes[i]
+    let out: Vec<str> = []
+    if node.pane > 0 {
+        let place = b.places[node.pane-1]
+        if b.purpose == .Detached {
+            out.push("session = ${place.session}")
+            out.push("child = ${place.child}")
+        } else {
+            if !place.cwd.is_empty() { out.push("cwd = ${toml.format_toml_string(place.cwd)}") }
+            if b.purpose == .Set && !place.command.is_empty() {
+                out.push("command = ${toml.format_toml_string(place.command)}")
+            }
+        }
+        return out
+    }
+    let key = if node.beside { "beside" } else { "below" }
+    if node.part != 0.5 { out.push("part = ${node.part}") }
+    let left = std.text.join(b.fields(tab,"${path}0"),", ")
+    let right = std.text.join(b.fields(tab,"${path}1"),", ")
+    out.push("$key = [{ $left }, { $right }]")
+    out
+}
+
+priv fn leaf_order(t: Tab, path: str, mut leaves: Vec<u64>) {
+    let n = t.nodes[t.at(path)]
+    if n.pane > 0 { leaves.push(n.pane); return }
+    leaf_order(t,"${path}0",mut leaves)
+    leaf_order(t,"${path}1",mut leaves)
+}
+
+pub fn Book.written(b: Book) -> str {
+    let out = if b.purpose == .Set { "# ai-terminal-blood --set   ·   Each command runs when the set is opened.\n" }
+        else { "current = ${b.current}\n" }
+    for tab in b.tabs {
+        out.push("\n[[tab]]\n")
+        if !tab.name.is_empty() { out.push("name = ${toml.format_toml_string(tab.name)}\n") }
+        if b.purpose != .Set {
+            let ids: Vec<u64> = []
+            leaf_order(tab,"",mut ids)
+            for i in 0..ids.len() { if ids[i] == tab.active { out.push("active = $i\n") } }
+            if tab.zoomed { out.push("zoomed = true\n") }
+        }
+        for field in b.fields(tab,"") { out.push("$field\n") }
+    }
+    out
+}
+
+pub fn read_book(path: str, purpose: Purpose) -> Book needs { std.sys.Fs } fails { Problem } {
+    let stat = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => { fail Problem { message: "Cannot read $path" } } }
+    if stat.kind != .File || stat.len > 2097152 { fail Problem { message: "Invalid file: $path" } }
+    parse_book(read_toml(path,false)?,purpose)?
+}
+
+test "named sets preserve nested splits, tilde paths, commands and quoted names" {
+    let doc = toml.parse("[[tab]]\nname = 'Dev'\npart = 0.42\nbeside = [{cwd = '~/src', command = 'make test'}, {below = [{},{},{}]}]\n[[tab]]\nname = 'Övrigt'\n")?
+    let b = parse_book(doc,.Set)?
+    assert b.tabs.len() == 2 && b.places.len() == 5
+    assert b.places[0].command == "make test" && b.places[0].cwd == "~/src"
+    let text = b.written()
+    let other = parse_book(toml.parse(text)?,.Set)?
+    assert other.written() == text
+    assert other.tabs[0].nodes[0].part == 0.42 && other.tabs[1].name == "Övrigt"
+    assert (try parse_book(doc,.Restore)).is_err()
+    assert (try parse_book(doc,.Detached)).is_err()
+}
+
+test "reject a malformed set before any process starts" {
+    for s in ["", "[[tab]]\npart = 1.0", "[[tab]]\ncwd='.'\nbelow=[{},{}]",
+              "[[tab]]\nbelow=[{name='x'},{}]", "[[tab]]\ncommand=2", "[[tab]]\nfoo=[]",
+              "[[tab]]\nbeside=[{}]", "[[tab]]\ncommand=\"ls\\nmore\""] {
+        assert (try parse_book(toml.parse(s)?,.Set)).is_err()
+    }
+    let data = "current=0\n[[tab]]\nactive=1\nzoomed=true\nbeside=[{session=11,child=12},{session=13,child=14}]"
+    let b = parse_book(toml.parse(data)?,.Detached)?
+    assert b.tabs[0].active == 2 && b.tabs[0].zoomed
+    assert parse_book(toml.parse(b.written())?,.Detached)?.tabs[0].active == 2
+}

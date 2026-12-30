@@ -143,6 +143,82 @@ def test_keyboard(home):
     print("search, keyboard, tabs, splits, copy mode and multiline paste: ok")
 
 
+def test_sets(home):
+    sets = home / "config/ai-terminal-blood/sets"
+    sets.mkdir(exist_ok=True)
+    (sets / "work.toml").write_text("""
+[[tab]]
+name = 'Projekt'
+beside = [
+  {cwd='~', command='echo $$ > first.pid'},
+  {cwd='~', command='echo $$ > second.pid'}
+]
+[[tab]]
+name = 'Manual'
+cwd = '~'
+""")
+    with process([BIN, "--set", "work"], home / "sets.log") as app:
+        win = focus()
+        wait(lambda: (home / "first.pid").exists() and (home / "second.pid").exists())
+        first = (home / "first.pid").read_text()
+        second = (home / "second.pid").read_text()
+        assert first != second
+        assert "Projekt" in x("getwindowname", win)
+        key("ctrl+shift+Right")
+        type_text("echo still-here")
+        key("Return")
+        palette("save-set")
+        type_text("test-saved")
+        key("Return")
+        saved = sets / "test-saved.toml"
+        wait(saved.exists)
+        assert "beside" in saved.read_text() and "still-here" not in saved.read_text()
+        assert saved.stat().st_mode & 0o777 == 0o600
+        palette("leave-window")
+        assert app.wait(timeout=5) == 0
+    listing = wait(lambda: run(BIN, "--list"))
+    assert len(listing.splitlines()) == 1, listing
+    number = listing.split()[0]
+    with process([BIN, "--resume", number], home / "resume.log") as app:
+        win = focus()
+        assert "Projekt" in x("getwindowname", win)
+        assert not run(BIN, "--list")
+        type_text("echo $$ > current.pid")
+        key("Return")
+        wait(lambda: (home / "current.pid").exists())
+        assert (home / "current.pid").read_text() == second
+        key("ctrl+shift+Left")
+        type_text("echo $$ > left.pid")
+        key("Return")
+        wait(lambda: (home / "left.pid").exists())
+        assert (home / "left.pid").read_text() == first
+        capture("resumed")
+        key("ctrl+shift+q")
+        assert app.wait(timeout=5) == 0
+    assert not run(BIN, "--list")
+    bad = sets / "bad.toml"
+    bad.write_text("[[tab]]\ncommand='touch should-never-exist'\n[[tab]]\ncommand=5\n")
+    assert sp.run([BIN, "--set", "bad"], cwd=home, capture_output=True, timeout=4).returncode == 1
+    assert not (home / "should-never-exist").exists()
+    print("named layouts, live PTYs and group resume: ok")
+
+
+def test_close(home):
+    with new_window(home, "-e", "/bin/sleep", "60") as app:
+        focus()
+        key("ctrl+shift+q")
+        capture("close")
+        assert app.poll() is None
+        key("Escape")
+        assert app.poll() is None
+        key("ctrl+shift+q", "Tab", "Tab", "Return")
+        assert app.wait(timeout=5) == 0
+    number = wait(lambda: run(BIN, "--list")).split()[0]
+    run(BIN, "--end", number)
+    assert not run(BIN, "--list")
+    print("close confirmation, leave running and end from CLI: ok")
+
+
 def test_agent(home):
     log = home / "agent.log"
     state = home / "state.json"
@@ -205,7 +281,7 @@ def main():
                           LANG="C.UTF-8", LC_MESSAGES=os.environ.get("TEST_LANGUAGE", "C.UTF-8"),
                           GDK_BACKEND="x11")
         (home / ".bashrc").write_text('PS1="felix@lfs:~\\\\$ "\n')
-        for case in (test_keyboard, test_agent):
+        for case in (test_keyboard, test_agent, test_sets, test_close):
             if os.environ.get("TEST_CASE","") in case.__name__:
                 case(home)
 

@@ -11,6 +11,7 @@ pub struct Pane {
     pub area: Rect = Rect {},
     pub cwd: str = "",
     pub title: str = "",
+    pub argv: Vec<str> = [],
     pub first: str = "",
     pub dirty: bool = true,
     pub redraw: bool = true,
@@ -216,7 +217,7 @@ pub fn Pane.poll(mut p: Pane, mut buf: Vec<u8>, clipboard: bool) needs { Events,
             STARTED => {
                 p.info = std.json.decode_bytes<Started>(payload) ?? Started {}
                 p.cwd = p.directory()
-                if !p.first.is_empty() && !p.info.shell {
+                if !p.first.is_empty() {
                     let command = std.mem.take(mut p.first)
                     p.write("$command\r")
                 }

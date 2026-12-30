@@ -200,3 +200,7 @@ test "private commands, empty grep and SIGINT do not offer context" {
     assert !Finished { status: 130, output: "stopped" }.failed()
     assert Finished { status: 1, output: "error" }.failed()
 }
+
+pub fn Marks.running_command(m: Marks) -> str {
+    if m.running && !m.hidden { m.command.clone() } else { "" }
+}

@@ -1,0 +1,193 @@
+namespace ait
+
+pub fn foreground_pid(stat: str) -> i32 {
+    // comm in /proc/PID/stat can itself contain spaces and parentheses.
+    let end = stat.rfind(")") ?? 0
+    if end == 0 || stat.len() < end+3 { return 0 }
+    let rest = stat[end+2..stat.len()].clone().split(" ")
+    let v = std.num.parse_u64(rest.get_cloned(5) ?? "") ?? 0
+    if v > 2147483647 { return 0 }
+    v.to_i32()
+}
+
+pub fn Pane.foreground(p: Pane) -> i32 needs { std.sys.Fs } {
+    if p.info.child < 1 { return 0 }
+    let s = std.sys.Fs.read_text("/proc/${p.info.child}/stat") ?? ""
+    foreground_pid(s)
+}
+
+pub fn Pane.busy(p: Pane) -> str needs { std.sys.Fs } {
+    if p.done || p.fd < 0 { return "" }
+    let pid = p.foreground()
+    if p.info.shell && (pid == p.info.child || pid == 0) && !p.marks.running { return "" }
+    if pid > 0 {
+        let name = std.sys.Fs.read_text("/proc/$pid/comm") ?? ""
+        if name.trim() != "" { return single_line(name,80) }
+    }
+    if p.info.program.is_empty() { return "…" }
+    single_line(p.info.program,80)
+}
+
+pub fn App.targets(a: App, tab: u64) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for i in 0..a.tabs.len() {
+        if i != tab && tab < a.tabs.len() { continue }
+        for node in a.tabs[i].nodes { if node.pane > 0 { ids.push(node.pane) } }
+    }
+    ids
+}
+
+priv fn Pane.current_command(p: Pane) -> str {
+    if !p.argv.is_empty() {
+        let parts: Vec<str> = []
+        for arg in p.argv { parts.push(quote(arg)) }
+        return std.text.join(parts," ")
+    }
+    p.marks.running_command()
+}
+
+pub fn App.snapshot(a: App, purpose: Purpose, ids: Vec<u64>) -> Book
+    needs { Linux, std.sys.Env, std.sys.Fs } fails { Problem } {
+    let b = Book { purpose: purpose.clone() }
+    let policy: Option<Privacy> = if purpose == .Set { .Some(privacy(agent_file()?)?) } else { .None }
+    for t in 0..a.tabs.len() {
+        let tab = a.tabs[t].clone()
+        for old in a.tabs[t].nodes {
+            if old.pane == 0 { continue }
+            let p = a.panes[a.find(old.pane)]
+            if !ids.contains(old.pane) || (purpose == .Restore && (!p.argv.is_empty() || !p.info.shell)) {
+                tab.remove(old.pane)
+            }
+        }
+        if tab.nodes.is_empty() { continue }
+        let active = tab.active
+        for n in 0..tab.nodes.len() {
+            let id = tab.nodes[n].pane
+            if id == 0 { continue }
+            let p = a.panes[a.find(id)]
+            let place = Place {}
+            if purpose == .Detached {
+                if !p.info.persistent || p.info.id == 0 || p.info.child <= 0 {
+                    fail Problem { message: "This pane cannot continue in the background." }
+                }
+                place.session = p.info.id
+                place.child = p.info.child
+            } else {
+                let cwd = p.directory()
+                if clean(cwd,false) == cwd { place.cwd = cwd }
+                if policy is .Some(filter) {
+                    let command = p.current_command()
+                    // Check each argument too, before adding shell quoting.
+                    let ok = !command.starts_with(" ") && command.len() < 16384 &&
+                             clean(command,false) == command && filter.redact(command) == command
+                    if !p.argv.is_empty() {
+                        let raw = std.text.join(p.argv," ")
+                        ok = ok && filter.redact(raw) == raw
+                    }
+                    if ok { place.command = command }
+                    else { b.omitted = true }
+                }
+            }
+            b.places.push(move place)
+            tab.nodes[n].pane = b.places.len()
+            if active == id { tab.active = b.places.len() }
+        }
+        if t <= a.current { b.current = b.tabs.len() }
+        b.tabs.push(move tab)
+    }
+    b
+}
+
+/// Validate all paths and session identities before starting the first pane.
+/// IDs in a book are one-based indexes, never live widget handles.
+pub fn App.open_book(mut a: App, book: Book) needs { Gtk, Linux, Events, std.sys.Fs, std.sys.Env } fails { Problem } {
+    if book.places.is_empty() || book.places.len()+a.panes.len() > 100 {
+        fail Problem { message: "There are too many panes in it." }
+    }
+    let live: Vec<Started> = if book.purpose == .Detached { sessions() } else { [] }
+    let dirs: Vec<str> = []
+    for place in book.places {
+        let cwd = untilde(place.cwd)
+        if !cwd.is_empty() && !(std.sys.Fs.exists(cwd) ?? false) {
+            if book.purpose == .Restore { cwd = a.home.clone() }
+            else { fail Problem { message: "Cannot open directory $cwd" } }
+        }
+        if book.purpose == .Detached {
+            let found = false
+            for item in live { if item.id == place.session && item.child == place.child { found = true; break } }
+            if !found { fail Problem { message: "It is not in the background any more." } }
+        }
+        dirs.push(move cwd)
+    }
+    let base = a.serial
+    let before = a.panes.len()
+    let detaching = book.purpose == .Detached
+    for j in 0..book.places.len() {
+        let spec = book.places[j]
+        let fd = if detaching { resume(spec.session,ATTACH) } else { start(launch(a.cfg,[],dirs[j],a.data)) }
+        if fd < 0 {
+            for i in before..a.panes.len() { a.panes[i].close(detaching) }
+            a.panes.truncate(before)
+            fail Problem { message: "Cannot start or attach to the session" }
+        }
+        a.serial += 1
+        a.panes.push(Pane.new(a.serial,fd,a.cfg,dirs[j],spec.command))
+    }
+    let current = a.tabs.len()+book.current
+    for old in book.tabs {
+        let tab = old.clone()
+        tab.active += base
+        for n in mut tab.nodes { if n.pane > 0 { n.pane += base } }
+        a.tabs.push(move tab)
+    }
+    a.select_tab(current)
+}
+
+pub fn App.restore_path(a: App) -> str needs { std.sys.Env } {
+    "${base_dir("XDG_STATE_HOME",".local/state")}/tabs.toml"
+}
+
+pub fn App.remember(a: App) needs { Linux, std.sys.Env, std.sys.Fs } {
+    if !a.cfg.restore || a.tabs.is_empty() { return }
+    let book = a.snapshot(.Restore,a.targets(a.tabs.len())) catch { Problem { .. } => { return } }
+    if book.tabs.is_empty() { return }
+    let _ = Linux.save(a.restore_path(), book.written())
+}
+
+pub fn App.open_set(mut a: App, name: str) needs { Gtk, Linux, Events, std.sys.Fs, std.sys.Env } fails { Problem } {
+    if !valid_name(name) { fail Problem { message: "A set needs a name, without / and not with a dot first." } }
+    let book = read_book("${a.dir}/sets/$name.toml",.Set)?
+    a.open_book(book)?
+}
+
+pub fn App.save_set(mut a: App, name: str, replace: bool)
+    needs { Gtk, Linux, Events, std.sys.Fs, std.sys.Env } fails { Problem } {
+    if !valid_name(name) { fail Problem { message: "A set needs a name, without / and not with a dot first." } }
+    let path = "${a.dir}/sets/$name.toml"
+    if !replace && (std.sys.Fs.exists(path) ?? true) {
+        a.confirm("replace-set","Save the tabs as","Tabs have already been saved under that name. What you have changed in the file yourself goes away.",name,"Replace",true)
+        return
+    }
+    let book = a.snapshot(.Set,a.targets(a.tabs.len()))?
+    if Linux.save(path,book.written()) == 0 { fail Problem { message: "Cannot save $path" } }
+    let msg = if book.omitted { "Saved as {name}, but not a command with something secret in it." } else { "Saved as {name}." }
+    a.notify(a.tr(msg).replace("{name}",name))
+}
+
+pub fn App.list_sets(mut a: App) needs { Gtk, Events, std.sys.Fs } {
+    let s = Sheet { kind: "open-set", search: true, title: a.tr("Open saved tabs") }
+    for entry in std.sys.Fs.list("${a.dir}/sets") ?? [] {
+        let file = entry.name
+        if !file.ends_with(".toml") { continue }
+        let name = file[0..file.len()-5].clone()
+        if valid_name(name) { s.add(name,name,"") }
+    }
+    if s.choices.is_empty() { a.notify(a.tr("No saved sets.")); return }
+    a.show_sheet(s)
+}
+
+test "read the foreground process group even if comm contains spaces and parentheses" {
+    assert foreground_pid("12 (name with( space )) S 1 12 12 51 756 4 5 6") == 756
+    assert foreground_pid("123 (none) S 0 0 0 0 -1") == 0
+    assert foreground_pid("") == 0
+}

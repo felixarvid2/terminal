@@ -104,8 +104,18 @@ pub fn App.command(mut a: App, what: str)
         "even-panes" => { for n in mut a.tabs[tab].nodes { n.part = 0.5 }; a.layout = true },
         "zoom-pane" => if a.tabs[tab].nodes.len() > 1 { a.tabs[tab].zoomed = !a.tabs[tab].zoomed; a.layout = true },
         "broadcast" => if a.tabs[tab].nodes.len() > 1 { a.tabs[tab].broadcast = !a.tabs[tab].broadcast; a.titles.clear() },
-        "close" => a.remove(id,false),
-        "close-window" | "exit" => a.exiting = true,
+        "close" => a.request_close([id],if a.tabs[tab].nodes.len() > 1 { "Close the pane?" } else { "Close the tab?" }),
+        "close-window" | "exit" => {
+            let ids = a.targets(num)
+            a.request_close(ids,"Close the window?")
+        },
+        "leave-tab" | "leave-window" => {
+            let ids = a.targets(if what == "leave-tab" { tab } else { num })
+            let _ = a.close_ids(ids,true)
+        },
+        "background" | "end-background" => a.background(what == "end-background"),
+        "save-set" => a.edit("save-set","Save the tabs as",""),
+        "open-set" => a.list_sets(),
         "max" => if Gtk.maximized(a.w.win) != 0 { Gtk.unmaximize(a.w.win) } else { Gtk.maximize(a.w.win) },
         "min" => Gtk.minimize(a.w.win),
         "full-screen" => {
@@ -161,8 +171,8 @@ pub fn App.command(mut a: App, what: str)
             } else if what.starts_with("tab-close/") {
                 let idx = std.num.parse_u64(what[10..what.len()]) ?? num
                 if idx < num {
-                    let pane_id = a.tabs[idx].active
-                    a.remove(pane_id,false)
+                    let ids = a.targets(idx)
+                    a.request_close(ids,"Close the tab?")
                 }
             } else if what.starts_with("tab-") {
                 let n = std.num.parse_u64(what[4..what.len()]) ?? 0

@@ -192,6 +192,7 @@ pub fn App.add(mut a: App, argv: Vec<str>, cwd: str, mode: str, first: str, id: 
     if fd < 0 { a.notify("Cannot start or attach to the session"); if a.tabs.is_empty() { a.code = 1; a.exiting = true }; return }
     a.serial += 1
     let pane = Pane.new(a.serial,fd,a.cfg,cwd,first)
+    pane.argv = argv.clone()
     a.panes.push(move pane)
     if mode == "split-right" || mode == "split-down" {
         a.tabs[a.current].split(a.serial,mode == "split-right")
@@ -206,7 +207,8 @@ pub fn App.remove(mut a: App, id: u64, detach: bool) needs { Gtk, Events, Linux 
     let i = a.find(id)
     let tab = a.position(id)
     if i == a.panes.len() || tab == a.tabs.len() { return }
-    if !detach {
+    if !a.sheet.kind.is_empty() { a.dismiss() }
+    if !detach && a.panes[i].info.shell {
         if a.closed.len() >= 20 { let _ = try a.closed.remove(0) }
         a.closed.push(a.panes[i].directory())
     }
@@ -233,7 +235,7 @@ pub fn App.send_input(mut a: App, data: [u8]) needs { Linux, Events } {
     } else { a.panes[i].input(data) }
 }
 
-priv fn handle_io(mut a: App, ev: Event) needs { Gtk, Events, Linux } {
+priv fn handle_io(mut a: App, ev: Event) needs { Gtk, Events, Linux, std.sys.Stdio } {
     let i = a.find(ev.widget)
     if i >= a.panes.len() || ev.a != a.panes[i].fd { return }
     let front = i == a.index() && Gtk.active(a.w.win) != 0
@@ -241,8 +243,11 @@ priv fn handle_io(mut a: App, ev: Event) needs { Gtk, Events, Linux } {
     if a.panes[i].done { a.remove(ev.widget,false); return }
     if !a.panes[i].error.is_empty() {
         let msg = a.panes[i].error.clone()
-        a.notify(msg)
+        std.sys.Stdio.eprintln("$NAME: $msg")
+        a.remove(ev.widget,false)
+        if !a.exiting { a.notify(msg) }
         a.code = 1
+        return
     }
     let notice = std.mem.take(mut a.panes[i].notice)
     if !notice.is_empty() {
@@ -315,8 +320,13 @@ pub fn app(opts: Options) -> u8 needs { Gtk, Events, Linux, std.sys.Env, std.sys
     let config_text = std.sys.Fs.read_text("$dir/config.toml") ?? ""
     let a = App { buffer: Vec.filled(PACKET+1, 0), w, cfg, data, dir, words, home, system_dark: dark, config_text }
     a.configure()
-    let id = if opts.action == .Resume { std.num.parse_u64(opts.value) ?? 0 } else { 0 }
-    a.add(opts.argv,opts.cwd,"new-tab","",id)
+    a.initial(opts) catch {
+        Problem { message } => {
+            std.sys.Stdio.eprintln("$NAME: ${a.tr(message)}")
+            Gtk.destroy(win)
+            return 1
+        }
+    }
     if a.exiting { std.sys.Stdio.eprintln(a.banner); return 1 }
     if !problem.is_empty() { a.notify(problem) }
     a.refresh_titles()
