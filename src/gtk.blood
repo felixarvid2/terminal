@@ -1,0 +1,106 @@
+namespace ait
+
+/// Handles stay on the main thread. Parents own widgets once packed.
+/// Signals carry action names so stale pointers are never dereferenced.
+pub extern service Gtk {
+    fn window(fontdir: [u8]) -> u64 = "ait_window"
+    fn canvas() -> u64 = "ait_canvas"
+    fn dark() -> i32 = "ait_dark"
+    fn theme(css: [u8]) = "ait_theme"
+    fn tag(w: u64, name: [u8], add: i32) = "ait_class"
+    fn tip(w: u64, text: [u8]) = "ait_tip"
+    fn description(w: u64, text: [u8]) = "ait_description"
+    fn text(w: u64, text: [u8]) = "ait_set_text"
+    fn get(w: u64, mut buf: [u8]) -> u64 = "ait_get_text"
+    fn button(label: [u8], action: [u8], icon: i32) -> u64 = "ait_button"
+    fn label(text: [u8], wrap: i32) -> u64 = "ait_label"
+    fn input(hint: [u8], multi: i32) -> u64 = "ait_input"
+    fn empty(w: u64) = "ait_empty"
+    fn scroll(child: u64, horizontal: i32) -> u64 = "ait_scroll"
+    fn bottom(w: u64) = "ait_bottom"
+    fn copy(text: [u8], primary: i32) = "ait_clipboard"
+    fn paste(primary: i32, id: u64) = "ait_paste"
+    fn open_uri(w: u64, uri: [u8]) = "ait_open_uri"
+    fn pointer(name: [u8]) = "ait_pointer"
+    fn im(x: i32, y: i32, w: i32, h: i32) = "ait_im_cursor"
+    fn create_box(vertical: i32, spacing: i32) -> u64 = "gtk_box_new"
+    fn pack(parent: u64, w: u64, grow: i32, fill: i32, padding: u32) = "gtk_box_pack_start"
+    fn even(parent: u64, even: i32) = "gtk_box_set_homogeneous"
+    fn add(parent: u64, w: u64) = "gtk_container_add"
+    fn border(w: u64, px: u32) = "gtk_container_set_border_width"
+    fn header() -> u64 = "gtk_header_bar_new"
+    fn titlebar(w: u64, bar: u64) = "gtk_window_set_titlebar"
+    fn title(bar: u64, title: u64) = "gtk_header_bar_set_custom_title"
+    fn start(bar: u64, w: u64) = "gtk_header_bar_pack_start"
+    fn end(bar: u64, w: u64) = "gtk_header_bar_pack_end"
+    fn default_size(win: u64, w: i32, h: i32) = "gtk_window_set_default_size"
+    fn fullscreen(win: u64) = "gtk_window_fullscreen"
+    fn unfullscreen(win: u64) = "gtk_window_unfullscreen"
+    fn maximize(win: u64) = "gtk_window_maximize"
+    fn maximized(win: u64) -> i32 = "gtk_window_is_maximized"
+    fn unmaximize(win: u64) = "gtk_window_unmaximize"
+    fn minimize(win: u64) = "gtk_window_iconify"
+    fn focus(w: u64) = "gtk_widget_grab_focus"
+    fn focused(w: u64) -> i32 = "gtk_widget_has_focus"
+    fn active(win: u64) -> i32 = "gtk_window_is_active"
+    fn show(w: u64) = "gtk_widget_show"
+    fn visible(w: u64, show: i32) = "gtk_widget_set_visible"
+    fn enabled(w: u64, enable: i32) = "gtk_widget_set_sensitive"
+    fn size(w: u64, width: i32, height: i32) = "gtk_widget_set_size_request"
+    fn width(w: u64) -> i32 = "gtk_widget_get_allocated_width"
+    fn height(w: u64) -> i32 = "gtk_widget_get_allocated_height"
+    fn destroy(w: u64) = "gtk_widget_destroy"
+    fn align(w: u64, x: i32) = "gtk_widget_set_halign"
+    fn valign(w: u64, y: i32) = "gtk_widget_set_valign"
+    fn overlay() -> u64 = "gtk_overlay_new"
+    fn over(parent: u64, w: u64) = "gtk_overlay_add_overlay"
+    fn select(w: u64, start: i32, end: i32) = "gtk_editable_select_region"
+    fn font(w: u64, family: [u8], pt: f64, spacing: f64, liga: i32, mut cw: i32, mut ch: i32) = "ait_font"
+    fn begin(width: i32, height: i32, scale: i32) -> i32 = "ait_begin"
+    fn finish(w: u64) = "ait_finish"
+    fn clip(x: i32, y: i32, w: i32, h: i32) = "ait_clip"
+    fn rect(x: i32, y: i32, w: i32, h: i32, rgb: u32, alpha: f64) = "ait_rect"
+    fn glyphs(x: i32, y: i32, w: i32, h: i32, rgb: u32, attrs: u16, text: [u8]) = "ait_glyphs"
+    fn bitmap(x: i32, y: i32, w: i32, h: i32, cols: i32, rows: i32, pixels: [u8]) = "ait_bitmap"
+}
+
+pub fn flag(b: bool) -> i32 { if b { 1 } else { 0 } }
+
+pub fn pack(parent: u64, w: u64, expand: bool) -> u64 needs { Gtk } {
+    Gtk.pack(parent, w, flag(expand), 1, 0)
+    Gtk.show(w)
+    w
+}
+
+pub fn row(parent: u64, gap: i32, expand: bool) -> u64 needs { Gtk } {
+    pack(parent, Gtk.create_box(0, gap), expand)
+}
+
+pub fn column(parent: u64, gap: i32, expand: bool) -> u64 needs { Gtk } {
+    pack(parent, Gtk.create_box(1, gap), expand)
+}
+
+pub fn label(parent: u64, text: str, class_name: str, wrap: bool, expand: bool) -> u64 needs { Gtk } {
+    let w = Gtk.label(text, flag(wrap))
+    if !class_name.is_empty() { Gtk.tag(w, class_name, 1) }
+    pack(parent, w, expand)
+}
+
+pub fn button(parent: u64, text: str, action: str, class_name: str) -> u64 needs { Gtk } {
+    let w = Gtk.button(text, action, 0)
+    if !class_name.is_empty() { Gtk.tag(w, class_name, 1) }
+    pack(parent, w, false)
+}
+
+pub fn icon(parent: u64, name: str, action: str, hint: str) -> u64 needs { Gtk } {
+    let w = Gtk.button(name, action, 1)
+    Gtk.tip(w, hint)
+    pack(parent, w, false)
+}
+
+pub fn input_text(w: u64) -> str needs { Gtk } {
+    let buf: Vec<u8> = Vec.filled(MAX_PROMPT, 0)
+    let n = Gtk.get(w, mut buf)
+    if n > buf.len() { return "" }
+    std.text.from_utf8_slice(buf.view_of()[0..n]) ?? ""
+}

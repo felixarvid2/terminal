@@ -1,0 +1,243 @@
+namespace ait
+
+pub struct Pane {
+    pub id: u64,
+    pub fd: i32,
+    pub watch: u32 = 0,
+    pub info: Started = Started {},
+    pub term: vt.Terminal,
+    pub frame: vt.Snapshot = vt.Snapshot.empty(),
+    pub marks: Marks = Marks {},
+    pub area: Rect = Rect {},
+    pub cwd: str = "",
+    pub title: str = "",
+    pub first: str = "",
+    pub dirty: bool = true,
+    pub redraw: bool = true,
+    pub updated: u64 = 0,
+    pub sync_start: u64 = 0,
+    pub notice: str = "",
+    pub progress: i32 = -1,
+    pub error: str = "",
+    pub done: bool = false,
+    pub blink: bool = true,
+    pub pending: std.bytes.Bytes = std.bytes.Bytes.new(),
+    pub pending_size: std.bytes.Bytes = std.bytes.Bytes.new(),
+    pub matches: Vec<vt.SearchMatch> = [],
+    pub current_match: u64 = 0,
+    pub dragged: Option<vt.AbsPoint> = .None,
+    pub copy_pos: Option<vt.AbsPoint> = .None,
+    pub copy_anchor: Option<vt.AbsPoint> = .None,
+}
+
+pub fn unpack_color(rgb: u32) -> vt.Rgb {
+    vt.Rgb.new(((rgb >> 16) & 255).to_u8(), ((rgb >> 8) & 255).to_u8(), (rgb & 255).to_u8())
+}
+
+pub fn Pane.palette(mut p: Pane, c: Colors) {
+    let v = vt.Palette.default_dark()
+    v.base_fg = unpack_color(c.fg)
+    v.base_bg = unpack_color(c.bg)
+    v.base_cursor = unpack_color(c.cursor)
+    for i in 0..16u64 { v.base_ansi[i] = unpack_color(c.palette[i]) }
+    p.term.set_palette(move v)
+    p.term.set_color_scheme(if c.light { .Light } else { .Dark })
+    p.redraw = true
+    p.dirty = true
+}
+
+pub fn Pane.new(id: u64, fd: i32, cfg: Config, cwd: str, first: str) -> Pane needs { Events } {
+    let term = vt.Terminal.with_config(vt.Config { scrollback: .Lines(cfg.scrollback) })
+    let p = Pane { id: id, fd: fd, term, cwd: cwd.clone(), first: first.clone() }
+    p.palette(cfg.colors)
+    if fd >= 0 { p.watch = Events.watch(fd, id, 0) }
+    else { p.error = "Unable to open the terminal session" }
+    p
+}
+
+pub fn Pane.close(mut p: Pane, detach: bool) needs { Events, Linux } {
+    Events.unwatch(p.watch)
+    p.watch = 0
+    if p.fd >= 0 {
+        let _ = Linux.send(p.fd, if detach { DETACH } else { END }, "")
+        Linux.close(p.fd)
+        p.fd = -1
+    }
+}
+
+pub fn Pane.flush(mut p: Pane) needs { Events, Linux } {
+    if p.fd < 0 { return }
+    if p.pending_size.len() != 0 && Linux.send(p.fd, RESIZE, p.pending_size.view_of()) != 0 {
+        p.pending_size.clear()
+    }
+    while p.pending.len() > 0 {
+        let n = std.num.min(p.pending.len(), PACKET)
+        if Linux.send(p.fd, INPUT, p.pending.view_of()[0..n]) != 1 { break }
+        p.pending.consume(n)
+    }
+    let waiting = p.pending.len() > 0 || p.pending_size.len() > 0
+    if p.watch == 0 || waiting {
+        Events.unwatch(p.watch)
+        p.watch = Events.watch(p.fd, p.id, flag(waiting))
+    }
+}
+
+pub fn Pane.write(mut p: Pane, data: [u8]) needs { Events, Linux } {
+    if p.fd < 0 || data.len() == 0 { return }
+    if p.pending.len() + data.len() > 4194304 { p.notice = "Input too large"; return }
+    p.pending.push_bytes(data)
+    p.flush()
+}
+
+pub fn Pane.input(mut p: Pane, data: [u8]) needs { Events, Linux } {
+    if data.len() == 0 { return }
+    if p.term.selection().is_some() { p.term.clear_selection(); p.redraw = true }
+    if p.term.viewport_offset() != 0 { p.term.scroll(.Bottom); p.redraw = true }
+    p.marks.offered = false
+    p.blink = true
+    p.dirty = true
+    p.write(data)
+}
+
+pub fn Pane.resize(mut p: Pane, area: Rect, cw: i32, ch: i32) needs { Events, Linux } {
+    if area == p.area && !p.redraw { return }
+    p.area = area
+    p.redraw = true
+    p.dirty = true
+    if area.w == 0 || area.h == 0 { return }
+    let cols = std.num.clamp((area.w - 14) / cw, 1, 2000).to_u16()
+    let rows = std.num.clamp((area.h - 10) / ch, 1, 1000).to_u16()
+    let w = std.num.min(area.w, cols.to_i32() * cw).to_u16()
+    let h = std.num.min(area.h, rows.to_i32() * ch).to_u16()
+    p.term.resize_with_pixels(vt.GridSize.new(rows.to_u64(), cols.to_u64()), .Some(vt.PixelSize.new(w.to_u32(), h.to_u32())))
+    p.pending_size = window_size(rows, cols, w, h)
+    p.flush()
+}
+
+pub fn Pane.directory(p: Pane) -> str needs { Linux } {
+    if p.info.child != 0 {
+        let current = proc_path(p.info.child)
+        if !current.is_empty() { return current }
+    }
+    p.cwd.clone()
+}
+
+pub fn Pane.caption(p: Pane, home: str) -> str {
+    if !p.title.is_empty() { return p.title.clone() }
+    if !p.cwd.is_empty() {
+        if home != "" && (p.cwd == home || p.cwd.starts_with("$home/")) {
+            return "~${p.cwd[home.len()..p.cwd.len()]}"
+        }
+        return single_line(p.cwd, 120)
+    }
+    if !p.info.program.is_empty() { return single_line(p.info.program, 80) }
+    NAME
+}
+
+pub fn Pane.screen(p: Pane) -> str {
+    let out = ""
+    for i in 0..p.term.rows() {
+        out.push(p.term.row_text(i))
+        if !p.term.row_wrapped(i) { out.push("\n") }
+    }
+    out.trim_end()
+}
+
+pub fn Pane.last(p: Pane) -> Option<Finished> {
+    let n = p.marks.history.len()
+    if n == 0 { .None } else { p.marks.history.get_cloned(n - 1) }
+}
+
+priv fn osc_event(mut p: Pane, event: vt.OscExtEvent, clipboard: bool) needs { Gtk } {
+    match event {
+        .Clipboard { selection, data, .. } => {
+            if clipboard && (selection == "" || selection == "c") {
+                if data is .Some(bytes) {
+                    let raw = std.enc.base64_decode_vec(bytes.view_of(), .Standard) ?? []
+                    let text = std.text.from_utf8(raw) ?? ""
+                    if !text.contains("\x00") && text.len() <= 32768 { Gtk.copy(text, 0) }
+                }
+            }
+        },
+        .Notification { title, body } => p.notice = single_line("$title $body", 300),
+        .Progress { state, progress } => p.progress = if state is .Hidden { -1 } else { (progress ?? 0).to_i32() },
+        _ => {},
+    }
+}
+
+pub fn Pane.feed(mut p: Pane, bytes: [u8], replay: bool, clipboard: bool) needs { Events, Linux, Gtk } {
+    let now = Events.now()
+    p.updated = now
+    feed_marked(mut p.term, mut p.marks, bytes, now, p.cwd)
+    if p.term.modes().sync_output {
+        if p.sync_start == 0 { p.sync_start = now }
+    } else { p.sync_start = 0 }
+    let events: Vec<vt.Event> = []
+    p.term.drain_events(mut events)
+    for event in move events {
+        match move event {
+            .Reply(reply) => if !replay { p.write(reply.view_of()) },
+            .Title(text) => p.title = single_line(text, 240),
+            .PaletteChanged { .. } => p.redraw = true,
+            .OscExt(item) => if !replay { osc_event(mut p, item, clipboard) },
+            .PromptMark(mark) => if mark is .PromptStart | .CommandStart {
+                p.cwd = p.directory()
+                if !replay && !p.first.is_empty() {
+                    let command = std.mem.take(mut p.first)
+                    p.write("$command\r")
+                }
+            },
+            _ => {},
+        }
+    }
+    if replay { p.marks.changed = false; p.marks.offered = false }
+    p.dirty = true
+}
+
+pub fn Pane.poll(mut p: Pane, mut buf: Vec<u8>, clipboard: bool) needs { Events, Linux, Gtk } {
+    p.watch = 0
+    if p.fd < 0 { return }
+    let count: u64 = 0
+    while count < 262144 {
+        let n = Linux.recv(p.fd, mut buf)
+        if n == 0 { break }
+        if n < 0 || buf[0] == FINISHED || buf[0] == ERROR {
+            if n > 0 && buf[0] == ERROR {
+                p.error = std.text.from_utf8_lossy(buf.view_of()[1..n.to_u64()])
+            } else if p.error.is_empty() { p.done = true }
+            Linux.close(p.fd)
+            p.fd = -1
+            return
+        }
+        count += n.to_u64()
+        let payload = buf.view_of()[1..n.to_u64()]
+        match buf[0] {
+            STARTED => {
+                p.info = std.json.decode_bytes<Started>(payload) ?? Started {}
+                p.cwd = p.directory()
+                if !p.first.is_empty() && !p.info.shell {
+                    let command = std.mem.take(mut p.first)
+                    p.write("$command\r")
+                }
+            },
+            DATA | REPLAY => p.feed(payload, buf[0] == REPLAY, clipboard),
+            _ => {},
+        }
+    }
+    p.flush()
+}
+
+pub fn Pane.show_row(mut p: Pane, abs_row: u64) {
+    let sb = p.term.scrollback_len()
+    let pos = sb - p.term.viewport_offset()
+    let target = std.num.min(abs_row, sb)
+    p.term.scroll(.Delta(pos.to_i64() - target.to_i64()))
+    p.redraw = true
+    p.dirty = true
+}
+
+pub fn Pane.step_command(mut p: Pane, older: bool) {
+    let pos = p.term.scrollback_len() - p.term.viewport_offset()
+    let dest = if older { p.term.prev_prompt_row(pos) } else { p.term.next_prompt_row(pos) }
+    p.show_row(dest ?? (if older { 0 } else { p.term.scrollback_len() }))
+}

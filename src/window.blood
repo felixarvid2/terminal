@@ -1,0 +1,168 @@
+namespace ait
+
+pub struct Widgets {
+    pub win: u64,
+    pub canvas: u64,
+    pub title: u64,
+    pub tabs: u64,
+    pub add: u64,
+    pub agent: u64,
+    pub panel: u64,
+    pub panel_title: u64,
+    pub status: u64,
+    pub conversation: u64,
+    pub scroll: u64,
+    pub question: u64,
+    pub question_scroll: u64,
+    pub send: u64,
+    pub attach: u64,
+    pub review: u64,
+    pub show_sent: u64,
+    pub search: u64,
+    pub needle: u64,
+    pub regex: u64,
+    pub count: u64,
+    pub banner: u64,
+    pub message: u64,
+    pub explain: u64,
+    pub sheet: u64,
+    pub sheet_title: u64,
+    pub filter: u64,
+    pub rows: u64,
+    pub list_scroll: u64,
+    pub footer: u64,
+}
+
+pub fn style(data: str, colors: Colors) needs { std.sys.Fs, Gtk } {
+    let source = std.sys.Fs.read_text("$data/assets/terminal.css") ?? ""
+    let side = if colors.light { "#e6e9ef" } else { "#181825" }
+    let code = if colors.light { "#ffffff" } else { "#11111b" }
+    let edge = if colors.light { "#ccd0da" } else { "#333344" }
+    let css = "@define-color base ${css_color(colors.bg)};\n@define-color ink ${css_color(colors.fg)};\n"
+    css.push("@define-color side $side;\n@define-color code $code;\n@define-color edge $edge;\n")
+    css.push("@define-color shade ${css_color(colors.selection)};\n")
+    let names = ["edge", "red", "green", "yellow", "accent", "violet"]
+    for i in 1..6u64 {
+        css.push("@define-color ${names[i]} ${css_color(colors.palette[i])};\n")
+    }
+    css.push(source)
+    Gtk.theme(css)
+}
+
+priv fn dot(parent: u64, class_name: str, tip: str) needs { Gtk } {
+    let b = button(parent, "", class_name, "dot")
+    Gtk.valign(b, 3)
+    Gtk.tag(b, class_name, 1)
+    Gtk.tip(b, tip)
+}
+
+pub fn widgets(win: u64, words: Map<str,str>) -> Widgets needs { Gtk } {
+    let header = Gtk.header()
+    Gtk.titlebar(win,header)
+    let left = Gtk.create_box(0, 3)
+    Gtk.start(header,left)
+    Gtk.show(left)
+    let add = icon(left, "tab-new-symbolic", "new-tab", translate(words,"New tab"))
+    let _ = icon(left, "pan-down-symbolic", "new-menu", translate(words,"New window"))
+    let title = Gtk.label(NAME,0)
+    Gtk.tag(title,"title",1)
+    Gtk.title(header,title)
+    Gtk.show(title)
+    let right = Gtk.create_box(0, 4)
+    Gtk.end(header,right)
+    Gtk.show(right)
+    let agent = button(right,"✦", "agent","agent")
+    Gtk.tip(agent, translate(words, "The agent"))
+    let _ = icon(right, "view-grid-symbolic", "overview", translate(words,"Overview of the tabs"))
+    let _ = icon(right, "view-more-symbolic", "menu", translate(words,"The main menu"))
+    dot(right, "min", translate(words,"Minimize"))
+    dot(right, "max", translate(words,"Maximize"))
+    dot(right, "exit", translate(words,"Close the window"))
+    Gtk.show(header)
+    let overlay = Gtk.overlay()
+    Gtk.add(win, overlay)
+    Gtk.show(overlay)
+    let root = Gtk.create_box(1,0)
+    Gtk.add(overlay,root)
+    Gtk.show(root)
+    let tabs = row(root,5,false)
+    Gtk.even(tabs,1)
+    Gtk.tag(tabs,"tabs",1)
+    let body = row(root,0,true)
+    let terminal = column(body,0,true)
+    let canvas = pack(terminal,Gtk.canvas(),true)
+    Gtk.size(canvas,120,70)
+    let search = row(terminal,5,false)
+    Gtk.tag(search,"toolbar",1)
+    let needle = pack(search,Gtk.input(translate(words,"Search"),0),true)
+    let count = label(search,"","dim",false,false)
+    let regex = button(search,".*","regex","")
+    Gtk.tip(regex,translate(words,"Regular expression"))
+    let _ = icon(search,"go-up-symbolic","older",translate(words,"Previous"))
+    let _ = icon(search,"go-down-symbolic","newer",translate(words,"Next"))
+    let _ = icon(search,"window-close-symbolic","close-search",translate(words,"Close"))
+    Gtk.visible(search,0)
+    let banner = row(terminal,6,false)
+    Gtk.tag(banner,"banner",1)
+    let message = label(banner,"","",false,true)
+    let explain = button(banner,translate(words,"Explain"),"explain","primary")
+    let _ = icon(banner,"window-close-symbolic","clear-banner",translate(words,"Close"))
+    Gtk.visible(banner,0)
+    let panel = column(body,9,false)
+    Gtk.tag(panel,"panel",1)
+    let top = row(panel,5,false)
+    let panel_title = label(top,"✦  ${translate(words, "The agent")}","title",false,false)
+    let status = label(top,"","success",false,true)
+    let _ = icon(top,"list-add-symbolic","new-conversation",translate(words,"New conversation with the agent"))
+    let _ = icon(top,"window-close-symbolic","agent",translate(words,"Close"))
+    let conversation = Gtk.create_box(1,9)
+    let scroll = pack(panel,Gtk.scroll(conversation,0),true)
+    let show_sent = button(panel,translate(words,"Show what was sent"),"show-sent","")
+    Gtk.visible(show_sent,0)
+    let question = Gtk.input(translate(words,"Ask the agent"),1)
+    let question_scroll = pack(panel,Gtk.scroll(question,0),false)
+    Gtk.size(question_scroll,-1,64)
+    let bottom = row(panel,4,false)
+    let attach = icon(bottom,"mail-attachment-symbolic","attach",translate(words,"Commands"))
+    let review = icon(bottom,"view-reveal-symbolic","review",translate(words,"Review first"))
+    let _ = row(bottom,0,true)
+    let send = button(bottom,translate(words,"Send"),"send","primary")
+    Gtk.visible(panel,0)
+    let sheet = Gtk.create_box(1,8)
+    Gtk.tag(sheet,"sheet",1)
+    Gtk.over(overlay,sheet)
+    Gtk.align(sheet,3)
+    Gtk.valign(sheet,3)
+    let heading = row(sheet,6,false)
+    let sheet_title = label(heading,"","head",false,true)
+    let _ = icon(heading,"window-close-symbolic","dismiss",translate(words,"Close"))
+    let filter = pack(sheet,Gtk.input(translate(words,"Search"),0),false)
+    let rows = Gtk.create_box(1,3)
+    let list_scroll = pack(sheet,Gtk.scroll(rows,0),true)
+    let footer = row(sheet,6,false)
+    Widgets { win: win, canvas, title, tabs, add, agent, panel, panel_title, status, conversation, scroll,
+              question, question_scroll, send, attach, review, show_sent, search, needle, regex, count,
+              banner, message, explain, sheet, sheet_title, filter, rows, list_scroll, footer }
+}
+
+pub fn update_tabs(w: Widgets, titles: Vec<str>, current: u64, words: Map<str,str>) needs { Gtk } {
+    Gtk.empty(w.tabs)
+    Gtk.visible(w.tabs,flag(titles.len() > 1))
+    if titles.len() > 1 {
+        for i in 0..titles.len() {
+            let item = row(w.tabs,0,true)
+            Gtk.tag(item,"tab",1)
+            Gtk.tag(item,"selected",flag(i == current))
+            let tab = pack(item,Gtk.button(titles[i],"tab-index/$i",0),true)
+            Gtk.tip(tab,titles[i])
+            if i == current || titles.len() <= 6 {
+                let _ = icon(item,"window-close-symbolic","tab-close/$i",translate(words,"Close the tab"))
+            }
+        }
+    }
+    if current < titles.len() {
+        let title = titles[current]
+        Gtk.text(w.title,title)
+        Gtk.text(w.win,"$title — AI Terminal · Blood")
+    }
+}

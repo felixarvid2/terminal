@@ -1,0 +1,329 @@
+namespace ait
+
+pub struct App {
+    pub w: Widgets,
+    pub cfg: Config,
+    pub data: str,
+    pub dir: str,
+    pub home: str,
+    pub words: Map<str,str>,
+    pub panes: Vec<Pane> = [],
+    pub tabs: Vec<Tab> = [],
+    pub current: u64 = 0,
+    pub serial: u64 = 0,
+    pub metrics: Metrics = Metrics {},
+    pub zoom: f64 = 0.0,
+    pub area: Rect = Rect {},
+    pub scale: i32 = 1,
+    pub layout: bool = true,
+    pub full: bool = true,
+    pub fullscreen: bool = false,
+    pub exiting: bool = false,
+    pub titles: Vec<str> = [],
+    pub old_tab: u64 = 0,
+    pub buffer: Vec<u8>,
+    pub grab: str = "",
+    pub resizing: bool = false,
+    pub pointer: str = "",
+    pub banner: str = "",
+    pub notice_until: u64 = 0,
+    pub showing_help: bool = false,
+    pub search: bool = false,
+    pub regex: bool = false,
+    pub panel: bool = false,
+    pub agent: Agent = Agent {},
+    pub last_second: u64 = 0,
+    pub last_blink: u64 = 0,
+    pub last_draw: u64 = 0,
+    pub config_text: str = "",
+    pub system_dark: bool = false,
+    pub closed: Vec<str> = [],
+    pub code: u8 = 0,
+}
+
+pub fn App.tr(a: App, key: str) -> str { translate(a.words, key) }
+
+pub fn App.find(a: App, id: u64) -> u64 {
+    for i in 0..a.panes.len() { if a.panes[i].id == id { return i } }
+    a.panes.len()
+}
+
+pub fn App.index(a: App) -> u64 { a.find(a.tabs[a.current].active) }
+
+pub fn App.position(a: App, id: u64) -> u64 {
+    for i in 0..a.tabs.len() { if a.tabs[i].index(id) < a.tabs[i].nodes.len() { return i } }
+    a.tabs.len()
+}
+
+pub fn App.tab_title(a: App, idx: u64) -> str {
+    let t = a.tabs[idx]
+    if t.name != "" { return t.name.clone() }
+    let i = a.find(t.active)
+    let title = a.panes[i].caption(a.home)
+    if t.broadcast { "⇉  $title" } else { title }
+}
+
+pub fn App.refresh_titles(mut a: App) needs { Gtk } {
+    let labels: Vec<str> = []
+    for i in 0..a.tabs.len() { labels.push(a.tab_title(i)) }
+    if labels != a.titles || a.current != a.old_tab {
+        update_tabs(a.w, labels, a.current, a.words)
+        a.titles = move labels
+        a.old_tab = a.current
+    }
+}
+
+pub fn App.notify(mut a: App, message: str) needs { Gtk, Events } {
+    a.banner = single_line(message, 500)
+    a.showing_help = false
+    a.notice_until = Events.now() + 5000
+    Gtk.text(a.w.message,a.banner)
+    Gtk.visible(a.w.explain,0)
+    Gtk.visible(a.w.banner,flag(a.banner != ""))
+}
+
+pub fn App.check_banner(mut a: App, now: u64) needs { Gtk } {
+    let i = a.index()
+    let p = a.panes[i]
+    let offer = a.cfg.agent && a.cfg.offer && p.marks.offered && !a.panel
+    if offer && !p.marks.history.is_empty() {
+        let f = p.marks.history[p.marks.history.len()-1]
+        let msg = "${single_line(f.command, 80)}  ·  ${a.tr("Exit status")} ${f.status}"
+        if msg != a.banner || !a.showing_help {
+            Gtk.text(a.w.message,msg)
+            Gtk.visible(a.w.explain,1)
+            Gtk.visible(a.w.banner,1)
+            a.banner = msg.clone()
+            a.showing_help = true
+        }
+    } else if a.showing_help || (now >= a.notice_until && !a.banner.is_empty()) {
+        a.banner = ""
+        a.showing_help = false
+        Gtk.visible(a.w.banner,0)
+    }
+}
+
+pub fn App.configure(mut a: App) needs { Gtk, std.sys.Fs } {
+    style(a.data,a.cfg.colors)
+    a.metrics = font_metrics(a.w.canvas,a.cfg,a.zoom)
+    Gtk.visible(a.w.agent,flag(a.cfg.agent))
+    if !a.cfg.agent { a.panel = false; Gtk.visible(a.w.panel,0) }
+    Gtk.size(a.w.panel,a.cfg.panel_width,-1)
+    for i in 0..a.panes.len() { a.panes[i].palette(a.cfg.colors) }
+    a.layout = true
+    a.full = true
+}
+
+pub fn App.redraw(mut a: App, now: u64) needs { Gtk, Events, Linux } {
+    if a.tabs.is_empty() || a.area.w < 1 || a.area.h < 1 { return }
+    if a.layout {
+        a.tabs[a.current].layout(a.area)
+        for node in a.tabs[a.current].nodes {
+            if node.pane == 0 { continue }
+            let i = a.find(node.pane)
+            a.panes[i].redraw = true
+            a.panes[i].resize(node.rect,a.metrics.cw,a.metrics.ch)
+        }
+        a.full = true
+        a.layout = false
+    }
+    let draw = a.full
+    for node in a.tabs[a.current].nodes {
+        if node.pane == 0 || node.rect.w == 0 { continue }
+        let p = a.panes[a.find(node.pane)]
+        if p.dirty && (p.sync_start == 0 || now - p.sync_start >= 1000) { draw = true }
+    }
+    if !draw { return }
+    let fresh = Gtk.begin(a.area.w,a.area.h,a.scale)
+    if fresh < 0 { return }
+    let full = a.full || fresh > 0
+    if full { Gtk.rect(0,0,a.area.w,a.area.h,a.cfg.colors.bg,a.cfg.opacity) }
+    let focus = Gtk.focused(a.w.canvas) != 0
+    let active = a.tabs[a.current].active
+    let split = a.tabs[a.current].nodes.len() > 1 && !a.tabs[a.current].zoomed
+    for node in a.tabs[a.current].nodes {
+        if node.pane == 0 {
+            let r = node.divider
+            if r.w > 0 && r.h > 0 {
+                Gtk.clip(r.x,r.y,r.w,r.h)
+                Gtk.rect(r.x,r.y,r.w,r.h,a.cfg.colors.selection,1.0)
+            }
+            continue
+        }
+        if node.rect.w == 0 { continue }
+        let i = a.find(node.pane)
+        let active_pane = node.pane == active
+        if full || a.panes[i].dirty {
+            draw_pane(mut a.panes[i],a.metrics,a.cfg,focus && active_pane,full)
+            if split && active_pane {
+                let r = node.rect
+                Gtk.rect(r.x,r.y,r.w,2,a.cfg.colors.palette[4],1.0)
+            }
+        }
+    }
+    Gtk.finish(a.w.canvas)
+    a.last_draw = now
+    a.full = false
+}
+
+pub fn App.select_tab(mut a: App, idx: u64) needs { Gtk } {
+    if idx >= a.tabs.len() { return }
+    a.current = idx
+    a.resizing = false
+    a.layout = true
+    Gtk.focus(a.w.canvas)
+}
+
+pub fn App.add(mut a: App, argv: Vec<str>, cwd: str, mode: str, first: str, id: u64)
+    needs { Gtk, Events, Linux, std.sys.Env, std.sys.Fs } {
+    if a.panes.len() >= 100 { a.notify("Too many panes"); return }
+    let fd = if id > 0 { resume(id,ATTACH) } else { start(launch(a.cfg,argv,cwd,a.data)) }
+    if fd < 0 { a.notify("Cannot start or attach to the session"); if a.tabs.is_empty() { a.code = 1; a.exiting = true }; return }
+    a.serial += 1
+    let pane = Pane.new(a.serial,fd,a.cfg,cwd,first)
+    a.panes.push(move pane)
+    if mode == "split-right" || mode == "split-down" {
+        a.tabs[a.current].split(a.serial,mode == "split-right")
+    } else {
+        a.tabs.push(Tab.new(a.serial))
+        a.current = a.tabs.len()-1
+    }
+    a.select_tab(a.current)
+}
+
+pub fn App.remove(mut a: App, id: u64, detach: bool) needs { Gtk, Events, Linux } {
+    let i = a.find(id)
+    let tab = a.position(id)
+    if i == a.panes.len() || tab == a.tabs.len() { return }
+    if !detach {
+        if a.closed.len() >= 20 { let _ = try a.closed.remove(0) }
+        a.closed.push(a.panes[i].directory())
+    }
+    a.panes[i].close(detach)
+    let _ = try a.panes.swap_remove(i)
+    a.tabs[tab].remove(id)
+    if a.tabs[tab].nodes.is_empty() {
+        let _ = try a.tabs.remove(tab)
+        if a.current > 0 && (a.current > tab || a.current == a.tabs.len()) { a.current -= 1 }
+    }
+    if a.tabs.is_empty() { a.exiting = true }
+    else { a.select_tab(a.current) }
+}
+
+pub fn App.send_input(mut a: App, data: [u8]) needs { Linux, Events } {
+    let i = a.index()
+    if a.tabs[a.current].broadcast {
+        for node in a.tabs[a.current].nodes {
+            if node.pane > 0 {
+                let target = a.find(node.pane)
+                a.panes[target].input(data)
+            }
+        }
+    } else { a.panes[i].input(data) }
+}
+
+priv fn handle_io(mut a: App, ev: Event) needs { Gtk, Events, Linux } {
+    let i = a.find(ev.widget)
+    if i >= a.panes.len() || ev.a != a.panes[i].fd { return }
+    let front = i == a.index() && Gtk.active(a.w.win) != 0
+    a.panes[i].poll(mut a.buffer, front && a.cfg.clipboard)
+    if a.panes[i].done { a.remove(ev.widget,false); return }
+    if !a.panes[i].error.is_empty() {
+        let msg = a.panes[i].error.clone()
+        a.notify(msg)
+        a.code = 1
+    }
+    let notice = std.mem.take(mut a.panes[i].notice)
+    if !notice.is_empty() {
+        if front { a.notify(notice) }
+        else { let _ = execute(["notify-send","--","AI Terminal · Blood",notice],false) }
+    }
+    if a.panes[i].marks.changed {
+        a.panes[i].marks.changed = false
+        if !front && a.cfg.notify_after > 0 {
+            if a.panes[i].last() is .Some(done) {
+                if done.elapsed >= 1000*a.cfg.notify_after {
+                    let msg = "${single_line(done.command, 120)}  ·  ${done.status}"
+                    let _ = execute(["notify-send","--","AI Terminal · Blood",msg],false)
+                }
+            }
+        }
+    }
+}
+
+priv fn periodic(mut a: App, now: u64) needs { Gtk, Linux, Events, std.sys.Fs } {
+    if a.cfg.blink && now >= a.last_blink + 530 {
+        a.last_blink = now
+        let i = a.index()
+        a.panes[i].blink = !a.panes[i].blink
+        a.panes[i].dirty = true
+    }
+    if now < a.last_second + 1000 { return }
+    a.last_second = now
+    let text = std.sys.Fs.read_text("${a.dir}/config.toml") ?? ""
+    let system_dark = Gtk.dark() != 0
+    if text != a.config_text || system_dark != a.system_dark {
+        a.config_text = text
+        a.system_dark = system_dark
+        let next = load_config(a.dir,system_dark) catch {
+            Problem { message } => { a.notify(message); return }
+        }
+        a.cfg = next
+        a.configure()
+    }
+    for i in 0..a.panes.len() {
+        if now >= a.panes[i].updated + 3000 {
+            let _ = a.panes[i].term.compress_cold_scrollback(2)
+        }
+    }
+    let i = a.index()
+    a.panes[i].cwd = a.panes[i].directory()
+    Gtk.description(a.w.canvas,short(a.panes[i].screen(),16000))
+}
+
+pub fn app(opts: Options) -> u8 needs { Gtk, Events, Linux, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random } {
+    let data = data_path()
+    let win = Gtk.window("$data/assets/fonts")
+    if win == 0 {
+        std.sys.Stdio.eprintln("$NAME: no Wayland or X11 display")
+        return 1
+    }
+    let dir = base_dir("XDG_CONFIG_HOME",".config")
+    let words = language(data,dir)
+    let dark = Gtk.dark() != 0
+    let problem = ""
+    let cfg = load_config(dir,dark) catch {
+        Problem { message } => {
+            problem = message.clone()
+            Config { keys: commands() }
+        }
+    }
+    let w = widgets(win,words)
+    Gtk.default_size(win,cfg.width,cfg.height)
+    let home = std.sys.Env.var("HOME") ?? ""
+    let config_text = std.sys.Fs.read_text("$dir/config.toml") ?? ""
+    let a = App { buffer: Vec.filled(PACKET+1, 0), w, cfg, data, dir, words, home, system_dark: dark, config_text }
+    a.configure()
+    let id = if opts.action == .Resume { std.num.parse_u64(opts.value) ?? 0 } else { 0 }
+    a.add(opts.argv,opts.cwd,"new-tab","",id)
+    if a.exiting { std.sys.Stdio.eprintln(a.banner); return 1 }
+    if !problem.is_empty() { a.notify(problem) }
+    a.refresh_titles()
+    Gtk.show(win)
+    Gtk.focus(a.w.canvas)
+    while !a.exiting {
+        let (ev, text) = next_event(if a.full || a.layout { 0 } else { 100 })
+        if ev.kind == 6 { handle_io(mut a,ev) }
+        else if ev.kind != 0 { dispatch(mut a,ev,text) }
+        if a.exiting { break }
+        let now = Events.now()
+        periodic(mut a,now)
+        a.check_banner(now)
+        a.refresh_titles()
+        a.redraw(now)
+    }
+    for i in 0..a.panes.len() { a.panes[i].close(false) }
+    Events.ws_close()
+    Gtk.destroy(win)
+    a.code
+}

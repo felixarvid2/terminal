@@ -1,0 +1,70 @@
+/* The Blood controller supplies the seven colours from the active theme. */
+* { font-family: "Ubuntu Sans", sans-serif; font-size: 11pt; }
+window, headerbar, entry, textview, textview text, button, label {
+  color: @ink;
+  background-image: none;
+  text-shadow: none;
+  -gtk-icon-shadow: none;
+  box-shadow: none;
+}
+window { background-color: @base; }
+decoration { border-radius: 12px; box-shadow: 0 0 0 1px @edge, 0 8px 26px alpha(black, .24); }
+headerbar { padding: 5px 9px; min-height: 34px; background: @base; border: 0; border-radius: 12px 12px 0 0; }
+button {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  min-height: 26px; min-width: 24px;
+  padding: 3px 8px;
+  outline-offset: -2px;
+}
+button.image-button { padding: 3px 4px; }
+button:hover, button.active { background: @edge; }
+button:active { background: @shade; }
+button:focus { border-color: @accent; outline: none; }
+button:disabled { opacity: .48; }
+button.flat { background: @edge; }
+button.flat:hover { background: @shade; }
+button.primary { background: @accent; color: @base; font-weight: 600; }
+button.primary label { color: @base; }
+button.primary:hover { background: mix(@ink, @accent, .75); }
+button.danger, button.danger label { color: @red; }
+button.agent label { font-size: 17pt; color: @violet; }
+button.agent { padding: 0 7px; }
+button.dot { min-height: 14px; min-width: 14px; padding: 0; border-radius: 100%; margin: 0 3px; }
+button.min { background: @yellow; }
+button.max { background: @green; }
+button.exit { background: @red; }
+button.dot:hover { border-color: @ink; }
+label.title { font-weight: 600; }
+label.dim { color: mix(@shade, @ink, .74); }
+label.success { color: @green; }
+label.warn { color: @yellow; }
+label.error { color: @red; }
+label.head { font-weight: 700; font-size: 12pt; }
+label.mono, label.code { font-family: "Ubuntu Sans Mono", monospace; font-size: 10.5pt; }
+label.code { background: @code; border: 1px solid @edge; padding: 9px; border-radius: 7px; }
+label.question { background: @edge; padding: 9px; border-radius: 9px; }
+.tabs { padding: 5px 8px; background: @side; border-bottom: 1px solid @edge; }
+.tab { padding: 0 4px; border-radius: 6px; }
+.tab.selected { background: @edge; }
+.tab button { min-width: 18px; min-height: 23px; padding: 2px 6px; }
+.tab button:hover { background: alpha(@ink, .08); }
+.panel { background: @side; border-left: 1px solid @edge; padding: 12px; }
+.toolbar { padding: 5px 10px; background: @side; border-top: 1px solid @edge; }
+.banner { padding: 4px 10px; background: @side; border-top: 1px solid @edge; }
+.sheet { background: @side; border: 1px solid @shade; border-radius: 12px; padding: 14px; box-shadow: 0 6px 24px alpha(black, .33); }
+.sheet button.item { min-height: 24px; padding: 3px 10px; }
+.sheet button.item:hover { background: @edge; }
+.sheet button.item.active { background: @shade; }
+entry, textview, textview text { background: @base; caret-color: @ink; }
+entry, textview { border-radius: 8px; border: 1px solid @shade; min-height: 30px; }
+entry { padding: 3px 8px; }
+entry:focus, textview:focus { border-color: @accent; }
+selection { color: @ink; background: @shade; }
+scrollbar, scrollbar trough { background: transparent; border: none; }
+scrollbar slider { background: @shade; border-radius: 8px; min-width: 5px; min-height: 5px; }
+scrollbar slider:hover { background: @accent; }
+scrolledwindow { border: 0; }
+viewport { background-color: transparent; }
+tooltip { background-color: @code; border: 1px solid @edge; }

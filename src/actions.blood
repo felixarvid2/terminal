@@ -1,0 +1,211 @@
+namespace ait
+
+pub fn App.set_pointer(mut a: App, name: str) needs { Gtk } {
+    if name != a.pointer { Gtk.pointer(name); a.pointer = name.clone() }
+}
+
+pub fn App.pointer_event(mut a: App, ev: Event, text: str) needs { Gtk, Linux, Events } {
+    if a.resizing {
+        let n = a.tabs[a.current].at(a.grab)
+        if ev.kind == 21 { a.resizing = false }
+        if n < a.tabs[a.current].nodes.len() {
+            let r = a.tabs[a.current].nodes[n].rect
+            let side = a.tabs[a.current].nodes[n].beside
+            let amount = if side { ev.a - r.x } else { ev.b - r.y }
+            let total = if side { r.w } else { r.h }
+            a.tabs[a.current].nodes[n].part = std.num.clamp(amount.to_f64() / std.num.max(1,total).to_f64(), 0.05, 0.95)
+            a.layout = true
+        }
+        return
+    }
+    let id: u64 = 0
+    for node in a.tabs[a.current].nodes {
+        if node.pane == 0 && node.divider.contains(ev.a,ev.b) {
+            let path = node.path.clone()
+            let side = node.beside
+            if ev.kind == 20 { a.resizing = true; a.grab = path }
+            a.set_pointer(if side { "col-resize" } else { "row-resize" })
+            return
+        }
+        if node.pane > 0 && node.rect.contains(ev.a,ev.b) { id = node.pane }
+    }
+    if ev.kind == 21 || (ev.kind == 22 && ev.c == 1) { id = a.tabs[a.current].active }
+    if id == 0 { return }
+    let i = a.find(id)
+    if (ev.kind == 20 || ev.kind == 24) && a.tabs[a.current].active != id {
+        a.tabs[a.current].active = id
+        a.full = true
+    }
+    if ev.kind == 24 {
+        let s = drop_text(text,ev.c == 1) catch { Problem { message } => { a.notify(a.tr(message)); return } }
+        a.paste(s)
+        return
+    }
+    a.set_pointer("text")
+    if ev.kind == 23 && (ev.mods & 4) != 0 {
+        a.adjust_zoom(if ev.c > 0 { 1.0 } else { -1.0 })
+        return
+    }
+    a.panes[i].mouse(ev,a.metrics,a.cfg.copy)
+}
+
+pub fn App.paste(mut a: App, text: str) needs { Gtk, Linux, Events } {
+    let i = a.index()
+    let s = paste_text(text)
+    if s.contains("\n") { a.notify("Multi-line paste needs confirmation"); return }
+    let bytes = a.panes[i].term.encode_paste(s)
+    a.send_input(bytes.view_of())
+}
+
+pub fn App.adjust_zoom(mut a: App, delta: f64) needs { Gtk } {
+    a.zoom = if delta == 0.0 { 0.0 } else { std.num.clamp(a.zoom + delta,5.0 - a.cfg.size,96.0 - a.cfg.size) }
+    a.metrics = font_metrics(a.w.canvas,a.cfg,a.zoom)
+    a.layout = true
+}
+
+pub fn App.toggle_panel(mut a: App, show: bool) needs { Gtk } {
+    if !a.cfg.agent { return }
+    a.panel = show
+    Gtk.visible(a.w.panel,flag(show))
+    Gtk.tag(a.w.agent,"active",flag(show))
+    if show {
+        Gtk.text(a.w.status,a.tr("Ready"))
+        Gtk.focus(a.w.question)
+    } else { Gtk.focus(a.w.canvas) }
+    a.full = true
+}
+
+pub fn App.command(mut a: App, what: str)
+    needs { Gtk, Linux, Events, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let i = a.index()
+    let tab = a.current
+    let num = a.tabs.len()
+    let id = a.tabs[tab].active
+    let cwd = a.panes[i].directory()
+    match what {
+        "new-tab" | "split-right" | "split-down" => a.add([],cwd,what,"",0),
+        "new-window" => { let _ = execute([proc_path(0),"--working-directory",cwd],false) },
+        "reopen-tab" => if (try a.closed.pop()).ok() is .Some(path) { a.add([],path,"new-tab","",0) },
+        "previous-tab" => a.select_tab((tab+num-1)%num),
+        "next-tab" => a.select_tab((tab+1)%num),
+        "last-tab" => a.select_tab(num-1),
+        "move-tab-left" | "move-tab-right" => {
+            let dest = if what == "move-tab-left" { (tab+num-1)%num } else { (tab+1)%num }
+            a.tabs.swap(tab,dest)
+            a.select_tab(dest)
+        },
+        "pane-left" | "pane-right" | "pane-up" | "pane-down" => {
+            a.tabs[tab].active = a.tabs[tab].neighbor(what)
+            a.full = true
+        },
+        "grow-left" | "grow-right" | "grow-up" | "grow-down" => { a.tabs[tab].move_edge(what); a.layout = true },
+        "even-panes" => { for n in mut a.tabs[tab].nodes { n.part = 0.5 }; a.layout = true },
+        "zoom-pane" => if a.tabs[tab].nodes.len() > 1 { a.tabs[tab].zoomed = !a.tabs[tab].zoomed; a.layout = true },
+        "broadcast" => if a.tabs[tab].nodes.len() > 1 { a.tabs[tab].broadcast = !a.tabs[tab].broadcast; a.titles.clear() },
+        "close" => a.remove(id,false),
+        "close-window" | "exit" => a.exiting = true,
+        "max" => if Gtk.maximized(a.w.win) != 0 { Gtk.unmaximize(a.w.win) } else { Gtk.maximize(a.w.win) },
+        "min" => Gtk.minimize(a.w.win),
+        "full-screen" => {
+            a.fullscreen = !a.fullscreen
+            if a.fullscreen { Gtk.fullscreen(a.w.win) } else { Gtk.unfullscreen(a.w.win) }
+        },
+        "larger-text" => a.adjust_zoom(1.0),
+        "smaller-text" => a.adjust_zoom(-1.0),
+        "normal-text" => a.adjust_zoom(0.0),
+        "copy" => a.panes[i].copy_selection(true),
+        "paste" | "paste-selection" => Gtk.paste(flag(what == "paste-selection"),id),
+        "copy-output" => if a.panes[i].last() is .Some(item) { Gtk.copy(item.output,0) },
+        "select-all" => {
+            let end = vt.AbsPoint.new(a.panes[i].term.total_rows()-1, a.panes[i].term.cols()-1)
+            a.panes[i].term.set_selection(vt.Selection { anchor: vt.AbsPoint.new(0,0), focus: end, kind: .Char })
+            a.panes[i].copy_selection(a.cfg.copy)
+            a.full = true
+        },
+        "top" => a.panes[i].scroll(.Top),
+        "bottom" => a.panes[i].scroll(.Bottom),
+        "page-up" => a.panes[i].scroll(.PageUp),
+        "page-down" => a.panes[i].scroll(.PageDown),
+        "previous-command" | "next-command" => a.panes[i].step_command(what == "previous-command"),
+        "clear" => {
+            a.panes[i].term.clear_scrollback()
+            a.panes[i].term.feed_str("\x1b[2J\x1b[H")
+            a.panes[i].marks = Marks {}
+            a.panes[i].input("\x0c")
+            a.full = true
+        },
+        "clear-banner" => { a.panes[i].marks.offered = false; a.notify("") },
+        "buttons" => Gtk.focus(a.w.add),
+        "agent" => a.toggle_panel(!a.panel),
+        "search" | "close-search" => {
+            a.search = what == "search"
+            Gtk.visible(a.w.search,flag(a.search))
+            if a.search { Gtk.focus(a.w.needle); Gtk.select(a.w.needle,0,-1) }
+            else { Gtk.focus(a.w.canvas); a.panes[i].matches.clear(); a.full = true }
+        },
+        _ => {
+            if what.starts_with("tab-index/") {
+                a.select_tab(std.num.parse_u64(what[10..what.len()]) ?? num)
+            } else if what.starts_with("tab-close/") {
+                let idx = std.num.parse_u64(what[10..what.len()]) ?? num
+                if idx < num {
+                    let pane_id = a.tabs[idx].active
+                    a.remove(pane_id,false)
+                }
+            } else if what.starts_with("tab-") {
+                let n = std.num.parse_u64(what[4..what.len()]) ?? 0
+                if n > 0 && n <= num { a.select_tab(n-1) }
+            }
+        },
+    }
+}
+
+priv fn key(mut a: App, ev: Event, text: str)
+    needs { Gtk, Linux, Events, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let name = key_name(ev,text)
+    let pressed = chord(ev,name)
+    let i = a.index()
+    let cmd = lookup_key(a.cfg.keys,pressed)
+    if ev.kind == 12 {
+        if name == "escape" && ev.d == 1 {
+            if a.search { a.command("close-search") }
+            else if a.panel { a.toggle_panel(false) }
+            else { Gtk.focus(a.w.canvas) }
+            return
+        }
+        if cmd != "" { a.command(cmd); return }
+        if a.cfg.hide_mouse { a.set_pointer("none") }
+    }
+    if ev.d == 1 || cmd != "" { return }
+    if key_event(ev,name) is .Some(event) {
+        let bytes = a.panes[i].term.encode_key(event,.Both)
+        a.send_input(bytes.view_of())
+    }
+}
+
+pub fn dispatch(mut a: App, ev: Event, text: str)
+    needs { Gtk, Linux, Events, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    match ev.kind {
+        10 => a.command("close-window"),
+        11 => a.command(text),
+        12 | 13 => key(mut a,ev,text),
+        14 => a.send_input(text),
+        15 => {
+            let i = a.index()
+            let bytes = a.panes[i].term.encode_focus(Gtk.focused(a.w.canvas) != 0)
+            a.panes[i].write(bytes.view_of())
+            a.full = true
+        },
+        17 => {
+            if ev.a != a.area.w || ev.b != a.area.h || ev.c != a.scale {
+                a.area = Rect { w: ev.a, h: ev.b }
+                a.scale = ev.c
+                a.layout = true
+            }
+        },
+        18 => a.last_second = 0,
+        20 | 21 | 22 | 23 | 24 => a.pointer_event(ev,text),
+        25 => if ev.widget == a.tabs[a.current].active { a.paste(text) },
+        _ => {},
+    }
+}

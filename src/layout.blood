@@ -1,0 +1,166 @@
+namespace ait
+
+@derive(Copy, Eq, Show)
+pub struct Rect { pub x: i32 = 0, pub y: i32 = 0, pub w: i32 = 0, pub h: i32 = 0 }
+
+pub fn Rect.contains(r: Rect, x: i32, y: i32) -> bool {
+    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
+/// Each step from the root is 0 for the first child, 1 for the second.
+/// Splitting a leaf and promoting a sibling never change a running PTY's ID.
+pub struct Node {
+    pub path: str = "",
+    pub pane: u64 = 0,
+    pub beside: bool = true,
+    pub part: f64 = 0.5,
+    pub rect: Rect = Rect {},
+    pub divider: Rect = Rect {},
+}
+
+pub struct Tab {
+    pub name: str = "",
+    pub active: u64,
+    pub nodes: Vec<Node>,
+    pub zoomed: bool = false,
+    pub broadcast: bool = false,
+}
+
+pub fn Tab.new(id: u64) -> Tab {
+    Tab { active: id, nodes: [Node { pane: id }] }
+}
+
+pub fn Tab.index(t: Tab, id: u64) -> u64 {
+    for i in 0..t.nodes.len() { if t.nodes[i].pane == id { return i } }
+    t.nodes.len()
+}
+
+pub fn Tab.at(t: Tab, path: str) -> u64 {
+    for i in 0..t.nodes.len() { if t.nodes[i].path == path { return i } }
+    t.nodes.len()
+}
+
+pub fn Tab.split(mut t: Tab, id: u64, beside: bool) {
+    let i = t.index(t.active)
+    let path = t.nodes[i].path.clone()
+    t.nodes[i].pane = 0
+    t.nodes[i].beside = beside
+    t.nodes[i].part = 0.5
+    t.nodes.push(Node { path: "${path}0", pane: t.active })
+    t.nodes.push(Node { path: "${path}1", pane: id })
+    t.active = id
+    t.zoomed = false
+}
+
+pub fn Tab.remove(mut t: Tab, id: u64) {
+    let idx = t.index(id)
+    if idx >= t.nodes.len() { return }
+    let path = t.nodes[idx].path.clone()
+    if path.is_empty() { t.nodes.clear(); return }
+    let root = path[0..path.len() - 1].clone()
+    let parent = t.at(root)
+    let _ = t.nodes.remove(idx) catch { NotFound {} => { return } }
+    let _ = t.nodes.remove(parent) catch { NotFound {} => { return } }
+    let next: u64 = 0
+    for i in 0..t.nodes.len() {
+        let old = t.nodes[i].path.clone()
+        if old.starts_with(root) {
+            t.nodes[i].path = "$root${old[path.len()..old.len()]}"
+            if t.nodes[i].pane > 0 && next == 0 { next = t.nodes[i].pane }
+        }
+    }
+    if t.active == id { t.active = next }
+    t.zoomed = false
+    if t.nodes.len() == 1 { t.broadcast = false }
+}
+
+pub fn Tab.layout(mut t: Tab, area: Rect) {
+    if t.nodes.is_empty() { return }
+    t.nodes[0].rect = area
+    for i in 0..t.nodes.len() {
+        let r = t.nodes[i].rect
+        t.nodes[i].divider = Rect {}
+        if t.zoomed {
+            t.nodes[i].rect = if t.nodes[i].pane == t.active { area } else { Rect {} }
+            continue
+        }
+        if t.nodes[i].pane > 0 { continue }
+        let side = t.nodes[i].beside
+        let dim = if side { r.w } else { r.h }
+        let gap = std.num.min(5, dim)
+        let space = dim - gap
+        let min_px = std.num.min(space / 2, if side { 52 } else { 42 })
+        let n = std.num.clamp((space.to_f64() * t.nodes[i].part).to_i32(), min_px, space - min_px)
+        let path = t.nodes[i].path.clone()
+        let left = t.at("${path}0")
+        let right = t.at("${path}1")
+        if side {
+            t.nodes[left].rect = Rect { w: n, ..r }
+            t.nodes[i].divider = Rect { x: r.x + n, w: gap, ..r }
+            t.nodes[right].rect = Rect { x: r.x + n + gap, w: space - n, ..r }
+        } else {
+            t.nodes[left].rect = Rect { h: n, ..r }
+            t.nodes[i].divider = Rect { y: r.y + n, h: gap, ..r }
+            t.nodes[right].rect = Rect { y: r.y + n + gap, h: space - n, ..r }
+        }
+    }
+}
+
+pub fn Tab.move_edge(mut t: Tab, name: str) {
+    let active = t.index(t.active)
+    let path = t.nodes[active].path.clone()
+    for n in 0..path.len() {
+        let i = t.at(path[0..path.len() - 1 - n])
+        if t.nodes[i].beside == (name.ends_with("left") || name.ends_with("right")) {
+            let delta = if name.ends_with("left") || name.ends_with("up") { -0.05 } else { 0.05 }
+            t.nodes[i].part = std.num.clamp(t.nodes[i].part + delta, 0.05, 0.95)
+            return
+        }
+    }
+}
+
+pub fn Tab.neighbor(t: Tab, name: str) -> u64 {
+    let r = t.nodes[t.index(t.active)].rect
+    let x = r.x + r.w / 2
+    let y = r.y + r.h / 2
+    let closest = t.active
+    let score: i32 = 1000000000
+    for node in t.nodes {
+        if node.pane == 0 || node.pane == t.active { continue }
+        let other = node.rect
+        let dx = other.x + other.w / 2 - x
+        let dy = other.y + other.h / 2 - y
+        let in_dir = match name {
+            "pane-left" => other.x + other.w <= r.x,
+            "pane-right" => other.x >= r.x + r.w,
+            "pane-up" => other.y + other.h <= r.y,
+            "pane-down" => other.y >= r.y + r.h,
+            _ => false,
+        }
+        let distance = dx * dx + dy * dy
+        if in_dir && distance < score { score = distance; closest = node.pane }
+    }
+    closest
+}
+
+test "nested pane layout, keyboard focus, promotion, resize and zoom" {
+    let tab = Tab.new(10)
+    tab.split(20, true)
+    tab.split(30, false)
+    let area = Rect { w: 1005, h: 505 }
+    tab.layout(area)
+    assert tab.neighbor("pane-up") == 20
+    assert tab.neighbor("pane-left") == 10
+    assert tab.nodes[tab.index(30)].rect == Rect { x: 505, y: 255, w: 500, h: 250 }
+    tab.remove(10)
+    tab.layout(area)
+    assert tab.nodes[tab.index(20)].rect.w == 1005
+    tab.move_edge("grow-down")
+    tab.layout(area)
+    assert tab.nodes[tab.index(20)].rect.h == 275
+    tab.zoomed = true
+    tab.layout(area)
+    assert tab.nodes[tab.index(30)].rect == area
+    tab.remove(30)
+    assert tab.active == 20 && tab.nodes.len() == 1
+}

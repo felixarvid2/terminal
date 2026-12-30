@@ -13,10 +13,10 @@ Package {
     ]
     ffi: Ffi {
         linux: Link {
-            c_sources: ["native/events.c", "native/linux.c", "native/websocket.c"]
+            c_sources: ["native/gtk.c", "native/paint.c", "native/events.c", "native/linux.c", "native/websocket.c"]
             c_flags: ["-std=gnu11", "-Wall", "-Wextra", "-Wno-unused-parameter"]
             libs: ["gtk-3", "gdk-3", "gdk_pixbuf-2.0", "pango-1.0", "pangocairo-1.0", "cairo", "fontconfig", "atk-1.0", "soup-3.0", "gio-2.0", "gobject-2.0", "glib-2.0"]
         }
-        symbols: ["ait_*"]
+        symbols: ["ait_*", "gtk_*"]
     }
 }

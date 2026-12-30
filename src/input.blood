@@ -1,0 +1,164 @@
+namespace ait
+
+pub fn key_name(ev: Event, gdk: str) -> str {
+    match gdk {
+        "Return" | "KP_Enter" => "enter",
+        "ISO_Left_Tab" => "tab",
+        "Prior" | "Page_Up" | "KP_Page_Up" => "pageup",
+        "Next" | "Page_Down" | "KP_Page_Down" => "pagedown",
+        "KP_Add" => "+",
+        "KP_Subtract" => "-",
+        "space" => "space",
+        _ => {
+            if ev.b >= 32 && ev.b != 127 { return std.text.lower(std.text.from_scalar(ev.b.to_u32())) }
+            std.text.ascii_lower_str(gdk).replace("kp_", "")
+        },
+    }
+}
+
+pub fn chord(ev: Event, name: str) -> str {
+    let mods = ev.mods
+    // On some layouts + needs Shift, on others it has a key of its own.
+    if name.len() == 1 && (name.byte(0) < 97 || name.byte(0) > 122) { mods &= 14 }
+    let out = ""
+    if (mods & 4) != 0 { out.push("ctrl+") }
+    if (mods & 1) != 0 { out.push("shift+") }
+    if (mods & 2) != 0 { out.push("alt+") }
+    if (mods & 8) != 0 { out.push("super+") }
+    out.push(name)
+    out
+}
+
+pub fn key_event(ev: Event, name: str) -> Option<vt.KeyEvent> {
+    let key: vt.Key = match name {
+        "enter" => .Enter, "tab" => .Tab, "backspace" => .Backspace,
+        "escape" => .Escape, "insert" => .Insert, "delete" => .Delete,
+        "left" => .Left, "right" => .Right, "up" => .Up, "down" => .Down,
+        "home" => .Home, "end" => .End, "pageup" => .PageUp, "pagedown" => .PageDown,
+        _ => {
+            if name.starts_with("f") && name.len() > 1 {
+                let n = std.num.parse_u64(name[1..name.len()]) ?? 0
+                if n == 0 || n > 35 { return .None }
+                .F(n.to_u8())
+            } else {
+                if ev.b < 32 || ev.b == 127 { return .None }
+                .Char(if ev.c > 0 { ev.c.to_u32() } else { ev.b.to_u32() })
+            }
+        },
+    }
+    let mods = vt.KeyMods.from_ui_bits(ev.mods.to_u8())
+    let text = if key is .Char(_) && ev.kind == 12 && !mods.ctrl && !mods.super_key {
+        std.text.from_scalar(ev.b.to_u32())
+    } else { "" }
+    let shifted: Option<u32> = if ev.b != ev.c && ev.b > 0 { .Some(ev.b.to_u32()) } else { .None }
+    .Some(vt.KeyEvent { key, mods, text, shifted_key: shifted, action: if ev.kind == 13 { .Release } else { .Press } })
+}
+
+pub fn drop_text(text: str, files: bool) -> str fails { Problem } {
+    if !files && !safe_uri(text.trim()) { return paste_text(text) }
+    let words: Vec<str> = []
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() || trimmed.starts_with("#") { continue }
+        let local = trimmed.starts_with("file:///") || trimmed.starts_with("file://localhost/")
+        let word = if local {
+            let at: u64 = if trimmed.starts_with("file:///") { 7 } else { 16 }
+            let bytes = std.enc.percent_decode_bytes(trimmed[at..trimmed.len()]) ?? []
+            std.text.from_utf8(bytes) ?? ""
+        } else { trimmed.clone() }
+        if word.is_empty() || word != clean(word, false) { fail Problem { message: "A file has a name that cannot be typed." } }
+        words.push(quote(word))
+    }
+    std.text.join(words, " ")
+}
+
+pub fn Pane.point(p: Pane, x: i32, y: i32, f: Metrics) -> vt.AbsPoint {
+    let col = std.num.clamp((x-p.area.x-6) / f.cw, 0, p.term.cols().to_i32() - 1)
+    let row = std.num.clamp((y-p.area.y-5) / f.ch, 0, p.term.rows().to_i32() - 1)
+    vt.AbsPoint.new(p.term.scrollback_len() - p.term.viewport_offset() + row.to_u64(), col.to_u64())
+}
+
+pub fn Pane.copy_selection(mut p: Pane, both: bool) needs { Gtk } {
+    let text = p.term.selected_text()
+    if !text.is_empty() {
+        Gtk.copy(text,1)
+        if both { Gtk.copy(text,0) }
+    }
+}
+
+pub fn Pane.scroll(mut p: Pane, target: vt.ScrollTarget) {
+    p.term.scroll(target)
+    p.redraw = true
+    p.dirty = true
+}
+
+pub fn Pane.mouse(mut p: Pane, ev: Event, f: Metrics, auto_copy: bool) needs { Events, Linux, Gtk } {
+    let pos = p.point(ev.a, ev.b, f)
+    let top = p.term.scrollback_len() - p.term.viewport_offset()
+    let mods = vt.KeyMods.from_ui_bits(ev.mods.to_u8())
+    let row = pos.abs_row - top
+    if !mods.shift && p.term.modes().mouse_tracking != .None {
+        let btn: vt.MouseButton = if ev.kind == 23 { if ev.c > 0 { .WheelUp } else { .WheelDown } }
+            else { match ev.c { 1 => .Left, 2 => .Middle, 3 => .Right, _ => .None } }
+        let report = vt.MouseEvent { button: btn, action: match ev.kind { 21 => .Release, 22 => .Move, _ => .Press },
+            mods, col: pos.col, row, px_x: std.num.max(0, ev.a - p.area.x - 6).to_u32(),
+            px_y: std.num.max(0, ev.b - p.area.y - 5).to_u32() }
+        let bytes = p.term.encode_mouse(report)
+        p.write(bytes.view_of())
+        return
+    }
+    if ev.kind == 23 {
+        if p.term.is_alt_screen() {
+            let key = vt.KeyEvent { key: if ev.c > 0 { .Up } else { .Down } }
+            let bytes = p.term.encode_key(key, .Both)
+            p.write(bytes.view_of())
+        } else { p.scroll(.Delta(ev.c.to_i64())) }
+        return
+    }
+    if ev.c == 2 && ev.kind == 20 { Gtk.paste(1, p.id); return }
+    if ev.c != 1 { return }
+    if ev.kind == 20 {
+        p.term.clear_selection()
+        p.dragged = .Some(pos)
+        if ev.d > 1 {
+            p.term.set_selection(vt.Selection { anchor: pos, focus: pos, kind: if ev.d == 2 { .Word } else { .Line } })
+        }
+    } else if ev.kind == 22 {
+        if p.dragged is .Some(anchor) {
+            if ev.b < p.area.y { p.term.scroll(.Delta(1)) }
+            if ev.b > p.area.y + p.area.h { p.term.scroll(.Delta(-1)) }
+            if anchor != pos {
+                p.term.set_selection(vt.Selection { anchor: anchor, focus: pos, kind: if mods.alt { .Block } else { .Char } })
+            }
+        }
+    } else if ev.kind == 21 {
+        p.dragged = .None
+        if p.term.selection().is_some() { p.copy_selection(auto_copy) }
+        else if mods.alt && p.marks.prompt && row == p.term.cursor().row {
+            let delta = pos.col.to_i32() - p.term.cursor().col.to_i32()
+            let key = vt.KeyEvent { key: if delta < 0 { .Left } else { .Right } }
+            let bytes = p.term.encode_key(key,.Both)
+            let steps = if delta < 0 { -delta } else { delta }
+            let movement = std.bytes.Bytes.new()
+            for i in 0..steps.to_u64() { movement.push_bytes(bytes.view_of()) }
+            p.write(movement.view_of())
+        }
+    }
+    p.redraw = true
+    p.dirty = true
+}
+
+test "normalise key chords without changing the bytes sent to a program" {
+    let e = Event { kind: 12, b: 67, c: 99, mods: 5 }
+    assert chord(e, key_name(e, "C")) == "ctrl+shift+c"
+    assert chord(e, "+") == "ctrl++"
+    let t = vt.Terminal.new(2, 10)
+    let k = key_event(Event { mods: 4, kind: 12, b: 99, c: 99 }, "c") ?? vt.KeyEvent { key: .Tab }
+    assert t.encode_key(k, .Both).to_str()? == "\x03"
+}
+
+test "dropped files are quoted and a newline cannot run a command" {
+    assert drop_text("file:///a%20b\nfile://localhost/tmp/test", true)? == "'/a b' '/tmp/test'"
+    assert (try drop_text("file:///tmp/bad%0aexample", true)).is_err()
+    assert drop_text("https://x.se/a?b&c", false)? == "'https://x.se/a?b&c'"
+}

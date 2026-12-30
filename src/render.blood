@@ -1,0 +1,193 @@
+namespace ait
+
+@derive(Copy)
+pub struct Metrics { pub cw: i32 = 9, pub ch: i32 = 18 }
+
+pub fn font_metrics(canvas: u64, cfg: Config, zoom: f64) -> Metrics needs { Gtk } {
+    let w: i32 = 9
+    let h: i32 = 18
+    let size = std.num.clamp(cfg.size + zoom, 5.0, 96.0)
+    Gtk.font(canvas, cfg.family, size, cfg.line_height, flag(cfg.ligatures), mut w, mut h)
+    Metrics { cw: w, ch: h }
+}
+
+pub fn pack_color(c: vt.Rgb) -> u32 {
+    (c.r.to_u32() << 16) | (c.g.to_u32() << 8) | c.b.to_u32()
+}
+
+priv fn color(t: vt.Terminal, c: vt.Color, fallback: u32) -> u32 {
+    match c {
+        .Default => fallback,
+        .Indexed(i) => pack_color(t.palette_color(.Palette(i))),
+        .Rgb { r, g, b } => pack_color(vt.Rgb.new(r, g, b)),
+    }
+}
+
+priv fn intensity(c: u32) -> f64 {
+    let x = (c & 255).to_f64() / 255.0
+    if x <= 0.04045 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) }
+}
+
+priv fn luminance(c: u32) -> f64 {
+    0.2126 * intensity(c >> 16) + 0.7152 * intensity(c >> 8) + 0.0722 * intensity(c)
+}
+
+priv fn contrast(fg: u32, bg: u32, min: f64) -> u32 {
+    if min <= 1.0 { return fg }
+    let a = luminance(fg) + 0.05
+    let b = luminance(bg) + 0.05
+    if std.num.max(a,b) / std.num.min(a,b) >= min { return fg }
+    if b > 0.229 { 0 } else { 0xffffff }
+}
+
+priv fn paint_selection(sel: vt.Selection, abs: u64, cols: u64, x: i32, y: i32, f: Metrics, bg: u32) needs { Gtk } {
+    let (a, b) = sel.ordered()
+    if abs < a.abs_row || abs > b.abs_row { return }
+    let lo = if abs == a.abs_row { a.col } else { 0 }
+    let hi = if abs == b.abs_row { b.col + 1 } else { cols }
+    if sel.kind == .Line { lo = 0; hi = cols }
+    if sel.kind == .Block { lo = std.num.min(a.col, b.col); hi = std.num.max(a.col, b.col) + 1 }
+    if hi > lo { Gtk.rect(x + lo.to_i32() * f.cw, y, (hi - lo).to_i32() * f.cw, f.ch, bg, 1.0) }
+}
+
+priv fn row_cursor(cursor: vt.CursorSnapshot, r: u64) -> bool {
+    if cursor is .Visible { row, .. } { return r == row }
+    false
+}
+
+priv fn paint_cursor(p: Pane, r: u64, f: Metrics, cfg: Config, focus: bool, bg: u32) needs { Gtk } {
+    let .Visible { row, col, shape, .. } = p.frame.cursor else { return }
+    if r != row { return }
+    let x = p.area.x + 6 + col.to_i32() * f.cw
+    let y = p.area.y + 5 + row.to_i32() * f.ch
+    let c = pack_color(p.term.palette_color(.Cursor))
+    if !focus {
+        Gtk.rect(x,y,f.cw,1,c,1.0)
+        Gtk.rect(x,y+f.ch-1,f.cw,1,c,1.0)
+        Gtk.rect(x,y,1,f.ch,c,1.0)
+        Gtk.rect(x+f.cw-1,y,1,f.ch,c,1.0)
+        return
+    }
+    Gtk.im(x, y, f.cw, f.ch)
+    if cfg.blink && !p.blink { return }
+    if shape == .Bar || (shape == .Block && cfg.cursor == "beam") {
+        Gtk.rect(x, y, 2, f.ch, c, 1.0)
+    } else if shape == .Underline || (shape == .Block && cfg.cursor == "underline") {
+        Gtk.rect(x, y + f.ch - 2, f.cw, 2, c, 1.0)
+    } else {
+        Gtk.rect(x,y,f.cw,f.ch,c,1.0)
+        let s = p.term.grapheme_at(row,col)
+        if !s.is_empty() { Gtk.glyphs(x, y, f.cw, f.ch, bg, 0, s) }
+    }
+}
+
+priv fn draw_run(p: Pane, r: u64, run: vt.CellRun, x: i32, y: i32, f: Metrics, cfg: Config, fg: u32, bg: u32) needs { Gtk } {
+    let left = x + run.start_col.to_i32() * f.cw
+    let width = (run.end_col - run.start_col).to_i32() * f.cw
+    let attrs = run.style.attrs
+    if (attrs & vt.ATTR_HIDDEN) != 0 { return }
+    let ink = color(p.term, run.style.fg(), fg)
+    let paper = color(p.term, run.style.bg(), bg)
+    if (attrs & vt.ATTR_REVERSE) != 0 {
+        let saved = ink
+        ink = paper
+        paper = saved
+        Gtk.rect(left, y, width, f.ch, paper, 1.0)
+    }
+    ink = contrast(ink, paper, cfg.contrast)
+    if run.pinned {
+        let col = run.start_col
+        while col < run.end_col {
+            let count: u64 = if p.term.cell(r,col).width() is .Wide { 2 } else { 1 }
+            let glyph = p.term.grapheme_at(r,col)
+            if !glyph.is_empty() {
+                Gtk.glyphs(x + col.to_i32() * f.cw, y, count.to_i32() * f.cw, f.ch, ink, attrs, glyph)
+            }
+            col += count
+        }
+    } else {
+        Gtk.glyphs(left, y, width, f.ch, ink, attrs, run.text)
+    }
+    if run.style.underline != .None {
+        let line = color(p.term, run.style.underline_color(), ink)
+        Gtk.rect(left, y+f.ch-2, width, 1, line, 1.0)
+        if run.style.underline == .Double { Gtk.rect(left, y+f.ch-4, width, 1, line, 1.0) }
+    }
+    if (attrs & vt.ATTR_STRIKE) != 0 { Gtk.rect(left, y+f.ch/2, width, 1, ink, 1.0) }
+    if (attrs & vt.ATTR_OVERLINE) != 0 { Gtk.rect(left, y, width, 1, ink, 1.0) }
+}
+
+priv fn draw_row(p: Pane, r: u64, f: Metrics, cfg: Config, focus: bool, fg: u32, bg: u32) needs { Gtk } {
+    let x = p.area.x + 6
+    let y = p.area.y + 5 + r.to_i32() * f.ch
+    let data = p.frame.rows[r]
+    let abs = p.frame.scroll.scrollback_len - p.frame.scroll.viewport_offset + r
+    Gtk.rect(p.area.x, y, p.area.w, f.ch, bg, cfg.opacity)
+    for span in data.bg_spans {
+        Gtk.rect(x + span.start_col.to_i32() * f.cw, y, (span.end_col - span.start_col).to_i32() * f.cw,
+                 f.ch, color(p.term, span.color, bg), 1.0)
+    }
+    if p.term.selection() is .Some(selection) {
+        paint_selection(selection, abs, p.term.cols(), x, y, f, cfg.colors.selection)
+    }
+    for i in 0..p.matches.len() {
+        let hit = p.matches[i]
+        if hit.abs_row != abs { continue }
+        let highlight = if i == p.current_match { cfg.colors.palette[3] } else { cfg.colors.selection }
+        Gtk.rect(x + hit.start_col.to_i32()*f.cw, y, (hit.end_col - hit.start_col).to_i32()*f.cw, f.ch, highlight, 1.0)
+    }
+    for run in data.runs { draw_run(p, r, run, x, y, f, cfg, fg, bg) }
+    for link in data.links {
+        Gtk.rect(x + link.start_col.to_i32()*f.cw, y+f.ch-2, (link.end_col-link.start_col).to_i32()*f.cw,
+                 1, cfg.colors.palette[4], 1.0)
+    }
+    for item in p.marks.history {
+        if item.row == abs && item.failed() { Gtk.rect(p.area.x+1, y, 3, f.ch, cfg.colors.palette[1], 1.0) }
+    }
+    if p.copy_pos is .Some(pos) {
+        if pos.abs_row == abs { Gtk.rect(x + pos.col.to_i32()*f.cw, y+f.ch-3, f.cw, 3, cfg.colors.palette[4], 1.0) }
+    } else { paint_cursor(p, r, f, cfg, focus, bg) }
+}
+
+pub fn draw_pane(mut p: Pane, f: Metrics, cfg: Config, focus: bool, full: bool) needs { Gtk } {
+    let a = p.area
+    if a.w <= 0 || a.h <= 0 { return }
+    let old = p.frame.cursor
+    p.term.snapshot_into(mut p.frame)
+    let bg = pack_color(p.term.palette_color(.Background))
+    let fg = pack_color(p.term.palette_color(.Foreground))
+    let all = p.redraw || full || p.frame.dirty == .Full
+    Gtk.clip(a.x, a.y, a.w, a.h)
+    if all { Gtk.rect(a.x,a.y,a.w,a.h,bg,cfg.opacity) }
+    for r in 0..p.frame.rows.len() {
+        if all || p.frame.rows[r].dirty || row_cursor(old, r) || row_cursor(p.frame.cursor, r) {
+            draw_row(p, r, f, cfg, focus, fg, bg)
+        }
+    }
+    let scroll = p.frame.scroll
+    let total = scroll.scrollback_len + scroll.viewport_rows
+    let bar = a.x+a.w-6
+    Gtk.rect(bar, a.y, 6, a.h, bg, cfg.opacity)
+    if scroll.scrollback_len > 0 && a.h > 20 {
+        let h = std.num.max(18, (a.h.to_u64()*scroll.viewport_rows/total).to_i32())
+        let y = (scroll.viewport_offset*(a.h-h).to_u64()/scroll.scrollback_len).to_i32()
+        Gtk.rect(bar,a.y+a.h-h-y,4,h,cfg.colors.selection,1.0)
+        for item in p.marks.history {
+            if item.failed() && item.row < total {
+                Gtk.rect(bar,a.y+(a.h.to_u64()*item.row/total).to_i32(),5,2,cfg.colors.palette[1],1.0)
+            }
+        }
+    }
+    if p.progress >= 0 { Gtk.rect(a.x, a.y+a.h-3, a.w*p.progress/100, 3, cfg.colors.palette[2], 1.0) }
+    p.term.clear_dirty()
+    p.dirty = false
+    p.redraw = false
+}
+
+test "terminal colours, legibility and ANSI" {
+    let t = vt.Terminal.new(10, 40)
+    t.feed_str("\x1b[38;2;12;34;56mhello\x1b[0m")
+    assert color(t, t.style_at(0,0).fg(), 0) == 0x0c2238
+    assert contrast(0,0,4.5) == 0xffffff
+    assert pack_color(unpack_color(0x1299ff)) == 0x1299ff
+}

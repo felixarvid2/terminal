@@ -4,12 +4,12 @@ pub const NAME: str = "ai-terminal-blood"
 pub const VERSION: str = "0.1.0"
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, Events, Linux } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, Events, Linux, Gtk } {
         run(std.os.args())
     }
 }
 
-priv fn run(args: Vec<str>) -> u8 needs { Events, Linux, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+priv fn run(args: Vec<str>) -> u8 needs { Gtk, std.sys.Random, Events, Linux, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let opt = parse_args(args) catch {
         Usage { arg } => {
             std.sys.Stdio.eprintln("$NAME: $arg?\n\n$HELP")
@@ -26,7 +26,11 @@ priv fn run(args: Vec<str>) -> u8 needs { Events, Linux, pty.PtySys, std.os.Libc
     let text = match opt.action {
         .Version => "$NAME $VERSION\n",
         .Help => HELP,
-        .Keys => key_list(commands()),
+        .Keys => {
+            let cfg = load_config(base_dir("XDG_CONFIG_HOME",".config"),true) ?? Config { keys: commands() }
+            key_list(cfg.keys)
+        },
+        .Window | .Resume | .OpenSet => { return app(opt) },
         _ => { return 1 },
     }
     std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => { return 1 } }
